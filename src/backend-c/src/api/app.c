@@ -638,6 +638,9 @@ mt_ruleset_t *mt_app_find_subscription_ruleset_by_id(const mt_app_t *app, mt_id_
 }
 
 static mt_err_t mt_app_add_subscription_unlocked(mt_app_t *app, mt_subscription_t *sub) {
+    if (!mt_subscription_fetch_interface_valid(sub->fetch_iface)) {
+        mt_subscription_free(sub); return MT_ERR_INVAL;
+    }
     mt_err_t route_err = mt_route_normalize(app->cfg, sub->profile, &sub->iface);
     if (route_err != MT_OK) { mt_subscription_free(sub); return route_err; }
     for (size_t i = 0; i < app->cfg->n_subscriptions; i++) {
@@ -687,6 +690,7 @@ static mt_err_t mt_app_replace_subscriptions_unlocked(mt_app_t *app, mt_subscrip
     mt_config_t replacement = {0};
     for (size_t i = 0; i < n; i++) {
         mt_err_t reserve_err = mt_route_normalize(app->cfg, subs[i]->profile, &subs[i]->iface);
+        if (!mt_subscription_fetch_interface_valid(subs[i]->fetch_iface)) { reserve_err = MT_ERR_INVAL; }
         if (reserve_err == MT_OK) { reserve_err = mt_config_add_subscription(&replacement, subs[i]); }
         if (reserve_err != MT_OK) {
             for (size_t j = i; j < n; j++) { mt_subscription_free(subs[j]); }
@@ -886,6 +890,7 @@ static mt_err_t apply_subscription_body(mt_app_t *app, mt_id_t id, int64_t now,
 static mt_err_t mt_app_sync_subscription_by_id_unlocked(mt_app_t *app, mt_id_t id,
                                                         int64_t now_unix,
                                                         const char *url_override,
+                                                        const char *fetch_iface_override,
                                                         bool *out_changed) {
     *out_changed = false;
     mt_subscription_t *sub = find_subscription_mut(app, id);
@@ -895,7 +900,9 @@ static mt_err_t mt_app_sync_subscription_by_id_unlocked(mt_app_t *app, mt_id_t i
     if (!url || !url[0]) { return MT_ERR_INVAL; }
     char *body = NULL;
     size_t len = 0;
-    mt_err_t err = mt_sub_fetch_list(url, &body, &len);
+    const char *iface = fetch_iface_override ? fetch_iface_override : sub->fetch_iface;
+    if (!mt_subscription_fetch_interface_valid(iface)) { return MT_ERR_INVAL; }
+    mt_err_t err = mt_sub_fetch_list(url, iface, &body, &len);
     if (err != MT_OK) { return MT_ERR_UPSTREAM; }
     err = apply_subscription_body(app, id, now_unix, url, body, out_changed);
     free(body);
@@ -903,9 +910,10 @@ static mt_err_t mt_app_sync_subscription_by_id_unlocked(mt_app_t *app, mt_id_t i
 }
 
 mt_err_t mt_app_sync_subscription_by_id(mt_app_t *app, mt_id_t id, int64_t now_unix,
-                                        const char *url_override, bool *out_changed) {
+                                        const char *url_override, const char *fetch_iface_override,
+                                        bool *out_changed) {
     app_nf_enter(app);
-    mt_err_t r = mt_app_sync_subscription_by_id_unlocked(app, id, now_unix, url_override,
+    mt_err_t r = mt_app_sync_subscription_by_id_unlocked(app, id, now_unix, url_override, fetch_iface_override,
                                                          out_changed);
     app_nf_leave(app);
     return r;
@@ -955,7 +963,7 @@ static mt_err_t mt_app_sync_due_subscriptions_unlocked(mt_app_t *app, int64_t no
 
         char *body = NULL;
         size_t body_len = 0;
-        mt_err_t ferr = mt_sub_fetch_list(sub->url, &body, &body_len);
+        mt_err_t ferr = mt_sub_fetch_list(sub->url, sub->fetch_iface, &body, &body_len);
         if (ferr != MT_OK) {
             char idbuf[MT_ID_STR_LEN];
             mt_id_format(sub->id, idbuf);
@@ -1116,6 +1124,7 @@ static void subscription_fetched(void *ud, mt_err_t err, mt_sub_rule_t **rules, 
 mt_err_t mt_app_sync_subscription_async(mt_app_t *app, mt_sub_fetcher_t *fetcher,
                                          mt_id_t id, int64_t now,
                                          const char *url_override,
+                                         const char *fetch_iface_override,
                                          mt_app_sync_done_fn done, void *ud) {
     if (!done) { return MT_ERR_INVAL; }
     mt_subscription_t *sub = find_subscription_mut(app, id);
@@ -1129,7 +1138,8 @@ mt_err_t mt_app_sync_subscription_async(mt_app_t *app, mt_sub_fetcher_t *fetcher
     if (!job->url) { free(job); return MT_ERR_NOMEM; }
     job->app = app; job->id = id; job->now = now;
     job->revision = sub->revision; job->done = done; job->ud = ud;
-    mt_err_t err = mt_sub_fetcher_submit_rules(fetcher, url, subscription_fetched, job);
+    const char *iface = fetch_iface_override ? fetch_iface_override : sub->fetch_iface;
+    mt_err_t err = mt_sub_fetcher_submit_rules(fetcher, url, iface, subscription_fetched, job);
     if (err != MT_OK) { free(job->url); free(job); return err; }
     sub->sync_pending = true;
     return MT_OK;
@@ -1147,7 +1157,7 @@ mt_err_t mt_app_sync_due_subscriptions_async(mt_app_t *app, mt_sub_fetcher_t *fe
         mt_subscription_t *sub = app->cfg->subscriptions[i];
         if (sub->sync_pending || !mt_sub_is_due(sub, now)) { continue; }
         mt_err_t err = mt_app_sync_subscription_async(app, fetcher, sub->id,
-                                                      now, NULL, done, ud);
+                                                      now, NULL, NULL, done, ud);
         if (err != MT_OK) { result = err; }
         /* Resume with the rejected entry next tick. Failed early URLs
          * must not starve later subscriptions when the queue fills. */

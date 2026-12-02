@@ -86,7 +86,7 @@ static void sync_done(void *ud, mt_id_t id, mt_err_t err, bool changed) {
 }
 TEST slow_fetch_does_not_block_the_loop_serving_its_own_upstream(void) {
     fixture_t f; ASSERT(setup(&f));
-    ASSERT_EQ(MT_OK, mt_sub_fetcher_submit(f.fetcher, "http://127.0.0.1:18903/slow", raw_done, &f));
+    ASSERT_EQ(MT_OK, mt_sub_fetcher_submit(f.fetcher, "http://127.0.0.1:18903/slow", NULL, raw_done, &f));
     ASSERT_EQ(MT_OK, mt_loop_run(f.loop));
     ASSERT_EQ(1u, f.completed); ASSERT_EQ(MT_OK, f.error); ASSERT(f.changed);
     ASSERT(f.ticks >= 2); ASSERT_EQ(1u, f.delayed_replies);
@@ -96,10 +96,10 @@ TEST async_sync_applies_on_the_loop_and_rejects_duplicate_inflight_sync(void) {
     fixture_t f; ASSERT(setup(&f));
     mt_subscription_t *s = subscription(1); ASSERT(s); mt_id_t id = s->id;
     ASSERT_EQ(MT_OK, mt_app_add_subscription(f.app, s));
-    ASSERT_EQ(MT_OK, mt_app_sync_subscription_async(f.app, f.fetcher, id, 100, NULL, sync_done, &f));
-    ASSERT_EQ(MT_ERR_STATE, mt_app_sync_subscription_async(f.app, f.fetcher, id, 100, NULL, sync_done, &f));
+    ASSERT_EQ(MT_OK, mt_app_sync_subscription_async(f.app, f.fetcher, id, 100, NULL, NULL, sync_done, &f));
+    ASSERT_EQ(MT_ERR_STATE, mt_app_sync_subscription_async(f.app, f.fetcher, id, 100, NULL, NULL, sync_done, &f));
     bool changed = false;
-    ASSERT_EQ(MT_ERR_STATE, mt_app_sync_subscription_by_id(f.app, id, 100, NULL, &changed));
+    ASSERT_EQ(MT_ERR_STATE, mt_app_sync_subscription_by_id(f.app, id, 100, NULL, NULL, &changed));
     ASSERT_EQ(MT_OK, mt_loop_run(f.loop));
     ASSERT_EQ(1u, f.completed); ASSERT_EQ(MT_OK, f.error); ASSERT(f.changed);
     s = f.cfg.subscriptions[0]; ASSERT_EQ(2u, s->n_rules); ASSERT_EQ(100u, s->last_check);
@@ -110,7 +110,7 @@ TEST reload_or_replace_during_fetch_cannot_overwrite_new_subscription_state(void
     fixture_t f; ASSERT(setup(&f));
     mt_subscription_t *s = subscription(1); ASSERT(s); mt_id_t id = s->id;
     ASSERT_EQ(MT_OK, mt_app_add_subscription(f.app, s));
-    ASSERT_EQ(MT_OK, mt_app_sync_subscription_async(f.app, f.fetcher, id, 100, NULL, sync_done, &f));
+    ASSERT_EQ(MT_OK, mt_app_sync_subscription_async(f.app, f.fetcher, id, 100, NULL, NULL, sync_done, &f));
     mt_subscription_t **replacement = calloc(1, sizeof(*replacement)); ASSERT(replacement);
     replacement[0] = subscription(1); ASSERT(replacement[0]);
     mt_strset(&replacement[0]->url, "http://127.0.0.1:18903/edited");
@@ -144,9 +144,9 @@ TEST bounded_queue_and_shutdown_complete_every_accepted_job_exactly_once(void) {
     mt_sub_fetcher_t *fetcher; ASSERT_EQ(MT_OK, mt_sub_fetcher_create(loop, &fetcher));
     struct cancel_count count = {0};
     for (unsigned i = 0; i < 32; i++) {
-        ASSERT_EQ(MT_OK, mt_sub_fetcher_submit(fetcher, "http://127.0.0.1:9/", canceled, &count));
+        ASSERT_EQ(MT_OK, mt_sub_fetcher_submit(fetcher, "http://127.0.0.1:9/", NULL, canceled, &count));
     }
-    ASSERT_EQ(MT_ERR_LIMIT, mt_sub_fetcher_submit(fetcher, "http://127.0.0.1:9/", canceled, &count));
+    ASSERT_EQ(MT_ERR_LIMIT, mt_sub_fetcher_submit(fetcher, "http://127.0.0.1:9/", NULL, canceled, &count));
     mt_sub_fetcher_destroy(fetcher);
     ASSERT_EQ(32u, count.n); ASSERT_EQ(0u, count.wrong);
     mt_loop_destroy(loop); PASS();
@@ -192,17 +192,81 @@ TEST parsed_queue_is_bounded_and_shutdown_discards_owned_results(void) {
     mt_sub_fetcher_t *fetcher; ASSERT_EQ(MT_OK, mt_sub_fetcher_create(loop, &fetcher));
     struct cancel_count count = {0};
     for (unsigned i = 0; i < MT_SUB_FETCH_RULE_JOBS; i++) {
-        ASSERT_EQ(MT_OK, mt_sub_fetcher_submit_rules(fetcher, "http://127.0.0.1:9/", canceled_rules, &count));
+        ASSERT_EQ(MT_OK, mt_sub_fetcher_submit_rules(fetcher, "http://127.0.0.1:9/", NULL, canceled_rules, &count));
     }
-    ASSERT_EQ(MT_ERR_LIMIT, mt_sub_fetcher_submit_rules(fetcher, "http://127.0.0.1:9/", canceled_rules, &count));
+    ASSERT_EQ(MT_ERR_LIMIT, mt_sub_fetcher_submit_rules(fetcher, "http://127.0.0.1:9/", NULL, canceled_rules, &count));
     mt_sub_fetcher_destroy(fetcher);
     ASSERT_EQ(MT_SUB_FETCH_RULE_JOBS, count.n); ASSERT_EQ(0u, count.wrong);
     mt_loop_destroy(loop); PASS();
 }
 
+static void slow_finished(void *ud, mt_err_t err, const char *body, size_t len) {
+    (void)body; (void)len;
+    sync_done(ud, (mt_id_t){0}, err, false);
+}
+
+TEST queued_sync_owns_interface_override_without_persisting_it(void) {
+    fixture_t f; ASSERT(setup(&f)); f.expected = 3;
+    mt_subscription_t *s = subscription(1); ASSERT(s); mt_id_t id = s->id;
+    ASSERT_EQ(MT_OK, mt_strset(&s->fetch_iface, "mt-missing0"));
+    ASSERT_EQ(MT_OK, mt_app_add_subscription(f.app, s));
+    /* Both workers wait for this loop to serve /slow, so the queued sync
+     * cannot read its borrowed override until after the caller frees it. */
+    for (unsigned i = 0; i < 2; i++) {
+        ASSERT_EQ(MT_OK, mt_sub_fetcher_submit(f.fetcher,
+            "http://127.0.0.1:18903/slow", NULL, slow_finished, &f));
+    }
+    char *iface = strdup("lo"); ASSERT(iface);
+    ASSERT_EQ(MT_OK, mt_app_sync_subscription_async(f.app, f.fetcher, id, 100,
+        NULL, iface, sync_done, &f));
+    memset(iface, 'x', 2); free(iface);
+    ASSERT_EQ(MT_OK, mt_loop_run(f.loop));
+    ASSERT_EQ(3u, f.completed); ASSERT_EQ(MT_OK, f.error); ASSERT(f.changed);
+    ASSERT_EQ(2u, f.cfg.subscriptions[0]->n_rules);
+    ASSERT_STR_EQ("mt-missing0", f.cfg.subscriptions[0]->fetch_iface);
+    cleanup(&f); PASS();
+}
+
+TEST scheduled_downloads_use_each_saved_interface(void) {
+    fixture_t f; ASSERT(setup(&f)); f.expected = 2;
+    mt_subscription_t *good = subscription(1), *missing = subscription(2); ASSERT(good && missing);
+    ASSERT_EQ(MT_OK, mt_strset(&good->fetch_iface, "lo"));
+    ASSERT_EQ(MT_OK, mt_strset(&missing->fetch_iface, "mt-missing0"));
+    ASSERT_EQ(MT_OK, mt_app_add_subscription(f.app, good));
+    ASSERT_EQ(MT_OK, mt_app_add_subscription(f.app, missing));
+    ASSERT_EQ(MT_OK, mt_app_sync_due_subscriptions_async(f.app, f.fetcher, 100, sync_done, &f));
+    ASSERT_EQ(MT_OK, mt_loop_run(f.loop));
+    ASSERT_EQ(2u, f.completed); ASSERT_EQ(MT_ERR_UPSTREAM, f.error);
+    ASSERT_EQ(2u, f.cfg.subscriptions[0]->n_rules); ASSERT_EQ(100u, f.cfg.subscriptions[0]->last_check);
+    ASSERT_EQ(0u, f.cfg.subscriptions[1]->n_rules); ASSERT_EQ(0u, f.cfg.subscriptions[1]->last_check);
+    ASSERT(!f.cfg.subscriptions[0]->sync_pending && !f.cfg.subscriptions[1]->sync_pending);
+    cleanup(&f); PASS();
+}
+
+TEST changing_download_interface_invalidates_inflight_result(void) {
+    fixture_t f; ASSERT(setup(&f));
+    mt_subscription_t *s = subscription(1); ASSERT(s); mt_id_t id = s->id;
+    ASSERT_EQ(MT_OK, mt_strset(&s->fetch_iface, "lo"));
+    ASSERT_EQ(MT_OK, mt_app_add_subscription(f.app, s));
+    ASSERT_EQ(MT_OK, mt_app_sync_subscription_async(f.app, f.fetcher, id, 100,
+        NULL, NULL, sync_done, &f));
+    mt_subscription_t **replacement = calloc(1, sizeof(*replacement)); ASSERT(replacement);
+    replacement[0] = subscription(1); ASSERT(replacement[0]);
+    ASSERT_EQ(MT_OK, mt_strset(&replacement[0]->fetch_iface, "mt-missing0"));
+    ASSERT_EQ(MT_OK, mt_app_replace_subscriptions(f.app, replacement, 1));
+    ASSERT_EQ(MT_OK, mt_loop_run(f.loop));
+    ASSERT_EQ(1u, f.completed); ASSERT_EQ(MT_ERR_STATE, f.error);
+    ASSERT_EQ(0u, f.cfg.subscriptions[0]->n_rules);
+    ASSERT_STR_EQ("mt-missing0", f.cfg.subscriptions[0]->fetch_iface);
+    cleanup(&f); PASS();
+}
+
 GREATEST_MAIN_DEFS();
 int main(int argc, char **argv) {
     GREATEST_MAIN_BEGIN(); mt_sub_fetch_global_init();
+    RUN_TEST(queued_sync_owns_interface_override_without_persisting_it);
+    RUN_TEST(scheduled_downloads_use_each_saved_interface);
+    RUN_TEST(changing_download_interface_invalidates_inflight_result);
     RUN_TEST(parsed_queue_is_bounded_and_shutdown_discards_owned_results);
     RUN_TEST(slow_fetch_does_not_block_the_loop_serving_its_own_upstream);
     RUN_TEST(async_sync_applies_on_the_loop_and_rejects_duplicate_inflight_sync);

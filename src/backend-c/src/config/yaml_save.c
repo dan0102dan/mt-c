@@ -297,6 +297,10 @@ static void emit_subscription(emitter_ctx_t *ctx, const mt_config_t *cfg, const 
         emit_plain(ctx, "profile");
         emit_string(ctx, s->profile);
     }
+    if (s->fetch_iface && *s->fetch_iface) {
+        emit_plain(ctx, "fetch_interface");
+        emit_string(ctx, s->fetch_iface);
+    }
     emit_plain(ctx, "enable");
     emit_bool(ctx, s->enable);
     emit_plain(ctx, "priority");

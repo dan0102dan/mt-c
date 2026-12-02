@@ -34,6 +34,7 @@
   import { t } from "../../../data/locale.svelte";
   import type { VirtualMeasurement } from "../../../lib/virtual/size-estimate.svelte";
   import { SUBSCRIPTIONS_STORE_CONTEXT, type SubscriptionsStore } from "../subscriptions.svelte";
+  import FetchInterfaceSelect from "./FetchInterfaceSelect.svelte";
   import SubscriptionRuleRow from "./SubscriptionRuleRow.svelte";
 
   import {
@@ -44,6 +45,7 @@
     GroupCollapse,
     GroupExpand,
     Link,
+    Network,
     Refresh,
   } from "../../../components/ui/icons";
   import { draggable } from "../../../lib/dnd";
@@ -237,6 +239,11 @@
                     ariaLabel={t("Update every")}
                   />
                 </span>
+              </span>
+              <span class="download-line">
+                <span class="icon-wrap"><Network size={14} /></span>
+                <span>{t("Download via")}</span>
+                <FetchInterfaceSelect bind:value={subscription.fetchInterface} />
               </span>
             </div>
           </div>
@@ -479,6 +486,28 @@
     width: 100%;
     max-width: 100%;
     overflow: hidden;
+  }
+
+  .download-line {
+    display: flex;
+    align-items: center;
+    gap: 0.3rem;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .download-line > span {
+    flex-shrink: 0;
+  }
+
+  .download-line :global([data-select-trigger]) {
+    padding: 0.1rem 0.3rem;
+    font-size: 0.85rem;
+    color: var(--text-2);
+  }
+
+  .download-line :global(.selected-value) {
+    padding-left: 0;
   }
 
   .icon-wrap {

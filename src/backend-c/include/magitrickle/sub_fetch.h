@@ -40,14 +40,17 @@ void mt_sub_fetch_global_cleanup(void);
  * up to MT_SUB_FETCH_MAX_REDIRECTS hops. On success, *out_body is a
  * NUL-terminated malloc'd buffer of *out_len bytes (caller frees).
  * Errors: MT_ERR_INVAL (malformed URL, unsupported scheme, redirect
- * target), MT_ERR_LIMIT (too many
+ * target, or interface syntax), MT_ERR_LIMIT (too many
  * redirects, or body exceeds MT_SUB_FETCH_MAX_BODY_BYTES), MT_ERR_PROTO
  * (non-2xx terminal response), MT_ERR_IO (network/TLS/timeout
  * failure), MT_ERR_NOMEM. */
-mt_err_t mt_sub_fetch_list(const char *url, char **out_body, size_t *out_len);
+/* A nonempty iface selects that literal kernel device for every HTTP(S)
+ * connection, including redirects; DNS still uses the system resolver.
+ * An unavailable device is an error, never a fallback to ordinary routing. */
+mt_err_t mt_sub_fetch_list(const char *url, const char *iface, char **out_body, size_t *out_len);
 
 /* Cancellable worker primitive; NULL cancel keeps the synchronous contract. */
-mt_err_t mt_sub_fetch_list_cancel(const char *url, char **body, size_t *len,
+mt_err_t mt_sub_fetch_list_cancel(const char *url, const char *iface, char **body, size_t *len,
                                  const atomic_bool *cancel);
 
 typedef struct mt_sub_fetcher mt_sub_fetcher_t;
@@ -58,8 +61,10 @@ typedef void (*mt_sub_rules_done_fn)(void *ud, mt_err_t err,
                                     mt_sub_rule_t **rules, size_t n);
 /* Fetch + parse in a worker; callback runs on the loop and ALWAYS owns rules.
  * Error/cancellation returns NULL/0. No live model or HTTP object is read by a
- * worker. Queue saturation returns MT_ERR_LIMIT without calling done. */
+ * worker; accepted jobs own URL and interface copies. Queue saturation returns
+ * MT_ERR_LIMIT without calling done. */
 mt_err_t mt_sub_fetcher_submit_rules(mt_sub_fetcher_t *fetcher, const char *url,
+                                     const char *iface,
                                      mt_sub_rules_done_fn done, void *ud);
 /* Two bounded workers perform network I/O (and optional parsing). submit/done/destroy run
  * on the loop owner; done borrows body only for the callback. At most 32
@@ -68,6 +73,7 @@ mt_err_t mt_sub_fetcher_submit_rules(mt_sub_fetcher_t *fetcher, const char *url,
  * freeing callback contexts or calling curl_global_cleanup. */
 mt_err_t mt_sub_fetcher_create(mt_loop_t *loop, mt_sub_fetcher_t **out);
 mt_err_t mt_sub_fetcher_submit(mt_sub_fetcher_t *fetcher, const char *url,
+                              const char *iface,
                               mt_sub_fetch_done_fn done, void *ud);
 void mt_sub_fetcher_destroy(mt_sub_fetcher_t *fetcher);
 

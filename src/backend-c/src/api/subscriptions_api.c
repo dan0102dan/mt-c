@@ -170,6 +170,17 @@ static mt_err_t subscription_from_req(mt_app_t *app, const cJSON *req, const mt_
         *err_msg = "priority must be an integer between 1 and 999";
         return MT_ERR_INVAL;
     }
+    const cJSON *fetch_interface = cJSON_GetObjectItemCaseSensitive(req, "fetchInterface");
+    const char *fetch_iface = existing ? existing->fetch_iface : NULL;
+    if (fetch_interface && !cJSON_IsNull(fetch_interface)) {
+        if (!cJSON_IsString(fetch_interface)) {
+            *err_msg = "fetchInterface must be a device name or empty"; return MT_ERR_INVAL;
+        }
+        fetch_iface = fetch_interface->valuestring;
+    }
+    if (!mt_subscription_fetch_interface_valid(fetch_iface)) {
+        *err_msg = "fetchInterface must be a device name or empty"; return MT_ERR_INVAL;
+    }
 
     mt_subscription_t *sub = mt_subscription_new();
     if (!sub) { return MT_ERR_NOMEM; }
@@ -190,6 +201,7 @@ static mt_err_t subscription_from_req(mt_app_t *app, const cJSON *req, const mt_
     if (err == MT_OK) { err = mt_app_normalize_route(app, sub->profile, &sub->iface); }
     if (err != MT_OK) { *err_msg = "invalid or missing routing profile"; }
     if (err == MT_OK) { err = mt_strset(&sub->url, get_string(req, "url")); }
+    if (err == MT_OK) { err = mt_strset(&sub->fetch_iface, fetch_iface); }
     if (err != MT_OK) {
         mt_subscription_free(sub);
         return err;
@@ -329,6 +341,7 @@ static cJSON *subscription_to_json(const mt_subscription_t *s) {
     cJSON_AddStringToObject(obj, "name", s->name ? s->name : "");
     cJSON_AddStringToObject(obj, "interface", s->iface ? s->iface : "");
     if (s->profile && *s->profile) { cJSON_AddStringToObject(obj, "profile", s->profile); }
+    if (s->fetch_iface && *s->fetch_iface) { cJSON_AddStringToObject(obj, "fetchInterface", s->fetch_iface); }
     cJSON_AddBoolToObject(obj, "enable", s->enable);
     cJSON_AddNumberToObject(obj, "priority", s->priority);
     cJSON_AddStringToObject(obj, "url", s->url ? s->url : "");
@@ -379,7 +392,7 @@ static mt_err_t maybe_save(mt_subs_ctx_t *ctx, mt_http_req_t *req) {
 static cJSON *parse_body_json(mt_http_req_t *req) {
     size_t body_len;
     const uint8_t *body = mt_http_req_body(req, &body_len);
-    return body_len > 0 ? cJSON_ParseWithLength((const char *)body, body_len) : NULL;
+    return mt_json_parse_document((const char *)body, body_len);
 }
 
 static void handle_get_subscriptions(mt_http_req_t *req, mt_http_res_t *res, void *ud) {
@@ -531,7 +544,7 @@ static void begin_create(mt_subs_ctx_t *ctx, mt_subscription_t *sub,
     const char *save = mt_http_req_query(req, "save");
     p->save = !(save && strcmp(save, "false") == 0);
     p->response = mt_http_res_defer(req, res);
-    mt_err_t err = p->response ? mt_sub_fetcher_submit_rules(ctx->fetcher, sub->url, create_fetched, p)
+    mt_err_t err = p->response ? mt_sub_fetcher_submit_rules(ctx->fetcher, sub->url, sub->fetch_iface, create_fetched, p)
                                : MT_ERR_NOMEM;
     if (err != MT_OK) {
         mt_http_res_cancel_defer(res);
@@ -687,12 +700,10 @@ static void preview_fetched(void *ud, mt_err_t err, mt_sub_rule_t **rules, size_
 
 /* POST /api/v1/subscriptions/{subscriptionID}/sync -- fetch+refresh a
  * single subscription's rules (SyncSubscription). Body is an optional
- * {"url": "..."} override; matches Go's json.Decoder-ignoring-EOF
+ * {"url": "...", "fetchInterface": "..."} override; matches Go's json.Decoder-ignoring-EOF
  * behavior for a missing/empty body (no override, sub->url used as-is).
- * Saves only when the sync actually changed something AND ?save!=false
- * -- unlike maybe_save()'s unconditional-on-success save used by the
- * other handlers, matching SyncSubscription's `if changed && save !=
- * "false"` gate exactly. */
+ * The download interface override is never persisted. Saves unless ?save=false,
+ * including unchanged syncs so callers can retry a previous persistence failure. */
 static void handle_sync_subscription(mt_http_req_t *req, mt_http_res_t *res, void *ud) {
     mt_subs_ctx_t *ctx = ud;
     const char *id_str = mt_http_req_param(req, "subscriptionID");
@@ -703,17 +714,26 @@ static void handle_sync_subscription(mt_http_req_t *req, mt_http_res_t *res, voi
     }
 
     const char *url_override = NULL;
+    const char *fetch_iface_override = NULL;
     cJSON *json = NULL;
     size_t body_len;
     const uint8_t *body = mt_http_req_body(req, &body_len);
     if (body_len > 0) {
-        json = cJSON_ParseWithLength((const char *)body, body_len);
+        json = mt_json_parse_document((const char *)body, body_len);
         if (!json) {
             mt_http_res_write_error(res, 400, "failed to parse request");
             return;
         }
         const char *url = get_string(json, "url");
         if (url[0] != '\0') { url_override = url; }
+        const cJSON *iface = cJSON_GetObjectItemCaseSensitive(json, "fetchInterface");
+        if (iface && !cJSON_IsNull(iface)) {
+            if (!cJSON_IsString(iface) || !mt_subscription_fetch_interface_valid(iface->valuestring)) {
+                cJSON_Delete(json);
+                mt_http_res_write_error(res, 400, "fetchInterface must be a device name or empty"); return;
+            }
+            fetch_iface_override = iface->valuestring;
+        }
     }
 
     if (ctx->fetcher) {
@@ -733,7 +753,7 @@ static void handle_sync_subscription(mt_http_req_t *req, mt_http_res_t *res, voi
             return;
         }
         mt_err_t err = mt_app_sync_subscription_async(ctx->app, ctx->fetcher, id,
-            (int64_t)time(NULL), url_override, sync_finished, pending);
+            (int64_t)time(NULL), url_override, fetch_iface_override, sync_finished, pending);
         cJSON_Delete(json);
         if (err != MT_OK) {
             mt_http_res_cancel_defer(res);
@@ -744,7 +764,7 @@ static void handle_sync_subscription(mt_http_req_t *req, mt_http_res_t *res, voi
     }
 
     bool changed = false;
-    mt_err_t err = mt_app_sync_subscription_by_id(ctx->app, id, (int64_t)time(NULL), url_override, &changed);
+    mt_err_t err = mt_app_sync_subscription_by_id(ctx->app, id, (int64_t)time(NULL), url_override, fetch_iface_override, &changed);
     cJSON_Delete(json);
     if (err != MT_OK) {
         int status = 500;
@@ -787,13 +807,18 @@ static void handle_get_subscription_rules(mt_http_req_t *req, mt_http_res_t *res
         return;
     }
 
+    const char *iface = mt_http_req_query(req, "fetchInterface");
+    if (!mt_subscription_fetch_interface_valid(iface)) {
+        mt_http_res_write_error(res, 400, "fetchInterface must be a device name or empty"); return;
+    }
+
     const char *mode = mt_http_req_query(req, "summary");
     bool summary = mode && strcmp(mode, "true") == 0;
     if (ctx->fetcher) {
         pending_preview_t *p = calloc(1, sizeof(*p));
         if (!p) { mt_http_res_write_error(res, 500, "out of memory"); return; }
         p->summary = summary; p->response = mt_http_res_defer(req, res);
-        mt_err_t err = p->response ? mt_sub_fetcher_submit_rules(ctx->fetcher, url, preview_fetched, p)
+        mt_err_t err = p->response ? mt_sub_fetcher_submit_rules(ctx->fetcher, url, iface, preview_fetched, p)
                                    : MT_ERR_NOMEM;
         if (err != MT_OK) {
             mt_http_res_cancel_defer(res); free(p);
@@ -803,7 +828,7 @@ static void handle_get_subscription_rules(mt_http_req_t *req, mt_http_res_t *res
     }
     char *body = NULL;
     size_t body_len = 0;
-    mt_err_t ferr = mt_sub_fetch_list(url, &body, &body_len);
+    mt_err_t ferr = mt_sub_fetch_list(url, iface, &body, &body_len);
     if (ferr != MT_OK) {
         MT_ERROR("failed to fetch subscription list: %s", mt_err_str(ferr));
         mt_http_res_write_error(res, 502, "subscription fetch failed");

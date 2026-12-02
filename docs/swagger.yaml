@@ -76,6 +76,102 @@ definitions:
           $ref: '#/definitions/types.GroupRes'
         type: array
     type: object
+  types.SubscriptionFetchInterface:
+    type: string
+    x-nullable: true
+    maxLength: 15
+    pattern: '^(?!\.{1,2}$|blackhole$)[A-Za-z0-9_.-]*$'
+    example: nwg0
+    description: >-
+      Literal kernel device for downloading subscription lists, independent of
+      the routing interface or profile. Empty selects ordinary system routing;
+      empty values are omitted from subscription responses and saved YAML.
+      Names are ASCII letters, digits, underscore, hyphen or dot, excluding
+      dot, double dot and blackhole. Unavailable names may be saved but fail at
+      fetch time with HTTP 502; no fallback is attempted. HTTP(S) connections,
+      including redirects, use this device; system DNS routing is unchanged.
+  types.SubscriptionRule:
+    type: object
+    properties:
+      id: {type: string, example: 0a1b2c3d}
+      rule: {type: string, example: example.com}
+      type: {type: string, example: namespace}
+      enable: {type: boolean}
+  types.SubscriptionReq:
+    type: object
+    required: [url]
+    description: >-
+      Subscription metadata and optional rules. Omitted/null fetchInterface
+      uses ordinary routing when creating a subscription and preserves the
+      saved value on bulk PUT. Explicit empty string clears the saved device.
+      YAML and canonical configuration snapshots call this field fetch_interface.
+    properties:
+      id: {type: string, example: 0a1b2c3d}
+      name: {type: string}
+      url: {type: string, example: 'https://example.com/list.txt'}
+      interface:
+        type: string
+        description: Route for traffic matched by downloaded rules, not the download device.
+      profile:
+        type: string
+        description: Optional routing profile for matched traffic; not used for downloading.
+      fetchInterface:
+        $ref: '#/definitions/types.SubscriptionFetchInterface'
+      enable: {type: boolean, default: true}
+      interval: {type: integer, minimum: 0, description: Automatic synchronization interval in seconds.}
+      priority: {type: integer, minimum: 1, maximum: 999, default: 100}
+      lastUpdate: {type: integer}
+      rules:
+        type: array
+        items: {$ref: '#/definitions/types.SubscriptionRule'}
+      ruleChanges:
+        type: array
+        description: Optional compact edits to existing rules; mutually exclusive with rules.
+        items: {type: object}
+      overrides:
+        type: array
+        description: Portable pattern-based rule exceptions.
+        items: {type: object}
+  types.SubscriptionRes:
+    allOf:
+    - $ref: '#/definitions/types.SubscriptionReq'
+    - type: object
+      properties:
+        rules:
+          type: array
+          items: {$ref: '#/definitions/types.SubscriptionRule'}
+  types.SubscriptionsReq:
+    type: object
+    required: [subscriptions]
+    properties:
+      subscriptions:
+        type: array
+        items: {$ref: '#/definitions/types.SubscriptionReq'}
+  types.SubscriptionsRes:
+    type: object
+    properties:
+      subscriptions:
+        type: array
+        items: {$ref: '#/definitions/types.SubscriptionRes'}
+  types.SubscriptionSyncReq:
+    type: object
+    description: >-
+      Both overrides are optional. A nonempty URL is used for the fetch and
+      becomes the saved subscription URL after success. fetchInterface is a
+      one-request override and is never persisted: absent/null uses the saved
+      device, explicit empty string uses ordinary system routing.
+    properties:
+      url: {type: string}
+      fetchInterface:
+        $ref: '#/definitions/types.SubscriptionFetchInterface'
+  types.SubscriptionSyncRes:
+    type: object
+    properties:
+      url: {type: string}
+      lastUpdate: {type: integer}
+      rules:
+        type: array
+        items: {$ref: '#/definitions/types.SubscriptionRule'}
   types.InterfaceRes:
     properties:
       id:
@@ -775,6 +871,125 @@ paths:
       summary: Обновить правило
       tags:
       - rules
+  /api/v1/subscriptions:
+    get:
+      summary: List subscriptions with their rules
+      tags: [subscriptions]
+      produces: [application/json]
+      responses:
+        "200":
+          description: Subscription metadata; fetchInterface is omitted when empty.
+          schema: {$ref: '#/definitions/types.SubscriptionsRes'}
+    post:
+      summary: Create a subscription
+      tags: [subscriptions]
+      consumes: [application/json]
+      produces: [application/json]
+      description: >-
+        With fetch=true, downloads and parses rules through fetchInterface before
+        adding the subscription; client rules are not accepted in this mode.
+        Failed initial download leaves no subscription behind.
+      parameters:
+      - {in: query, name: save, type: boolean, default: true}
+      - {in: query, name: fetch, type: boolean, default: false}
+      - in: body
+        name: json
+        required: true
+        schema: {$ref: '#/definitions/types.SubscriptionReq'}
+      responses:
+        "200":
+          description: '{status: ok}, or {subscription: SubscriptionRes} with fetch=true.'
+        "400":
+          description: Invalid metadata, URL missing, or invalid download interface syntax/type.
+          schema: {$ref: '#/definitions/types.ErrorRes'}
+        "409":
+          description: Subscription ID already used by a group or subscription.
+          schema: {$ref: '#/definitions/types.ErrorRes'}
+        "502":
+          description: Download failed, including an unavailable selected device.
+          schema: {$ref: '#/definitions/types.ErrorRes'}
+    put:
+      summary: Replace subscriptions
+      tags: [subscriptions]
+      consumes: [application/json]
+      produces: [application/json]
+      description: >-
+        Replaces the collection. For an existing ID, omitted/null fetchInterface
+        preserves the saved device, while explicit empty string clears it.
+        Device availability is not required for saving metadata.
+      parameters:
+      - {in: query, name: save, type: boolean, default: true}
+      - in: body
+        name: json
+        required: true
+        schema: {$ref: '#/definitions/types.SubscriptionsReq'}
+      responses:
+        "200": {description: '{status: ok}'}
+        "400":
+          description: Invalid request, including download interface syntax/type.
+          schema: {$ref: '#/definitions/types.ErrorRes'}
+        "409":
+          description: Conflicting ID or stale rule changes.
+          schema: {$ref: '#/definitions/types.ErrorRes'}
+        "500":
+          description: Apply or persistence failure; a persistence failure may include applied subscription metadata.
+          schema: {$ref: '#/definitions/types.ErrorRes'}
+  /api/v1/subscriptions/rules:
+    get:
+      summary: Preview rules from a subscription URL
+      tags: [subscriptions]
+      produces: [application/json]
+      description: Downloads through the optional literal device without saving a subscription.
+      parameters:
+      - {in: query, name: url, type: string, required: true}
+      - in: query
+        name: fetchInterface
+        type: string
+        maxLength: 15
+        pattern: '^(?!\.{1,2}$|blackhole$)[A-Za-z0-9_.-]*$'
+        description: Literal kernel device; absent/empty uses system routing. System DNS routing is unchanged.
+      - {in: query, name: summary, type: boolean, default: false}
+      responses:
+        "200": {description: '{rules: [...]}, or {count: integer, types: object} with summary=true.'}
+        "400":
+          description: Missing URL or invalid download interface syntax.
+          schema: {$ref: '#/definitions/types.ErrorRes'}
+        "502":
+          description: Download failed, including an unavailable selected device.
+          schema: {$ref: '#/definitions/types.ErrorRes'}
+  /api/v1/subscriptions/{subscriptionID}/sync:
+    post:
+      summary: Synchronize a subscription
+      tags: [subscriptions]
+      consumes: [application/json]
+      produces: [application/json]
+      description: >-
+        Downloads using the saved fetchInterface unless a one-request override
+        is supplied. Successful sync saves URL/rules unless save=false; it never
+        persists a fetchInterface override. Concurrent or stale syncs are rejected.
+      parameters:
+      - {in: path, name: subscriptionID, type: string, required: true}
+      - {in: query, name: save, type: boolean, default: true}
+      - in: body
+        name: json
+        required: false
+        schema: {$ref: '#/definitions/types.SubscriptionSyncReq'}
+      responses:
+        "200":
+          description: Current URL, rules and last-update timestamp.
+          schema: {$ref: '#/definitions/types.SubscriptionSyncRes'}
+        "400":
+          description: Invalid ID, URL or download interface syntax/type.
+          schema: {$ref: '#/definitions/types.ErrorRes'}
+        "404":
+          description: Subscription not found.
+          schema: {$ref: '#/definitions/types.ErrorRes'}
+        "409":
+          description: Sync already pending or result made stale by a subscription change.
+          schema: {$ref: '#/definitions/types.ErrorRes'}
+        "502":
+          description: Download failed, including an unavailable selected device.
+          schema: {$ref: '#/definitions/types.ErrorRes'}
   /api/v1/system/settings:
     get:
       summary: Read editable application settings and the last apply result

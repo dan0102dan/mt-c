@@ -15,8 +15,8 @@ import {
   withPriorityDefault,
 } from "../src/utils/priority.ts";
 import { registerMockDnsRoutes } from "./dns-mock.ts";
-import { registerMockLogRoutes } from "./logs-mock.ts";
 import { registerMockPolicyRoutes } from "./keenetic-policy-mock.ts";
+import { registerMockLogRoutes } from "./logs-mock.ts";
 import { registerMockSettingsRoutes } from "./settings-mock.ts";
 import { registerMockUpdateRoutes } from "./update-mock.ts";
 
@@ -313,7 +313,7 @@ app.post(`${API_BASE}/subscriptions/:id/sync`, async (c) => {
 
     const updatedSub = {
       ...SUBSCRIPTIONS[index],
-      ...body,
+      url: body.url ?? SUBSCRIPTIONS[index].url,
       rules: rules,
       lastUpdate: Math.floor(Date.now() / 1000),
     };
@@ -400,8 +400,9 @@ function mockConfig(): ServerConfig {
     app: structuredClone(appSettings),
     groups: structuredClone(DATA.groups),
     profiles: structuredClone(PROFILES),
-    subscriptions: SUBSCRIPTIONS.map((sub) => ({
+    subscriptions: SUBSCRIPTIONS.map(({ fetchInterface, ...sub }) => ({
       ...structuredClone(sub),
+      ...(fetchInterface ? { fetch_interface: fetchInterface } : {}),
       priority: sub.priority ?? DEFAULT_SUBSCRIPTION_PRIORITY,
       interval: sub.interval ?? 86400,
       last_update: sub.lastUpdate ?? 0,
@@ -440,7 +441,13 @@ function applyMockConfig(value: unknown) {
     const retained = cached?.url === sub.url ? cached : undefined;
     const originalRules = sub.rules ?? retained?.rules ?? [];
     const rules = applyRuleOverrides(originalRules, sub.overrides ?? []).rules;
-    return { ...sub, rules, lastUpdate: retained?.lastUpdate ?? sub.last_update ?? 0 };
+    const { fetch_interface, ...metadata } = sub;
+    return {
+      ...metadata,
+      fetchInterface: fetch_interface ?? "",
+      rules,
+      lastUpdate: retained?.lastUpdate ?? sub.last_update ?? 0,
+    };
   });
   PROFILES = structuredClone(candidate.profiles);
   DATA.groups = structuredClone(candidate.groups);

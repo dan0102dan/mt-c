@@ -412,11 +412,52 @@ TEST priority_prevalidation_preserves_legacy_malformed_overlay_timing(void)
     PASS();
 }
 
+TEST subscription_download_interface_roundtrip_and_validation(void)
+{
+    const char *valid[] = {"", "lo", "nwg0", "eth0.10", "veth-1", "mt_missing0", "abcdefghijklmno"};
+    for (size_t i = 0; i < sizeof(valid) / sizeof(*valid); i++) {
+        mt_config_t cfg, loaded;
+        ASSERT_EQ(MT_OK, mt_config_init_defaults(&cfg));
+        ASSERT_EQ(MT_OK, mt_config_init_defaults(&loaded));
+        char doc[256];
+        snprintf(doc, sizeof(doc), "configVersion: 0.8\nsubscriptions: [{id: aabbccdd, "
+            "interface: blackhole, fetch_interface: '%s'}]\n", valid[i]);
+        ASSERT_EQ(MT_OK, load_str(&cfg, doc));
+        ASSERT_STR_EQ(valid[i], cfg.subscriptions[0]->fetch_iface);
+        char *saved = NULL; size_t len = 0;
+        ASSERT_EQ(MT_OK, mt_config_save_buffer(&cfg, "0.8", &saved, &len));
+        ASSERT_EQ(i != 0, strstr(saved, "fetch_interface:") != NULL);
+        ASSERT_EQ(MT_OK, mt_config_load_buffer(&loaded, saved, len));
+        if (i) { ASSERT_STR_EQ(valid[i], loaded.subscriptions[0]->fetch_iface); }
+        else { ASSERT(loaded.subscriptions[0]->fetch_iface == NULL); }
+        ASSERT_STR_EQ("blackhole", loaded.subscriptions[0]->iface);
+        free(saved); mt_config_clear(&loaded); mt_config_clear(&cfg);
+    }
+    const char *invalid[] = {"blackhole", "host!lo", ".", "..", "lo:1", "lo eth0", "abcdefghijklmnop", "../lo"};
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); i++) {
+        mt_config_t cfg; ASSERT_EQ(MT_OK, mt_config_init_defaults(&cfg));
+        char doc[256];
+        snprintf(doc, sizeof(doc), "configVersion: 0.8\nsubscriptions: [{id: aabbccdd, fetch_interface: '%s'}]\n", invalid[i]);
+        ASSERT_EQ(MT_ERR_INVAL, load_str(&cfg, doc));
+        mt_config_clear(&cfg);
+    }
+    const char *nul[] = {"\\0lo", "lo\\0bad"};
+    for (size_t i = 0; i < sizeof(nul) / sizeof(*nul); i++) {
+        mt_config_t cfg; ASSERT_EQ(MT_OK, mt_config_init_defaults(&cfg));
+        char doc[256];
+        snprintf(doc, sizeof(doc), "configVersion: 0.8\nsubscriptions: [{id: aabbccdd, fetch_interface: \"%s\"}]\n", nul[i]);
+        ASSERT_EQ(MT_ERR_INVAL, load_str(&cfg, doc));
+        mt_config_clear(&cfg);
+    }
+    PASS();
+}
+
 GREATEST_MAIN_DEFS();
 
 int main(int argc, char **argv)
 {
     GREATEST_MAIN_BEGIN();
+    RUN_TEST(subscription_download_interface_roundtrip_and_validation);
     RUN_TEST(version_gate);
     RUN_TEST(overlay_and_defaults);
     RUN_TEST(legacy_duration_normalization);

@@ -90,6 +90,7 @@ typedef struct mt_subscription {
     char *name;
     char *iface;
     char *profile;
+    char *fetch_iface; /* optional literal download interface; independent from routing */
     bool enable;
     uint16_t priority;
     char *url;
@@ -242,5 +243,9 @@ mt_err_t mt_group_normalize_color(mt_group_t *g);
 
 /* strdup that maps NULL input to NULL output and reports OOM. */
 mt_err_t mt_strset(char **dst, const char *src);
+
+/* Empty/NULL selects normal system routing. Validate syntax without requiring
+ * the interface to exist while loading a configuration (VPNs may appear later). */
+bool mt_subscription_fetch_interface_valid(const char *name);
 
 #endif /* MAGITRICKLE_MODELS_H */

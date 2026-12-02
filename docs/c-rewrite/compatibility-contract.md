@@ -23,6 +23,7 @@ Source: `config/config.go`, `config/app.go`, `config.go`
 | Duration serialization | saved as Go duration strings (`5s`, `1h0m0s`) | Gap | DIFF |
 | `enable` default | **absent `enable` on group/rule/subscription unmarshals to `false`** (plain Go bool; empirically verified). NOTE: contradicts CLAUDE.md claim of default-true; API create paths default group Enable to true instead | Gap | DIFF |
 | Routing priority (D-73) | Additive `priority` on groups/subscriptions: integer 1–999, defaults 300/100 when absent. Save always includes it; invalid explicit priority rejects before applying config changes | Priority config/API tests | UT+CT |
+| Subscription download interface | Optional `fetch_interface`, independent of routing `interface`/`profile`; absent/empty uses system routing and is omitted on save. Literal device syntax is validated at load, availability at fetch | Fetch, YAML, config JSON and subscription API tests | UT+CT |
 | Field names | camelCase app keys (`httpWeb`, `dnsProxy`, `disableRemap53`, …); group/rule keys lowercase; subscription uses `last_update` (snake) | Gap | DIFF |
 | Save shape | full app tree always written; key order = Go struct order (`configVersion`, `app`, `groups`, `subscriptions`); `groups`/`subscriptions` always present (may be `[]`) | Gap | DIFF |
 | Group color | invalid `#rrggbb` → `#ffffff`; valid → lowercased (regexp2 IgnoreCase) | Gap | DIFF |
@@ -66,9 +67,9 @@ Routes (all under `/api/v1`):
 | GET /groups/{id}/rules … | same pattern per-rule; unknown rule → 404 |
 | GET /subscriptions?with_rules | 200 list |
 | PUT /subscriptions?save | replace; 400 on invalid/dup; 200 `{"status":"ok"}` |
-| POST /subscriptions?save&sync=bool | create (+optional immediate sync); dup ID → 409; missing url → 400 |
-| GET /subscriptions/rules?url= | fetch+parse remote list; fetch error → 502 |
-| POST /subscriptions/{id}/sync?save | not found → 404; invalid → 400; fetch fail → 502; 200 `{"status":"ok","subscription":{...}}` |
+| POST /subscriptions?save&fetch=bool | create; `fetch=true` downloads using `fetchInterface` before adding, without accepting client rules (D-67); dup ID → 409; missing url → 400 |
+| GET /subscriptions/rules?url=&fetchInterface= | fetch+parse remote list through the optional literal device; absent/empty uses system routing; invalid interface syntax → 400, unavailable device/fetch error → 502 |
+| POST /subscriptions/{id}/sync?save | not found → 404; invalid → 400; fetch fail → 502; pending/stale → 409; 200 `{"url":...,"rules":[...],"lastUpdate":...}`; optional nonpersisted `fetchInterface` override |
 | DELETE /subscriptions/{id}?save | 200 / 404 |
 | GET /system/interfaces | 200 `{"interfaces":[{"id","name"?}]}` |
 | POST /system/config/save | 200 `{}`? (writes config; error → 500) |
@@ -95,6 +96,15 @@ and never automatically retries an uncertain POST. Errors remain
 `{"error":"..."}`. See D-74/D-75 and `docs/webui-updates.md`.
 
 Details to freeze exactly (from code):
+
+- Subscription metadata accepts optional `fetchInterface`. POST uses the default
+  route when absent/null; bulk PUT keeps the saved value when absent/null and
+  clears it only for explicit `""`. `POST /subscriptions?fetch=true` downloads
+  through this setting before adding the subscription. Manual sync accepts a
+  one-request `fetchInterface` override (absent/null = saved, `""` = default)
+  without persisting it; scheduled sync always uses the saved device. Resolver
+  sockets keep the system DNS behavior. See **Subscription fetch interface** in
+  `decisions.md` for naming and error rules.
 
 - Success body for group/rule writes is the resource JSON (see
   `api/v1/types/*`: `enable` serialized always; `rules` key omitted when
