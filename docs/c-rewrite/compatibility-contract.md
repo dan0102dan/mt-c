@@ -203,8 +203,13 @@ port verbatim). C-verify: DIFF corpus (see regex plan in
 - `domain`: exact, case-sensitive byte compare.
 - `namespace`: exact or `.`-boundary suffix; also matches leading-dot form
   (`.example.com`).
-- `wildcard`: `*` any run, `?` exactly one char (IGLOU-EU/go-wildcard v2),
-  case-sensitive.
+- `wildcard`: `*` any run of bytes (including empty), `?` exactly one byte,
+  all other bytes including `.` and `\` literal; case-sensitive. Names use
+  DNS ASCII/A-labels. The former IGLOU-EU/go-wildcard dot/question quirks are
+  intentionally removed (decisions.md, **Wildcard literal matching**), matching
+  upstream fix `9a640be`. No new escape syntax or label-boundary restriction.
+  Imported `@mtc:` runtime patterns retain their separate ASCII case folding
+  and backslash escaping.
 - `regex`: dlclark/regexp2 (.NET semantics), compiled with IgnoreCase,
   **unanchored substring match**; invalid regex matches nothing (and
   API/subscription validation may reject earlier); no match timeout is set

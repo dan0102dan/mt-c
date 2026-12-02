@@ -92,9 +92,9 @@ memory growth under sustained churn (D-12, D-17, D-18).
 ## 6. Rules
 
 **PASS.** `domain` (exact byte compare), `namespace` (suffix +
-leading-dot form), `wildcard` (IGLOU-EU/go-wildcard-v2-compatible `*`/`?`
-semantics), `regex` (PCRE2 replacing regexp2, corpus-proven parity with an
-explicit, documented divergence list — D-07), `subnet`/`subnet6` (CIDR
+leading-dot form), `wildcard` (`*` any run, `?` exactly one byte, literal
+dots, case-sensitive), `regex` (PCRE2 replacing regexp2, corpus-proven parity
+with an explicit, documented divergence list — D-07), `subnet`/`subnet6` (CIDR
 expansion straight to ipset, never DNS-matched, `/0`→two `/1` netlink-bug
 workaround preserved), disabled-rule skip, first-match-wins per group —
 all covered by the rule-matching differential corpus (Phase 2, ported
@@ -102,6 +102,13 @@ verbatim from `models/rule_test.go`) plus the regex compatibility corpus
 runner (Go regexp2 oracle vs PCRE2, divergences enumerated and confirmed
 to match the documented known set on every differential run since
 Phase 1).
+
+**Intentional wildcard correction (2026-12-03):** the old Go library's
+dot-as-any-byte and optional-question behavior is no longer preserved.
+`*.google.com` no longer matches `evilgoogle.com`, and `?` cannot consume
+zero bytes. Five old golden outcomes change explicitly; new regressions
+cover the corrected contract and unchanged imported wildcard dialect.
+See decisions.md, **Wildcard literal matching**, and upstream `9a640be`.
 
 ## 7. Groups → netfilter mapping
 
