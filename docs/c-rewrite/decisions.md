@@ -4621,3 +4621,36 @@ notifications still acknowledge immediately, and an older daemon's notification
 response cannot be mistaken for readiness. Backend
 tests use real HTTP/event-loop code with modeled RCI and kernel transports;
 they do not replace physical-router validation.
+
+## Keenetic startup without uptime retry loop (2026-12-03)
+
+**Status: accepted at the user's request.** Supersedes only D-95's retained
+early-boot exception. `S99magitrickle start` and `restart` now share the same
+single-launch, bounded routing-readiness path regardless of router uptime.
+The script no longer leaves a detached `startup_loop` running until uptime
+300 s. That loop could return success before routing was ready, ignore
+`PREARGS`/`ARGS` and `POSTCMD`, and restart the daemon after an explicit `stop`.
+
+The existing Unix-socket netfilter status action remains the readiness signal.
+Only HTTP 204 succeeds; a legacy HTTP 200 is rejected and pending readiness
+times out after 60 s. A launched process that exits produces a visible failure
+and nonzero service status immediately. A still-running process that times out
+is left running so its existing policy/netfilter reconciliation can complete.
+The init script does not add a supervisor, retry a failed launch, or change
+the daemon's recovery, configuration, DNS processing, or firewall behavior.
+
+Runtime firmware rewrites remain the responsibility of the D-93 committer and
+the existing NDM hooks. This is deliberately not a promise that every boot
+failure self-heals: initial synchronous iptables cleanup, group setup, or DNS
+binding can fail before the committer starts. Such a failure now needs another
+explicit service start/restart after its cause is resolved. The boot caller
+receives a nonzero exit status, and the failure is printed and sent to syslog;
+the package postinst continues to propagate restart failure through `exec`.
+
+`tools/ci/tests/test_entware_init.py` covers early-boot readiness, launch failure,
+timeout with recovery left running, launch arguments/hooks, and stop without
+resurrection, alongside the existing restart and HTTP-status cases. The stop
+regression holds the old retry worker at uptime 300, stops the daemon, then
+releases the next iteration to detect a second launch deterministically.
+The suite remains part of package-contract CI. These command-fixture tests do
+not replace a reboot/start/stop check on a physical Keenetic router.

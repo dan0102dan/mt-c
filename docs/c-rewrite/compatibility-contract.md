@@ -326,6 +326,11 @@ Source: root Makefile, `files/**`, CI workflow.
   sysupgrade keep `/etc/magitrickle/`.
 - Entware init: rc.func wrapper `S99magitrickle` (PROCS=magitrickled);
   postinst restarts service. `_kn` adds ndm netfilter.d hook (socat).
+  The self-contained `_kn` init now uses one start path at any uptime: launch
+  once, wait up to 60 s for the existing netfilter status hook, and report
+  failure if the process exits or readiness times out. The former early-boot
+  detached respawn loop is intentionally removed; see decisions.md,
+  "Keenetic startup without uptime retry loop".
 - OpenWrt init: procd, respawn, uci `magitrickle.main.enabled` gate,
   runs as configured user (default root).
 - Upgrade path: package replace + service restart; config preserved via
