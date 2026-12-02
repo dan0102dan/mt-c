@@ -23,7 +23,7 @@ jobs:
         run: python3 tools/ci/tests/test_ci_orchestration.py
       - name: Test Entware packaged install hooks
         run: python3 tools/ci/tests/test_entware_ipk.py
-      - name: Test Keenetic service restart failures
+      - name: Test Keenetic boot, stop, and restart readiness
         run: python3 tools/ci/tests/test_entware_init.py
       - name: Check frontend build cache isolation
         run: python3 tools/tests/frontend_variants.py
