@@ -27,16 +27,16 @@ wildcard	test*.com	test123.com	match
 wildcard	test??.com	test12.com	match
 wildcard	test??.com	test123.com	nomatch
 wildcard	test.com	test12.com	nomatch
-wildcard	test.com	testXcom	match
-wildcard	a.b	aXb	match
+wildcard	test.com	testXcom	nomatch
+wildcard	a.b	aXb	nomatch
 wildcard	a.b	ab	nomatch
 wildcard	*	anything.at.all	match
 wildcard	*		match
 wildcard			match
 wildcard		x	nomatch
 wildcard	?	x	match
-wildcard	?		match
-wildcard	??	x	match
+wildcard	?		nomatch
+wildcard	??	x	nomatch
 wildcard	a?	ab	match
 wildcard	a?c	abc	match
 wildcard	*a*b*c*	xaybzc	match
@@ -44,7 +44,33 @@ wildcard	*a*b*c*	cba	nomatch
 wildcard	a*	a	match
 wildcard	*a	a	match
 wildcard	foo*bar?baz	fooXXbarYbaz	match
-wildcard	foo*bar?baz	foobarbaz	match
+wildcard	foo*bar?baz	foobarbaz	nomatch
+wildcard	*.google.com	maps.google.com	match
+wildcard	*.google.com	a.b.google.com	match
+wildcard	*.google.com	.google.com	match
+wildcard	*.google.com	google.com	nomatch
+wildcard	*.google.com	evilgoogle.com	nomatch
+wildcard	*.google.com	xgooglexcom	nomatch
+wildcard	api.example.com	apixexample-com	nomatch
+wildcard	a.b	a.b	match
+wildcard	api?.x.com	api.x.com	nomatch
+wildcard	api?.x.com	api1.x.com	match
+wildcard	a?b	ab	nomatch
+wildcard	a?	a	nomatch
+wildcard	a*b*c	abc	match
+wildcard	a*b*c	aXbYbZc	match
+wildcard	a*b*c	aXbYcZ	nomatch
+wildcard	a**b	ab	match
+wildcard	?*?	a	nomatch
+wildcard	?*?	ab	match
+wildcard	*EXAMPLE*	example.com	nomatch
+wildcard	*EXAMPLE*	api.EXAMPLE.com	match
+wildcard	a\.b	a.b	nomatch
+wildcard	a\.b	a\.b	match
+wildcard	@mtc:*.example.com	API.EXAMPLE.COM	match
+wildcard	@mtc:*.example.com	apixexample.com	nomatch
+wildcard	@mtc:*a\*b\?c*	x.a*b?c.example	match
+wildcard	@mtc:*a\*b\?c*	x.axbyc.example	nomatch
 regex	^ex[apm]{3}le.com$	example.com	match
 regex	^ex[apm]{3}le.com$	exapple.com	match
 regex	^ex[apm]{3}le.com$	noexample.com	nomatch

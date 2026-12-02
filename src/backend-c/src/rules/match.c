@@ -57,8 +57,8 @@ static unsigned char fold_ascii(unsigned char c)
 
 /* Imported wildcard dialect: literal dots, ASCII case folding and '*'/'?'
  * operators; backslash escapes literal metacharacters in source keywords.
- * The internal @mtc: marker selects this path. Legacy go-wildcard remains
- * unchanged and no new configured rule type is introduced. */
+ * The internal @mtc: marker selects this path; ordinary wildcard rules remain
+ * case-sensitive and treat backslashes literally. No new configured rule type. */
 static bool domain_wildcard_match(const char *pattern, const char *domain)
 {
     const char *star = NULL, *retry = NULL;
@@ -509,7 +509,7 @@ static bool ns_trie_match(const ns_trie_t *t, const char *domain)
 struct mt_matcher {
     exact_set_t exact;
     ns_trie_t ns;
-    mt_rule_matcher_t **scan; /* native keyword/glob, legacy wildcard, regex */
+    mt_rule_matcher_t **scan; /* imported keyword/glob, ordinary wildcard, regex */
     size_t n_scan;
 };
 

@@ -146,6 +146,39 @@ inline options, `\A/\z/\Z`, `\p{L}`, atomic groups, conditionals — parity
 подтверждён. Match/depth limits включены (1e6/1e4) как hardening.
 Phase 2: прогнать корпус, расширенный реальными пользовательскими списками.
 
+## Wildcard literal matching (2026-12-03)
+
+**Status: accepted at the user's request.** Ordinary `wildcard` rules now
+use the corrected semantics introduced upstream by
+[`9a640be`](https://github.com/MagiTrickle/MagiTrickle/commit/9a640beb6f7568c53029069cfd054ab22dd71cc4).
+The original C port faithfully copied IGLOU-EU/go-wildcard v2, including
+its dot-as-any-byte and optional-question quirks. This routed unrelated
+names: `*.google.com` matched `evilgoogle.com` and `xgooglexcom`.
+
+Only `*` and `?` are operators: `*` consumes any number of bytes, including
+zero; `?` consumes exactly one. Dots, backslashes and all other bytes are
+literal. Matching remains case-sensitive and byte-based (DNS ASCII/A-labels),
+and `*` may span labels. No escape syntax or special handling of the bare
+parent domain is introduced: `*.example.com` does not match `example.com`,
+but can match `.example.com` because the star is allowed to be empty.
+The imported `@mtc:` runtime dialect keeps its existing ASCII case folding
+and backslash escaping; its implementation is unchanged.
+
+The matcher uses no allocation or recursion. Single-rule matching, group
+indexes, routing snapshots and cached-address reconciliation already share
+this function, so the correction applies to manual groups and ordinary
+subscription wildcard rules without a configuration migration.
+
+This intentionally supersedes the historical wildcard parity recorded in
+the Phase 2 report and D-45's frozen corpus. Exactly five existing golden
+results change from match to non-match: `test.com/testXcom`, `a.b/aXb`,
+`?/empty`, `??/x` and `foo*bar?baz/foobarbaz`. New golden cases, direct and
+indexed matching tests, and an independent prefix-DP oracle for all short
+patterns cover literal dots, mandatory questions, star backtracking and
+unchanged case/escape behavior. Existing configurations that relied on the
+incorrect matches will now route fewer names; use explicit `?` or `*` where
+a wildcard was intended.
+
 ## D-08 — ipset/route/link via libmnl; iptables via save/restore exec
 
 Status: proposed. Keeps the proven Go architecture (contract §7); fake

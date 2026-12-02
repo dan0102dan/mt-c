@@ -1,8 +1,10 @@
-/* Ports the corpus from src/backend/models/rule_test.go plus wildcard-dot
- * quirk cases; the full Go↔C corpus runs in tests/differential. */
+/* Historical rule corpus plus regressions for intentional wildcard fixes.
+ * The frozen compatibility corpus runs in tests/differential. */
 #include "greatest.h"
 
 #include "magitrickle/match.h"
+
+#include <string.h>
 
 static bool m1(const char *type, const char *rule, const char *domain)
 {
@@ -63,12 +65,119 @@ TEST wildcard_go_corpus(void)
     PASS();
 }
 
-TEST wildcard_dot_matches_any_byte(void)
+TEST wildcard_literal_dots_and_exact_questions(void)
 {
-    /* go-wildcard v2 quirk: '.' in the pattern is a single-char wildcard */
-    ASSERT(m1("wildcard", "test.com", "testXcom"));
-    ASSERT(m1("wildcard", "a.b", "aXb"));
-    ASSERT_FALSE(m1("wildcard", "a.b", "ab"));
+    static const struct { const char *pattern, *name; bool expected; } cases[] = {
+        {"*.google.com", "maps.google.com", true},
+        {"*.google.com", "a.b.google.com", true},
+        {"*.google.com", ".google.com", true}, /* '*' can be empty */
+        {"*.google.com", "google.com", false},
+        {"*.google.com", "evilgoogle.com", false},
+        {"*.google.com", "xgooglexcom", false},
+        {"api.example.com", "apixexample-com", false},
+        {"test.com", "testXcom", false},
+        {"a.b", "a.b", true},
+        {"a.b", "aXb", false},
+        {"a.b", "ab", false},
+        {"?", "", false},
+        {"?", "a", true},
+        {"?", ".", true},
+        {"?", "ab", false},
+        {"??", "a", false},
+        {"??", "ab", true},
+        {"a?", "a", false},
+        {"a?", "ab", true},
+        {"a?b", "ab", false},
+        {"a?b", "axb", true},
+        {"api?.x.com", "api.x.com", false},
+        {"api?.x.com", "api1.x.com", true},
+        {"api?.x.com", "api12.x.com", false},
+        {"foo*bar?baz", "foobarbaz", false},
+        {"foo*bar?baz", "fooXXbarYbaz", true},
+        {"foo*bar?baz", "foobarbarXbaz", true},
+        {"a*b*c", "abc", true},
+        {"a*b*c", "aXbYbZc", true},
+        {"a*b*c", "aXbYcZ", false},
+        {"a**b", "ab", true},
+        {"a**b", "axxb", true},
+        {"a**b", "ac", false},
+        {"*?*", "", false},
+        {"*?*", "a", true},
+        {"?*?", "a", false},
+        {"?*?", "ab", true},
+        {"*a?", "a", false},
+        {"*a?", "aaab", true},
+        {"", "", true},
+        {"", "a", false},
+        {"*", "", true},
+        {"**", "", true},
+        {"*", "anything.at.all", true},
+        {"[ab]", "a", false}, /* no regex or bracket syntax */
+        {"[ab]", "[ab]", true},
+        {"a\\.b", "a.b", false}, /* backslash is literal, not an escape */
+        {"a\\.b", "a\\.b", true},
+        {"\\*", "*", false},
+        {"\\*", "\\anything", true},
+        {"*EXAMPLE*", "example.com", false},
+        {"*EXAMPLE*", "api.EXAMPLE.com", true},
+        {"?", "\xc3\xa9", false}, /* match bytes, not Unicode code points */
+        {"??", "\xc3\xa9", true},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        ASSERT_EQ(cases[i].expected, mt_wildcard_match(cases[i].pattern, cases[i].name));
+        ASSERT_EQ(cases[i].expected, m1("wildcard", cases[i].pattern, cases[i].name));
+        mt_matcher_t *index = mt_matcher_new();
+        ASSERT(index != NULL);
+        ASSERT_EQ(MT_OK, mt_matcher_add(index, "wildcard", cases[i].pattern));
+        bool found = mt_matcher_match(index, cases[i].name);
+        mt_matcher_free(index);
+        ASSERT_EQ(cases[i].expected, found);
+    }
+    PASS();
+}
+
+/* Independent prefix-DP oracle for all short strings, not another copy of
+ * production's greedy retry logic. It catches interactions of repeated '*',
+ * mandatory '?', literal dots, and suffix backtracking. */
+static bool wildcard_reference(const char *pattern, const char *name)
+{
+    bool matched[5][5] = {{true}};
+    size_t np = strlen(pattern), nn = strlen(name);
+    for (size_t p = 1; p <= np; p++) {
+        for (size_t n = 0; n <= nn; n++) {
+            if (pattern[p - 1] == '*') {
+                matched[p][n] = matched[p - 1][n] || (n > 0 && matched[p][n - 1]);
+            } else {
+                matched[p][n] = n > 0 && matched[p - 1][n - 1] &&
+                    (pattern[p - 1] == '?' || pattern[p - 1] == name[n - 1]);
+            }
+        }
+    }
+    return matched[np][nn];
+}
+
+static void short_word(size_t code, const char *alphabet, char word[5])
+{
+    size_t n = 0, base = strlen(alphabet);
+    while (code > 0) {
+        word[n++] = alphabet[(code - 1) % base];
+        code = (code - 1) / base;
+    }
+    word[n] = '\0';
+}
+
+TEST wildcard_exhaustive_short_patterns(void)
+{
+    /* Lengths 0..4: (1+5+25+125+625) patterns × (1+3+9+27+81) names. */
+    for (size_t p = 0; p < 781; p++) {
+        char pattern[5];
+        short_word(p, "ab.*?", pattern);
+        for (size_t n = 0; n < 121; n++) {
+            char name[5];
+            short_word(n, "ab.", name);
+            ASSERT_EQ(wildcard_reference(pattern, name), mt_wildcard_match(pattern, name));
+        }
+    }
     PASS();
 }
 
@@ -138,7 +247,8 @@ int main(int argc, char **argv)
     RUN_TEST(domain_exact);
     RUN_TEST(namespace_suffix);
     RUN_TEST(wildcard_go_corpus);
-    RUN_TEST(wildcard_dot_matches_any_byte);
+    RUN_TEST(wildcard_literal_dots_and_exact_questions);
+    RUN_TEST(wildcard_exhaustive_short_patterns);
     RUN_TEST(regex_pcre2);
     RUN_TEST(invalid_regex_never_matches);
     RUN_TEST(subnet_types_never_match);

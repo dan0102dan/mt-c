@@ -1,5 +1,5 @@
-/* Typed rule-set import is additive: legacy lists and go-wildcard remain
- * unchanged. Exercise the real parser, match index and subscription models. */
+/* Typed rule-set import retains its case folding and escaping independently
+ * of ordinary wildcards. Exercise the parser, match index and subscriptions. */
 #include "greatest.h"
 
 #include <stdio.h>
@@ -61,9 +61,9 @@ TEST imported_domain_wildcard_uses_existing_type(void)
     ASSERT_FALSE(imported_matches("DOMAIN-WILDCARD,a?b", "ab"));
     ASSERT_FALSE(imported_matches("DOMAIN-WILDCARD,a?", "a"));
     ASSERT_FALSE(imported_matches("DOMAIN-WILDCARD,a.b", "aXb"));
-    /* Explicitly preserve Go-compatible wildcard quirks for existing rules. */
-    ASSERT(matches(MT_RULE_WILDCARD, "a.b", "aXb"));
-    ASSERT(matches(MT_RULE_WILDCARD, "a?", "a"));
+    /* Ordinary rules now share literal dots/exact '?' but stay case-sensitive. */
+    ASSERT_FALSE(matches(MT_RULE_WILDCARD, "a.b", "aXb"));
+    ASSERT_FALSE(matches(MT_RULE_WILDCARD, "a?", "a"));
     ASSERT_FALSE(matches(MT_RULE_WILDCARD, "*openai*", "OPENAI.COM"));
     PASS();
 }

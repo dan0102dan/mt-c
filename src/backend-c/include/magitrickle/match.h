@@ -1,10 +1,9 @@
-/* Legacy rule matching preserves Go models.Rule.IsMatch
+/* Rule matching follows the documented contract
  * (compatibility-contract.md §6):
  *   domain     exact, case-sensitive
  *   namespace  exact or dot-boundary suffix (".example.com" also matches)
- *   wildcard   IGLOU-EU/go-wildcard v2 Match port: '*' any run, '?' exactly
- *              one byte, '.' IN THE PATTERN MATCHES ANY SINGLE BYTE (quirk
- *              of the library the Go backend uses) — case-sensitive
+ *   wildcard   '*' any run (including empty), '?' exactly one byte;
+ *              all other bytes are literal, case-sensitive, no escapes
  *   imported keyword/domain glob records use the existing wildcard type
  *              and an internal case-insensitive, literal-dot runtime mode;
  *              no new rule type and no PCRE2 on the imported path.
@@ -39,7 +38,7 @@ void mt_rule_matcher_free(mt_rule_matcher_t *m);
 bool mt_rule_matcher_ok(const mt_rule_matcher_t *m); /* valid pattern? */
 bool mt_rule_matcher_match(mt_rule_matcher_t *m, const char *domain);
 
-/* Standalone wildcard match (exact IGLOU go-wildcard v2 port). */
+/* Standalone byte glob; '*' and '?' are the only metacharacters. */
 bool mt_wildcard_match(const char *pattern, const char *s);
 
 /* --- per-group index --- */
