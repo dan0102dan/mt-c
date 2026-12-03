@@ -67,6 +67,23 @@
     disabled: "Disabled",
   };
   const logOptions = $derived(logLevels.map((value) => ({ value, label: t(logLabels[value]) })));
+  const dnsModeOptions = $derived([
+    { value: "proxy", label: t("DNS proxy") },
+    { value: "nfqueue", label: t("NFQUEUE (experimental)") },
+  ]);
+  const proxyFieldsInvalid = $derived(
+    (
+      [
+        "upstreamAddress",
+        "upstreamPort",
+        "dnsAddress",
+        "dnsPort",
+        "timeoutMs",
+        "maxConcurrent",
+        "maxIdleConns",
+      ] as const
+    ).some((key) => fieldError(key)),
+  );
   const enteredInterfaces = $derived(parseInterfaceNames(config.draft.links));
   const interfaceOptions = $derived(
     [
@@ -395,64 +412,105 @@
     <fieldset class="general-form" disabled={formDisabled}>
       <legend class="sr-only">{t("General settings")}</legend>
       <FormSection id="general-dns-heading" title={t("DNS")}>
-        <div class="field-grid endpoint-grid">
-          {@render field("upstreamAddress", "Upstream DNS server")}
-          {@render field("upstreamPort", "Upstream server port", "number", 1, 65535)}
-          {@render field("dnsAddress", "Local DNS address")}
-          {@render field("dnsPort", "Local DNS port", "number", 1, 65535)}
+        <div class="field-grid">
+          <FormField
+            id="general-dnsMode"
+            label={t("DNS processing mode")}
+            error={fieldError("dnsMode") ? t(fieldError("dnsMode") ?? "") : undefined}
+          >
+            <Select
+              triggerId="general-dnsMode"
+              triggerClass="form-control"
+              options={dnsModeOptions}
+              bind:selected={config.draft.dnsMode}
+              ariaLabel={t("DNS processing mode")}
+              invalid={Boolean(fieldError("dnsMode"))}
+              describedBy={fieldError("dnsMode") ? "general-dnsMode-error" : undefined}
+              disabled={formDisabled}
+            />
+          </FormField>
+          {#if config.draft.dnsMode === "nfqueue" || fieldError("dnsQueueNum")}
+            {@render field("dnsQueueNum", "Queue number", "number", 0, 65535)}
+          {/if}
         </div>
-        <div class="switches">
-          {@render toggle("interceptDns", "Intercept queries on port 53")}
-          {@render toggle("blockPtr", "Block reverse lookups (PTR)")}
-          {@render toggle("filterAaaa", "Filter IPv6 answers (AAAA)")}
-        </div>
-        <Collapsible.Root class="advanced" bind:open={advancedOpen}>
-          <Collapsible.Trigger class="advanced-trigger" disabled={formDisabled}>
-            {#if advancedOpen}<GroupCollapse size={18} />{:else}<GroupExpand size={18} />{/if}
-            {t("Timeout and limits")}
-          </Collapsible.Trigger>
-          <Collapsible.Content>
-            <div class="field-grid">
-              {@render field("timeoutMs", "Response timeout (ms)", "number", 1, UINT32_MAX)}
-              {@render field("maxConcurrent", "Concurrent query limit", "number", 1, UINT32_MAX)}
-              {@render field("maxIdleConns", "Idle connection limit", "number", 0, UINT32_MAX)}
-            </div>
-          </Collapsible.Content>
-        </Collapsible.Root>
+        {#if config.draft.dnsMode === "nfqueue"}
+          <p class="notice">
+            {t(
+              "Observes UDP/53 replies without changing packets. Your existing DNS server stays in use. PTR blocking, AAAA filtering and TCP DNS observation are unavailable in this mode.",
+            )}
+          </p>
+          <p class="notice">
+            {t("Requires Linux 3.10 or newer and NFQUEUE kernel support.")}
+          </p>
+        {/if}
+        {#if config.draft.dnsMode !== "nfqueue" || proxyFieldsInvalid}
+          <div class="field-grid endpoint-grid">
+            {@render field("upstreamAddress", "Upstream DNS server")}
+            {@render field("upstreamPort", "Upstream server port", "number", 1, 65535)}
+            {@render field("dnsAddress", "Local DNS address")}
+            {@render field("dnsPort", "Local DNS port", "number", 1, 65535)}
+          </div>
+          <div class="switches">
+            {@render toggle("interceptDns", "Intercept queries on port 53")}
+            {@render toggle("blockPtr", "Block reverse lookups (PTR)")}
+            {@render toggle("filterAaaa", "Filter IPv6 answers (AAAA)")}
+          </div>
+          <Collapsible.Root class="advanced" bind:open={advancedOpen}>
+            <Collapsible.Trigger class="advanced-trigger" disabled={formDisabled}>
+              {#if advancedOpen}<GroupCollapse size={18} />{:else}<GroupExpand size={18} />{/if}
+              {t("Timeout and limits")}
+            </Collapsible.Trigger>
+            <Collapsible.Content>
+              <div class="field-grid">
+                {@render field("timeoutMs", "Response timeout (ms)", "number", 1, UINT32_MAX)}
+                {@render field("maxConcurrent", "Concurrent query limit", "number", 1, UINT32_MAX)}
+                {@render field("maxIdleConns", "Idle connection limit", "number", 0, UINT32_MAX)}
+              </div>
+            </Collapsible.Content>
+          </Collapsible.Root>
+        {/if}
       </FormSection>
 
       <FormSection id="general-routing-heading" title={t("Traffic routing")}>
-        <FormField
-          id="general-links"
-          label={t("DNS interception interfaces")}
-          error={fieldError("links") ? t(fieldError("links") ?? "") : undefined}
-        >
-          <div class="interface-picker">
-            <input
-              id="general-links"
-              class="form-control"
-              type="text"
-              bind:value={config.draft.links}
-              autocomplete="off"
-              spellcheck="false"
-              placeholder={t("Example: br0, br-lan")}
-              aria-invalid={Boolean(fieldError("links"))}
-              aria-describedby={fieldError("links") ? "general-links-error" : undefined}
-            />
-            <Select
-              options={interfaceOptions}
-              bind:selected={interfaceCandidate}
-              onValueChange={addInterface}
-              ariaLabel={t("Add interface")}
-              disabled={formDisabled || !interfaceOptions.length}
-              bounded
-            >
-              {#snippet trigger()}<Add size={20} /><span class="add-interface-label"
-                  >{t("Add interface")}</span
-                >{/snippet}
-            </Select>
-          </div>
-        </FormField>
+        {#if config.draft.dnsMode !== "nfqueue" || fieldError("links")}
+          <FormField
+            id="general-links"
+            label={t("DNS interception interfaces")}
+            error={fieldError("links") ? t(fieldError("links") ?? "") : undefined}
+          >
+            <div class="interface-picker">
+              <input
+                id="general-links"
+                class="form-control"
+                type="text"
+                bind:value={config.draft.links}
+                autocomplete="off"
+                spellcheck="false"
+                placeholder={t("Example: br0, br-lan")}
+                aria-invalid={Boolean(fieldError("links"))}
+                aria-describedby={fieldError("links") ? "general-links-error" : undefined}
+              />
+              <Select
+                options={interfaceOptions}
+                bind:selected={interfaceCandidate}
+                onValueChange={addInterface}
+                ariaLabel={t("Add interface")}
+                disabled={formDisabled || !interfaceOptions.length}
+                bounded
+              >
+                {#snippet trigger()}<Add size={20} /><span class="add-interface-label"
+                    >{t("Add interface")}</span
+                  >{/snippet}
+              </Select>
+            </div>
+          </FormField>
+        {:else}
+          <p class="notice">
+            {t(
+              "DNS replies are observed on every egress interface except loopback. Routing remains limited by the enabled IP families and configured routing rules.",
+            )}
+          </p>
+        {/if}
         <div class="switches">
           {@render toggle("ipv4", "Process IPv4 traffic")}
           {@render toggle("ipv6", "Process IPv6 traffic")}

@@ -45,9 +45,87 @@ TEST overlay_and_defaults(void)
     ASSERT_STR_EQ("[::]", cfg.app.dns_proxy.host.address);
     ASSERT_STR_EQ("127.0.0.1", cfg.app.dns_proxy.upstream.address);
     ASSERT_EQ(53, cfg.app.dns_proxy.upstream.port);
+    ASSERT_EQ(MT_DNS_MODE_PROXY, cfg.app.dns_proxy.mode);
+    ASSERT_EQ(3553, cfg.app.dns_proxy.nfqueue.queue_num);
     ASSERT_STR_EQ("debug", cfg.app.log_level);
     ASSERT_EQ(5000 * MT_DURATION_MS, cfg.app.dns_proxy.timeout);
     mt_config_clear(&cfg);
+    PASS();
+}
+
+TEST dns_transport_roundtrip_and_legacy_overlay(void)
+{
+    const uint16_t queues[] = {0, 3553, UINT16_MAX};
+    for (size_t i = 0; i < sizeof(queues) / sizeof(queues[0]); i++) {
+        mt_config_t cfg, restored;
+        ASSERT_EQ(MT_OK, mt_config_init_defaults(&cfg));
+        char doc[256];
+        snprintf(doc, sizeof(doc), "configVersion: 0.7.0\napp:\n  dnsProxy:\n    mode: nfqueue\n    nfqueue: {queueNum: %u}\n", queues[i]);
+        ASSERT_EQ(MT_OK, load_str(&cfg, doc));
+        ASSERT_EQ(MT_DNS_MODE_NFQUEUE, cfg.app.dns_proxy.mode);
+        ASSERT_EQ(queues[i], cfg.app.dns_proxy.nfqueue.queue_num);
+        mt_app_config_t clone;
+        ASSERT_EQ(MT_OK, mt_app_config_clone(&clone, &cfg.app));
+        ASSERT_EQ(MT_DNS_MODE_NFQUEUE, clone.dns_proxy.mode);
+        ASSERT_EQ(queues[i], clone.dns_proxy.nfqueue.queue_num);
+        ASSERT(clone.dns_proxy.upstream.address != cfg.app.dns_proxy.upstream.address);
+        mt_app_config_clear(&clone);
+        /* SIGHUP's legacy overlay must not implicitly switch back to proxy. */
+        ASSERT_EQ(MT_OK, load_str(&cfg, "configVersion: 0.7.0\napp: {dnsProxy: {timeout: 2s}}\n"));
+        ASSERT_EQ(MT_DNS_MODE_NFQUEUE, cfg.app.dns_proxy.mode);
+        ASSERT_EQ(queues[i], cfg.app.dns_proxy.nfqueue.queue_num);
+        char *saved = NULL; size_t length = 0;
+        ASSERT_EQ(MT_OK, mt_config_save_buffer(&cfg, "0.99.0", &saved, &length));
+        ASSERT(strstr(saved, "mode: nfqueue\n"));
+        ASSERT(strstr(saved, "nfqueue:\n"));
+        ASSERT_EQ(MT_OK, mt_config_init_defaults(&restored));
+        ASSERT_EQ(MT_OK, mt_config_load_buffer(&restored, saved, length));
+        ASSERT_EQ(MT_DNS_MODE_NFQUEUE, restored.app.dns_proxy.mode);
+        ASSERT_EQ(queues[i], restored.app.dns_proxy.nfqueue.queue_num);
+        free(saved); mt_config_clear(&restored);
+        ASSERT_EQ(MT_OK, load_str(&cfg, "configVersion: 0.7.0\napp: {dnsProxy: {mode: proxy}}\n"));
+        ASSERT_EQ(MT_DNS_MODE_PROXY, cfg.app.dns_proxy.mode);
+        ASSERT_EQ(queues[i], cfg.app.dns_proxy.nfqueue.queue_num);
+        ASSERT_EQ(MT_OK, mt_config_save_buffer(&cfg, "0.99.0", &saved, &length));
+        ASSERT(strstr(saved, "    mode: proxy\n") == NULL);
+        ASSERT(strstr(saved, "    mode: nfqueue\n") == NULL);
+        ASSERT_EQ(queues[i] != 3553, strstr(saved, "queueNum:") != NULL);
+        ASSERT_EQ(MT_OK, mt_config_init_defaults(&restored));
+        ASSERT_EQ(MT_OK, mt_config_load_buffer(&restored, saved, length));
+        ASSERT_EQ(MT_DNS_MODE_PROXY, restored.app.dns_proxy.mode);
+        ASSERT_EQ(queues[i], restored.app.dns_proxy.nfqueue.queue_num);
+        free(saved); mt_config_clear(&restored); mt_config_clear(&cfg);
+    }
+    PASS();
+}
+
+TEST invalid_dns_transport_is_rejected_before_app_overlay(void)
+{
+    const char *invalid[] = {
+        "    mode: auto\n", "    mode: NFQUEUE\n", "    mode: null\n",
+        "    mode: ''\n", "    mode: true\n", "    mode: 0\n", "    mode: {}\n",
+        "    mode: proxy\n    mode: nfqueue\n", "    nfqueue: null\n",
+        "    nfqueue: []\n", "    nfqueue: 3553\n",
+        "    nfqueue: {}\n    nfqueue: {queueNum: 1}\n",
+        "    nfqueue: {queueNum: null}\n", "    nfqueue: {queueNum: '0'}\n",
+        "    nfqueue: {queueNum: -1}\n", "    nfqueue: {queueNum: 65536}\n",
+        "    nfqueue: {queueNum: 0.5}\n", "    nfqueue: {queueNum: 1.0}\n",
+        "    nfqueue: {queueNum: true}\n", "    nfqueue: {queueNum: []}\n",
+        "    nfqueue: {queueNum: 0, queueNum: 1}\n",
+        "    mode: proxy\n    nfqueue: {queueNum: -1}\n",
+    };
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+        mt_config_t cfg; ASSERT_EQ(MT_OK, mt_config_init_defaults(&cfg));
+        cfg.app.dns_proxy.mode = MT_DNS_MODE_NFQUEUE;
+        cfg.app.dns_proxy.nfqueue.queue_num = 42;
+        char doc[512];
+        snprintf(doc, sizeof(doc), "configVersion: 0.7.0\napp:\n  httpWeb: {enabled: false}\n  dnsProxy:\n%s", invalid[i]);
+        ASSERT_EQ(MT_ERR_INVAL, load_str(&cfg, doc));
+        ASSERT(cfg.app.http_web.enabled);
+        ASSERT_EQ(MT_DNS_MODE_NFQUEUE, cfg.app.dns_proxy.mode);
+        ASSERT_EQ(42, cfg.app.dns_proxy.nfqueue.queue_num);
+        mt_config_clear(&cfg);
+    }
     PASS();
 }
 
@@ -419,6 +497,8 @@ int main(int argc, char **argv)
     GREATEST_MAIN_BEGIN();
     RUN_TEST(version_gate);
     RUN_TEST(overlay_and_defaults);
+    RUN_TEST(dns_transport_roundtrip_and_legacy_overlay);
+    RUN_TEST(invalid_dns_transport_is_rejected_before_app_overlay);
     RUN_TEST(legacy_duration_normalization);
     RUN_TEST(absent_enable_is_false_and_color_normalized);
     RUN_TEST(duplicate_ids_fail);

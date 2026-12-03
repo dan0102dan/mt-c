@@ -362,6 +362,19 @@ static void emit_config(emitter_ctx_t *ctx, const mt_config_t *cfg, const char *
 
     emit_plain(ctx, "dnsProxy");
     map_start(ctx);
+    /* Preserve legacy canonical YAML for the default proxy configuration. */
+    if (a->dns_proxy.mode != MT_DNS_MODE_PROXY) {
+        emit_plain(ctx, "mode");
+        emit_plain(ctx, "nfqueue");
+    }
+    if (a->dns_proxy.mode == MT_DNS_MODE_NFQUEUE ||
+        a->dns_proxy.nfqueue.queue_num != MT_DNS_NFQUEUE_DEFAULT_QUEUE) {
+        emit_plain(ctx, "nfqueue");
+        map_start(ctx);
+        emit_plain(ctx, "queueNum");
+        emit_u64(ctx, a->dns_proxy.nfqueue.queue_num);
+        map_end(ctx);
+    }
     emit_plain(ctx, "host");
     map_start(ctx);
     emit_plain(ctx, "address");

@@ -2,13 +2,13 @@ import assert from "node:assert/strict";
 import { Hono } from "hono";
 
 import { registerMockSettingsRoutes } from "../../dev/settings-mock.ts";
+import type { ServerConfig } from "../../src/modules/config-transfer/adapter.ts";
 import {
   buildGeneralSettings,
   formatInterfaceNames,
   parseInterfaceNames,
   settingsToDraft,
 } from "../../src/modules/settings/general/config.ts";
-import type { ServerConfig } from "../../src/modules/config-transfer/adapter.ts";
 import { generalServerConfig, generalSettings } from "../mocks/general-settings.ts";
 
 const BASE = "/api/v1/system/settings";
@@ -384,4 +384,32 @@ Deno.test("malformed or cross-site requests do not start a mock operation", asyn
   ])
     assert.equal((await app.request(BASE, { method: "PUT", ...options })).status, 400);
   assert.deepEqual(await get(), initial);
+});
+
+Deno.test("NFQUEUE settings preserve proxy fields and validate the queue range", async () => {
+  const { get, put, state } = fixture();
+  const initial = await get();
+  const draft = settingsToDraft(generalSettings());
+  draft.dnsMode = "nfqueue";
+  for (const invalid of ["-1", "65536", "1.5", ""]) {
+    draft.dnsQueueNum = invalid;
+    assert.ok(buildGeneralSettings(draft).errors.dnsQueueNum);
+  }
+  draft.dnsQueueNum = "0";
+  const settings = buildGeneralSettings(draft).settings!;
+  assert.equal(settings.dnsProxy.mode, "nfqueue");
+  assert.equal(settings.dnsProxy.nfqueue.queueNum, 0);
+  assert.deepEqual(settings.dnsProxy.upstream, initial.settings.dnsProxy.upstream);
+  assert.equal((await put({ settings, revision: initial.revision })).status, 202);
+  const applied = await get();
+  assert.equal(applied.operation.state, "succeeded");
+  assert.equal(applied.settings.dnsProxy.mode, "nfqueue");
+  assert.equal(applied.settings.dnsProxy.nfqueue.queueNum, 0);
+  assert.equal(state.writes, 1);
+  const restored = settingsToDraft(applied.settings);
+  restored.dnsMode = "proxy";
+  assert.deepEqual(
+    buildGeneralSettings(restored).settings?.dnsProxy.upstream,
+    initial.settings.dnsProxy.upstream,
+  );
 });

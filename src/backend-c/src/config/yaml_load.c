@@ -58,6 +58,57 @@ static node_t *map_get(yaml_document_t *doc, node_t *map, const char *key)
     return NULL;
 }
 
+/* New transport fields are strict: duplicate keys, explicit null and lossy
+ * scalar coercions must not silently choose another packet-processing mode. */
+static bool map_get_unique(yaml_document_t *doc, node_t *map, const char *key,
+                            node_t **found)
+{
+    *found = NULL;
+    for (yaml_node_pair_t *p = map->data.mapping.pairs.start;
+         p < map->data.mapping.pairs.top; p++) {
+        node_t *k = node_of(doc, p->key);
+        if (k && k->type == YAML_SCALAR_NODE && !strcmp(scalar_text(k), key)) {
+            if (*found) { return false; }
+            *found = node_of(doc, p->value);
+        }
+    }
+    return true;
+}
+
+static mt_err_t load_dns_transport(yaml_document_t *doc, node_t *dns,
+                                    mt_dns_mode_t *mode, uint16_t *queue_num)
+{
+    if (!dns || node_is_null(dns)) { return MT_OK; }
+    if (dns->type != YAML_MAPPING_NODE) { return MT_ERR_INVAL; }
+    node_t *selected, *nfqueue;
+    if (!map_get_unique(doc, dns, "mode", &selected) ||
+        !map_get_unique(doc, dns, "nfqueue", &nfqueue)) { return MT_ERR_INVAL; }
+    mt_dns_mode_t next_mode = *mode;
+    uint16_t next_queue = *queue_num;
+    if (selected) {
+        if (selected->type != YAML_SCALAR_NODE) { return MT_ERR_INVAL; }
+        if (!strcmp(scalar_text(selected), "proxy")) { next_mode = MT_DNS_MODE_PROXY; }
+        else if (!strcmp(scalar_text(selected), "nfqueue")) { next_mode = MT_DNS_MODE_NFQUEUE; }
+        else { return MT_ERR_INVAL; }
+    }
+    if (nfqueue) {
+        if (nfqueue->type != YAML_MAPPING_NODE) { return MT_ERR_INVAL; }
+        node_t *queue;
+        if (!map_get_unique(doc, nfqueue, "queueNum", &queue)) { return MT_ERR_INVAL; }
+        if (queue) {
+            if (queue->type != YAML_SCALAR_NODE || !scalar_is_plain(queue)) { return MT_ERR_INVAL; }
+            mt_scalar_value_t value = mt_yaml_resolve_plain(scalar_text(queue));
+            if (value.kind != MT_SCALAR_INT || (!value.is_uint && value.i < 0)) { return MT_ERR_INVAL; }
+            uint64_t number = value.is_uint ? value.u : (uint64_t)value.i;
+            if (number > UINT16_MAX) { return MT_ERR_INVAL; }
+            next_queue = (uint16_t)number;
+        }
+    }
+    *mode = next_mode;
+    *queue_num = next_queue;
+    return MT_OK;
+}
+
 /* Priority is a new strictly typed field, without legacy null/coercion
  * semantics. Missing alone retains the allocator's group/subscription default. */
 static mt_err_t load_priority(yaml_document_t *doc, node_t *map, uint16_t *dst)
@@ -349,6 +400,10 @@ static mt_err_t load_app(yaml_document_t *doc, node_t *app,
     if (app->type != YAML_MAPPING_NODE) {
         return MT_ERR_INVAL;
     }
+    node_t *dp = map_get(doc, app, "dnsProxy");
+    /* Reject invalid new fields before mutating any existing app setting. */
+    err = load_dns_transport(doc, dp, &c->dns_proxy.mode, &c->dns_proxy.nfqueue.queue_num);
+    if (err != MT_OK) { return err; }
 
 #ifdef MT_ENTWARE_KN
     node_t *kp = map_get(doc, app, "keeneticPolicy");
@@ -396,7 +451,6 @@ static mt_err_t load_app(yaml_document_t *doc, node_t *app,
         }
     }
 
-    node_t *dp = map_get(doc, app, "dnsProxy");
     if (dp != NULL && !node_is_null(dp)) {
         if (dp->type != YAML_MAPPING_NODE) {
             return MT_ERR_INVAL;

@@ -115,6 +115,13 @@ typedef struct mt_profile {
     size_t n_interfaces;
 } mt_profile_t;
 
+typedef enum mt_dns_mode {
+    MT_DNS_MODE_PROXY = 0,
+    MT_DNS_MODE_NFQUEUE = 1,
+} mt_dns_mode_t;
+
+#define MT_DNS_NFQUEUE_DEFAULT_QUEUE UINT16_C(3553)
+
 /* AppConfig with the exact defaults from Go constant.DefaultAppConfig. */
 typedef struct mt_app_config {
 #ifdef MT_ENTWARE_KN
@@ -132,6 +139,10 @@ typedef struct mt_app_config {
         char *skin;
     } http_web;
     struct {
+        mt_dns_mode_t mode;
+        struct {
+            uint16_t queue_num; /* zero is a valid queue, never a default sentinel */
+        } nfqueue;
         struct {
             char *address;
             uint16_t port;

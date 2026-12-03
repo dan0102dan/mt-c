@@ -8,6 +8,7 @@
 
 typedef struct fake_chain {
     char *name;
+    bool drop_policy;
     mt_ipt_rule_t **rules;
     size_t n, cap;
 } fake_chain_t;
@@ -165,6 +166,20 @@ static mt_err_t write_rule_parts(mt_bytebuf_t *buf, const mt_ipt_rule_t *r) {
     return err;
 }
 
+mt_err_t mt_fake_ipt_set_default_policy(mt_fake_ipt_t *f, const char *table,
+                                       const char *chain, bool accept) {
+    fake_table_t *t = ft_find(f, table);
+    fake_chain_t *c = t ? fc_find(t, chain) : NULL;
+    if (!c) { return MT_ERR_NOENT; }
+    c->drop_policy = !accept;
+    return MT_OK;
+}
+
+static bool builtin_chain(const char *name) {
+    return !strcmp(name, "INPUT") || !strcmp(name, "OUTPUT") || !strcmp(name, "FORWARD") ||
+           !strcmp(name, "PREROUTING") || !strcmp(name, "POSTROUTING");
+}
+
 static mt_err_t fake_save(mt_ipt_executable_t *self, uint8_t **out, size_t *out_len) {
     mt_fake_ipt_t *f = (mt_fake_ipt_t *)self;
     mt_bytebuf_t buf;
@@ -200,7 +215,11 @@ static mt_err_t fake_save(mt_ipt_executable_t *self, uint8_t **out, size_t *out_
         for (size_t ci = 0; ci < t->n_chains && err == MT_OK; ci++) {
             err = mt_bytebuf_append_byte(&buf, ':');
             if (err == MT_OK) { err = mt_bytebuf_append_str(&buf, chains[ci]->name); }
-            if (err == MT_OK) { err = mt_bytebuf_append_str(&buf, " - [0:0]\n"); }
+            if (err == MT_OK) {
+                const char *policy = !builtin_chain(chains[ci]->name) ? " - [0:0]\n" :
+                    chains[ci]->drop_policy ? " DROP [0:0]\n" : " ACCEPT [0:0]\n";
+                err = mt_bytebuf_append_str(&buf, policy);
+            }
         }
         for (size_t ci = 0; ci < t->n_chains && err == MT_OK; ci++) {
             fake_chain_t *c = chains[ci];

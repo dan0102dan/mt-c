@@ -50,13 +50,16 @@ cJSON *mt_settings_json(const mt_app_config_t *a)
     cJSON *auth = http ? cJSON_AddObjectToObject(http, "auth") : NULL;
     cJSON *web_host = http ? cJSON_AddObjectToObject(http, "host") : NULL;
     cJSON *dns = root ? cJSON_AddObjectToObject(root, "dnsProxy") : NULL;
+    cJSON *nfqueue = dns ? cJSON_AddObjectToObject(dns, "nfqueue") : NULL;
     cJSON *dns_host = dns ? cJSON_AddObjectToObject(dns, "host") : NULL;
     cJSON *upstream = dns ? cJSON_AddObjectToObject(dns, "upstream") : NULL;
     cJSON *nf = root ? cJSON_AddObjectToObject(root, "netfilter") : NULL;
     cJSON *ipset = nf ? cJSON_AddObjectToObject(nf, "ipset") : NULL;
     cJSON *links = root ? cJSON_AddArrayToObject(root, "link") : NULL;
-    if (!root || !http || !auth || !web_host || !dns || !dns_host || !upstream ||
+    if (!root || !http || !auth || !web_host || !dns || !nfqueue || !dns_host || !upstream ||
         !nf || !ipset || !links ||
+        !cJSON_AddStringToObject(dns, "mode", a->dns_proxy.mode == MT_DNS_MODE_NFQUEUE ? "nfqueue" : "proxy") ||
+        !cJSON_AddNumberToObject(nfqueue, "queueNum", a->dns_proxy.nfqueue.queue_num) ||
         !cJSON_AddBoolToObject(http, "enabled", a->http_web.enabled) ||
         !cJSON_AddBoolToObject(auth, "enabled", a->http_web.auth.enabled) ||
         !cJSON_AddStringToObject(web_host, "address", a->http_web.host.address) ||
@@ -100,8 +103,8 @@ mt_err_t mt_settings_revision(const mt_app_config_t *app, char revision[65])
     return MT_OK;
 }
 
-static bool fields(const cJSON *obj, const char *const *keys, size_t count,
-                    const char *path, char field[96])
+static bool fields_with_optional(const cJSON *obj, const char *const *keys, size_t count,
+                                  size_t required, const char *path, char field[96])
 {
     if (!cJSON_IsObject(obj)) { snprintf(field, 96, "%s", path); return false; }
     size_t seen = 0;
@@ -115,12 +118,18 @@ static bool fields(const cJSON *obj, const char *const *keys, size_t count,
         }
         seen |= (size_t)1 << i;
     }
-    for (size_t i = 0; i < count; i++) {
+    for (size_t i = 0; i < required; i++) {
         if (!(seen & ((size_t)1 << i))) {
             snprintf(field, 96, "%s%s%s", path, *path ? "." : "", keys[i]); return false;
         }
     }
     return true;
+}
+
+static bool fields(const cJSON *obj, const char *const *keys, size_t count,
+                    const char *path, char field[96])
+{
+    return fields_with_optional(obj, keys, count, count, path, field);
 }
 
 static const cJSON *member(const cJSON *json, const char *key)
@@ -176,16 +185,19 @@ mt_err_t mt_settings_parse(const cJSON *json, const mt_app_config_t *base,
     static const char *const http_keys[] = {"enabled", "auth", "host"};
     static const char *const auth_keys[] = {"enabled"};
     static const char *const host_keys[] = {"address", "port"};
-    static const char *const dns_keys[] = {"host", "upstream", "disableRemap53", "disableFakePTR", "disableDropAAAA", "maxIdleConns", "maxConcurrent", "timeoutMs"};
+    static const char *const dns_keys[] = {"host", "upstream", "disableRemap53", "disableFakePTR", "disableDropAAAA", "maxIdleConns", "maxConcurrent", "timeoutMs", "mode", "nfqueue"};
+    static const char *const nfqueue_keys[] = {"queueNum"};
     static const char *const nf_keys[] = {"disableIPv4", "disableIPv6", "ipset"};
     static const char *const ipset_keys[] = {"additionalTTLSeconds"};
     const cJSON *http = member(json, "httpWeb"), *auth = member(http, "auth"), *host = member(http, "host");
     const cJSON *dns = member(json, "dnsProxy"), *dns_host = member(dns, "host"), *upstream = member(dns, "upstream");
+    const cJSON *mode = member(dns, "mode"), *nfqueue = member(dns, "nfqueue");
     const cJSON *nf = member(json, "netfilter"), *ipset = member(nf, "ipset");
 #define FIELDS(object, keys, path) fields(object, keys, sizeof(keys) / sizeof((keys)[0]), path, field)
     if (!FIELDS(json, root_keys, "") || !FIELDS(http, http_keys, "httpWeb") ||
         !FIELDS(auth, auth_keys, "httpWeb.auth") || !FIELDS(host, host_keys, "httpWeb.host") ||
-        !FIELDS(dns, dns_keys, "dnsProxy") || !FIELDS(dns_host, host_keys, "dnsProxy.host") ||
+        !fields_with_optional(dns, dns_keys, sizeof(dns_keys) / sizeof(dns_keys[0]), 8, "dnsProxy", field) ||
+        (nfqueue && !FIELDS(nfqueue, nfqueue_keys, "dnsProxy.nfqueue")) || !FIELDS(dns_host, host_keys, "dnsProxy.host") ||
         !FIELDS(upstream, host_keys, "dnsProxy.upstream") || !FIELDS(nf, nf_keys, "netfilter") ||
         !FIELDS(ipset, ipset_keys, "netfilter.ipset")) { return MT_ERR_INVAL; }
 #undef FIELDS
@@ -196,6 +208,14 @@ mt_err_t mt_settings_parse(const cJSON *json, const mt_app_config_t *base,
 #define BOOL(object, key, target, path) do { const cJSON *item = member(object, key); REQUIRE(cJSON_IsBool(item), path); target = cJSON_IsTrue(item); } while (0)
 #define NUMBER(object, key, min, max, target, path) do { REQUIRE(number(member(object, key), min, max, &value), path); target = value; } while (0)
 #define STRING(object, key, target, path, valid) do { const cJSON *item = member(object, key); REQUIRE(cJSON_IsString(item) && (valid), path); err = mt_strset(&(target), item->valuestring); if (err != MT_OK) { goto fail; } } while (0)
+    if (mode) {
+        REQUIRE(cJSON_IsString(mode) && (!strcmp(mode->valuestring, "proxy") || !strcmp(mode->valuestring, "nfqueue")), "dnsProxy.mode");
+        out->dns_proxy.mode = !strcmp(mode->valuestring, "nfqueue") ? MT_DNS_MODE_NFQUEUE : MT_DNS_MODE_PROXY;
+    }
+    if (nfqueue) {
+        NUMBER(nfqueue, "queueNum", 0, UINT16_MAX, value, "dnsProxy.nfqueue.queueNum");
+        out->dns_proxy.nfqueue.queue_num = (uint16_t)value;
+    }
     BOOL(http, "enabled", out->http_web.enabled, "httpWeb.enabled");
     BOOL(auth, "enabled", out->http_web.auth.enabled, "httpWeb.auth.enabled");
     STRING(host, "address", out->http_web.host.address, "httpWeb.host.address", listen_address(item->valuestring));
@@ -252,7 +272,10 @@ static mt_app_config_t effective_settings(const mt_settings_t *s)
 {
     mt_app_config_t app = s->config->app; /* borrowed strings; projection only */
     if (!app.http_web.host.port) { app.http_web.host.port = s->http_port ? s->http_port : 8080; }
-    if (!app.dns_proxy.host.port && s->dns_port) { app.dns_proxy.host.port = s->dns_port; }
+    if (!app.dns_proxy.host.port) {
+        if (s->dns_port) { app.dns_proxy.host.port = s->dns_port; }
+        else if (app.dns_proxy.mode == MT_DNS_MODE_NFQUEUE) { app.dns_proxy.host.port = 3553; }
+    }
     return app;
 }
 
@@ -593,7 +616,7 @@ static void put_settings(mt_http_req_t *req, mt_http_res_t *res, void *userdata)
     cJSON *ack = acknowledgement(s, &s->requested);
     if (!ack) { fail_operation(s, "Cannot encode settings acknowledgement"); api_error(res, 503, "SETTINGS_UNAVAILABLE", s->error, NULL); return; }
     if (unchanged) { (void)mt_http_res_write_json(res, 200, ack); return; }
-    if (s->dns_restart_required) {
+    if (s->dns_restart_required && s->requested.dns_proxy.mode == MT_DNS_MODE_PROXY) {
         if (pipe(s->resolve_pipe) != 0) { goto unavailable; }
         for (size_t i = 0; i < 2; i++) {
             int flags = fcntl(s->resolve_pipe[i], F_GETFD);
@@ -603,6 +626,8 @@ static void put_settings(mt_http_req_t *req, mt_http_res_t *res, void *userdata)
         if (pthread_create(&s->resolver, NULL, resolve_upstream, s) != 0) { goto unavailable; }
         s->resolving = true;
     } else {
+        /* Passive observation never contacts the saved proxy upstream. */
+        memset(&s->upstream, 0, sizeof(s->upstream));
         s->resolved = true; s->resolve_error = MT_OK;
     }
     if (!mt_http_res_write_json(res, 202, ack)) { response_sent(s, false); return; }

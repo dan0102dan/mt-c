@@ -12,7 +12,8 @@ typedef mt_err_t (*mt_settings_live_apply_fn)(mt_app_config_t *candidate, void *
 
 cJSON *mt_settings_json(const mt_app_config_t *app);
 mt_err_t mt_settings_revision(const mt_app_config_t *app, char revision[65]);
-/* On success out owns a clone of base with only the 20 public fields replaced.
+/* On success out owns a clone of base with only public fields replaced.
+ * Older clients may omit dnsProxy.mode/nfqueue; their current values survive.
  * On error out is empty; field identifies the invalid public field. */
 mt_err_t mt_settings_parse(const cJSON *json, const mt_app_config_t *base,
                            mt_app_config_t *out, char field[96]);
@@ -40,7 +41,7 @@ void mt_settings_runtime_stopped(mt_settings_t *settings);
 void mt_settings_register_routes(mt_httpd_t *http, mt_settings_t *settings);
 bool mt_settings_busy(const mt_settings_t *settings);
 /* Ready only after a completely written acknowledgement, successful off-loop
- * DNS resolution and a second revision check against the latest live config. */
+ * upstream resolution in proxy mode, and a second revision check. */
 bool mt_settings_ready(const mt_settings_t *settings);
 bool mt_settings_take(mt_settings_t *settings, mt_app_config_t *candidate,
                        mt_dns_upstream_t *upstream);

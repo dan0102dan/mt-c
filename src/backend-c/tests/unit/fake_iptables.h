@@ -29,6 +29,9 @@ mt_err_t mt_fake_ipt_set_initial_rules(mt_fake_ipt_t *f, const char *table, cons
 bool mt_fake_ipt_get_rules(mt_fake_ipt_t *f, const char *table, const char *chain,
                           mt_ipt_rule_t *const **out_rules, size_t *out_n);
 bool mt_fake_ipt_chain_exists(mt_fake_ipt_t *f, const char *table, const char *chain);
+/* Built-in chains default to ACCEPT; exercise policy-sensitive observers. */
+mt_err_t mt_fake_ipt_set_default_policy(mt_fake_ipt_t *f, const char *table,
+                                       const char *chain, bool accept);
 
 /* Drops every table and chain, standing in for another writer replacing
  * the whole ruleset (what Keenetic firmware does before it runs the

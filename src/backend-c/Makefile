@@ -123,6 +123,8 @@ CONFIG_SRCS := \
 # (host + feed sysroots; same cross-build caveat as CONFIG_SRCS -- Phase 8
 # provides the feed sysroots for the full cross daemon build).
 NETFILTER_SRCS := \
+    src/platform/dnsqueue.c \
+    src/netfilter/dns_queue_rules.c \
     src/netfilter/ipset.c \
     src/netfilter/ipset_nl_real.c \
     src/netfilter/ipset_to_link.c src/netfilter/failover.c \
@@ -301,6 +303,17 @@ $(BUILDDIR)/tests/test_dns_fastpath: tests/unit/test_dns_fastpath.c src/dns/prox
 	    -Wl,--wrap=mt_loop_add_timer -Wl,--wrap=mt_loop_add_reusable_timer \
 	    -o $@ $< $(filter-out $(BUILDDIR)/src/dns/proxy.o,$(LIB_OBJS)) $(TEST_SUPPORT_OBJS) $(LDLIBS) $(DEP_LIBS)
 
+# Exercise real queue dispatch/lifecycle with a local datagram transport and
+# injected kernel ACK/errors; ordinary unit tests need no CAP_NET_ADMIN.
+$(BUILDDIR)/tests/test_dnsqueue: tests/unit/test_dnsqueue.c src/platform/dnsqueue.c $(LIB_OBJS) $(TEST_SUPPORT_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -Itests/vendor -Itests/unit $(LDFLAGS) \
+	    -Wl,--wrap=mnl_socket_open -Wl,--wrap=mnl_socket_bind \
+	    -Wl,--wrap=mnl_socket_get_fd -Wl,--wrap=mnl_socket_get_portid \
+	    -Wl,--wrap=mnl_socket_sendto -Wl,--wrap=mnl_socket_close \
+	    -Wl,--wrap=recvmsg -Wl,--wrap=uname \
+	    -o $@ $< $(filter-out $(BUILDDIR)/src/platform/dnsqueue.o,$(LIB_OBJS)) $(TEST_SUPPORT_OBJS) $(LDLIBS) $(DEP_LIBS)
+
 $(BUILDDIR)/tests/test_loop_timer_queue: tests/unit/test_loop_timer_queue.c src/platform/loop.c $(LIB_OBJS) $(TEST_SUPPORT_OBJS)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -Itests/vendor -Itests/unit $(LDFLAGS) -o $@ $< $(filter-out $(BUILDDIR)/src/platform/loop.o,$(LIB_OBJS)) $(TEST_SUPPORT_OBJS) $(LDLIBS) $(DEP_LIBS)
@@ -404,6 +417,9 @@ $(BUILDDIR)/tests/test_settings: tests/unit/test_settings.c $(MAIN_SRC) $(LIB_OB
 	    -Wl,--wrap=mt_ruleset_snapshot_build \
 	    -Wl,--wrap=getifaddrs -Wl,--wrap=freeifaddrs \
 	    -Wl,--wrap=mt_dnsproxy_resolve_upstream -Wl,--wrap=rename -Wl,--wrap=send \
+	    -Wl,--wrap=mt_dnsqueue_create -Wl,--wrap=mt_dnsqueue_start -Wl,--wrap=mt_dnsqueue_stop \
+	    -Wl,--wrap=mt_dnsqueue_destroy -Wl,--wrap=mt_dnsqueue_set_query_log \
+	    -Wl,--wrap=mt_dnsqueue_set_error_callback -Wl,--wrap=mt_dnsqueue_stats \
 	    -o $@ $< $(LIB_OBJS) $(TEST_SUPPORT_OBJS) $(LDLIBS) $(DEP_LIBS)
 
 $(BUILDDIR)/tests/test_rule_priority: tests/unit/test_rule_priority.c $(LIB_OBJS) $(TEST_SUPPORT_OBJS)
@@ -441,6 +457,16 @@ $(BUILDDIR)/fuzz/%: tests/fuzz/%.c $(FUZZ_LIB_OBJS) $(BUILDDIR)/.update-build-in
 	@mkdir -p $(dir $@)
 	$(FUZZ_CC) $(FUZZ_CFLAGS) -MF $@.d -fsanitize=fuzzer,address,undefined \
 	    $(LDFLAGS) -o $@ $< $(FUZZ_LIB_OBJS) $(LDLIBS) $(DEP_LIBS)
+
+$(BUILDDIR)/fuzz/fuzz_dnsqueue: tests/fuzz/fuzz_dnsqueue.c src/platform/dnsqueue.c $(FUZZ_LIB_OBJS) $(BUILDDIR)/.update-build-info Makefile
+	@mkdir -p $(dir $@)
+	$(FUZZ_CC) $(FUZZ_CFLAGS) -MF $@.d -fsanitize=fuzzer,address,undefined \
+	    $(LDFLAGS) -Wl,--wrap=mnl_socket_sendto -o $@ $< \
+	    $(filter-out $(BUILDDIR)/fuzz/src/platform/dnsqueue.o,$(FUZZ_LIB_OBJS)) $(LDLIBS) $(DEP_LIBS)
+
+$(BUILDDIR)/dnsqueue-peer: tests/kernel/dnsqueue_peer.c $(LIB_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $< $(LIB_OBJS) $(LDLIBS) $(DEP_LIBS)
 
 # corpus/ is a working directory (gitignored); it is seeded from the small
 # committed seeds/ set so a fresh checkout gets useful starting inputs.
