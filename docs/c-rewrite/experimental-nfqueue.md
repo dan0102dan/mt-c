@@ -158,6 +158,11 @@ contract; it does not promise atomicity across listeners and all kernel tables.
   unchanged bytes, firewall ordering/reconciliation, loopback exclusion, graceful
   stop, queue pressure, process death and active-policy-change cleanup. The
   existing netfilter CI runs both iptables-legacy and iptables-nft.
+  Ordinary cases use the production queue limit of 1024. The pressure case
+  changes only the test helper's outgoing queue-limit attribute to 32 and checks
+  the kernel queue count with no socket drops before its probe. This isolates
+  queue-limit fail-open from netlink/client receive-buffer loss; the production
+  runtime limit and all flags, ACKs and verdicts are unchanged.
 
 The development container forbids NETLINK_NETFILTER even inside a user/network
 namespace, so it cannot produce local real-kernel evidence. CI kernel tests and

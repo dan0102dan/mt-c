@@ -164,6 +164,25 @@ def counter(tool, mark):
     raise AssertionError(f"foreign mark rule missing: {dump}")
 
 
+def queue_state():
+    with open("/proc/net/netfilter/nfnetlink_queue", encoding="ascii") as state:
+        for line in state:
+            fields = line.split()
+            if fields and fields[0] == "3553":
+                return {"total": int(fields[2]), "user_dropped": int(fields[6])}
+    raise AssertionError("NFQUEUE listener disappeared")
+
+
+def wait_queue_size(size):
+    deadline = time.monotonic() + 3
+    while True:
+        state = queue_state()
+        if state["total"] == size:
+            return state
+        assert time.monotonic() < deadline, f"NFQUEUE did not reach {size}: {state}"
+        time.sleep(0.01)
+
+
 def integration(binary):
     if os.stat("/proc/self/ns/net").st_ino == os.stat("/proc/1/ns/net").st_ino:
         raise SystemExit("Refusing host network namespace; run under unshare --net")
@@ -240,14 +259,7 @@ def integration(binary):
         server.send({"family": 4, "to": "192.0.2.2", "port": 20053,
                      "data": payload.hex(), "repeat": 16})
         server.wait(lambda event: event.get("sent") == 16)
-        deadline = time.monotonic() + 3
-        while True:
-            with open("/proc/net/netfilter/nfnetlink_queue", encoding="ascii") as state:
-                queued = [line.split() for line in state if line.split()[0] == "3553"]
-            if queued and int(queued[0][2]) >= 16:
-                break
-            assert time.monotonic() < deadline, "responses were not queued while listener paused"
-            time.sleep(0.01)
+        wait_queue_size(16)
         helper.send("stop")
         helper.proc.send_signal(signal.SIGCONT)
         assert helper.wait(lambda line: line.startswith("stop ")) == "stop ok"
@@ -258,19 +270,24 @@ def integration(binary):
         payload = answer(500)
         local[0].sendto(payload, ("192.0.2.2", 20053)); received(client, payload)
         seen(helper, 500, 0)
-        assert helper.command("start") == "start ok"
-        # Stop userspace servicing. The production bounded queue/socket fills;
-        # a later response must still reach the client with FAIL_OPEN enabled.
+        assert helper.command("start-pressure") == "start-pressure ok"
+        # Test-only kernel limit 32 separates queue-full FAIL_OPEN from socket
+        # overflow (which can drop packets on old kernels) and UDP client loss.
         helper.pause()
         flood = answer(30000)
         server.send({"family": 4, "to": "192.0.2.2", "port": 20053,
-                     "data": flood.hex(), "repeat": 4096})
-        server.wait(lambda event: event.get("sent") == 4096)
+                     "data": flood.hex(), "repeat": 32})
+        server.wait(lambda event: event.get("sent") == 32)
+        assert wait_queue_size(32)["user_dropped"] == 0, "netlink receive buffer overflowed before kernel queue filled"
         payload = answer(30001)
         server.send({"family": 4, "to": "192.0.2.2", "port": 20053, "data": payload.hex()})
         server.wait(lambda event: "sent" in event)
         received(client, payload)
+        assert queue_state() == {"total": 32, "user_dropped": 0}, "pressure probe did not exercise the kernel queue limit"
         helper.proc.send_signal(signal.SIGCONT)
+        wait_queue_size(0)
+        seen(helper, 30000, 32)
+        seen(helper, 30001, 0)
         stats = helper.command("stats").split()
         assert stats[1] == "1" and stats[-1] == "0", stats
         # SIGKILL leaves queue-bypass rules in place. Only future packets are

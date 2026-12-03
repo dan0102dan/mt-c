@@ -4,6 +4,11 @@
 #include "magitrickle/dns_queue_rules.h"
 #include "magitrickle/log.h"
 
+#include <arpa/inet.h>
+#include <errno.h>
+#include <libmnl/libmnl.h>
+#include <linux/netfilter/nfnetlink.h>
+#include <linux/netfilter/nfnetlink_queue.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,6 +23,42 @@ struct fixture {
     unsigned seen[65536];
     bool failed;
 };
+
+/* Ordinary cases use the unmodified production queue length (1024). The
+ * fail-open case narrows only the kernel queue to 32 entries so its limit is
+ * reached before the netlink receive buffer can overflow. This test-only
+ * boundary keeps the real kernel, flags, ACKs, packets and verdicts intact. */
+static bool pressure_config;
+ssize_t __real_mnl_socket_sendto(const struct mnl_socket *nl, const void *buf, size_t len);
+ssize_t __wrap_mnl_socket_sendto(const struct mnl_socket *nl, const void *buf, size_t len);
+ssize_t __wrap_mnl_socket_sendto(const struct mnl_socket *nl, const void *buf, size_t len)
+{
+    if (!pressure_config) { return __real_mnl_socket_sendto(nl, buf, len); }
+    struct nlmsghdr header;
+    if (len < sizeof(header)) { errno = EINVAL; return -1; }
+    memcpy(&header, buf, sizeof(header));
+    if (header.nlmsg_type != ((NFNL_SUBSYS_QUEUE << 8) | NFQNL_MSG_CONFIG)) {
+        return __real_mnl_socket_sendto(nl, buf, len);
+    }
+    union { struct nlmsghdr align; uint8_t bytes[128]; } copy;
+    if (len > sizeof(copy.bytes)) { errno = EINVAL; return -1; }
+    memcpy(copy.bytes, buf, len);
+    bool changed = false;
+    size_t off = sizeof(struct nlmsghdr) + sizeof(struct nfgenmsg);
+    while (off + sizeof(struct nlattr) <= len) {
+        struct nlattr attr;
+        memcpy(&attr, copy.bytes + off, sizeof(attr));
+        if (attr.nla_len < sizeof(attr) || attr.nla_len > len - off) { errno = EINVAL; return -1; }
+        if ((attr.nla_type & 0x3fffU) == NFQA_CFG_QUEUE_MAXLEN && attr.nla_len == sizeof(attr) + 4) {
+            uint32_t limit = htonl(32);
+            memcpy(copy.bytes + off + sizeof(attr), &limit, sizeof(limit));
+            changed = true;
+        }
+        off += ((size_t)attr.nla_len + 3U) & ~(size_t)3U;
+    }
+    if (!changed) { errno = EINVAL; return -1; }
+    return __real_mnl_socket_sendto(nl, copy.bytes, len);
+}
 
 static void observed(const mt_dns_msg_t *msg, const char *client, const char *network, void *ud)
 {
@@ -51,6 +92,10 @@ static void control(mt_loop_t *loop, int fd, uint32_t events, void *ud)
         if (err == MT_OK) { err = mt_dnsqueue_stop(f->queue); }
     } else if (!strcmp(command, "start")) {
         err = start(f);
+    } else if (!strcmp(command, "start-pressure")) {
+        pressure_config = true;
+        err = start(f);
+        pressure_config = false;
     } else if (!strcmp(command, "rebuild")) {
         err = mt_dns_queue_rules_prepare_iptables(f->rules);
         if (err == MT_OK) { err = mt_ipt_commit(f->ipt4); }

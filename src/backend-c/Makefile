@@ -466,7 +466,7 @@ $(BUILDDIR)/fuzz/fuzz_dnsqueue: tests/fuzz/fuzz_dnsqueue.c src/platform/dnsqueue
 
 $(BUILDDIR)/dnsqueue-peer: tests/kernel/dnsqueue_peer.c $(LIB_OBJS)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $< $(LIB_OBJS) $(LDLIBS) $(DEP_LIBS)
+	$(CC) $(CFLAGS) $(LDFLAGS) -Wl,--wrap=mnl_socket_sendto -o $@ $< $(LIB_OBJS) $(LDLIBS) $(DEP_LIBS)
 
 # corpus/ is a working directory (gitignored); it is seeded from the small
 # committed seeds/ set so a fresh checkout gets useful starting inputs.
