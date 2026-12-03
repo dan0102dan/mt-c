@@ -368,6 +368,18 @@ $(BUILDDIR)/tests/test_large_subscriptions: tests/unit/test_large_subscriptions.
 	$(CC) $(CFLAGS) -Itests/vendor -Itests/unit $(LDFLAGS) -Wl,--wrap=mt_random_bytes -o $@ $< $(LIB_OBJS) $(TEST_SUPPORT_OBJS) $(LDLIBS) $(DEP_LIBS)
 
 # Inspect reconciliation helpers without exposing them in the production API.
+$(BUILDDIR)/tests/test_ipset_nl_commands: tests/unit/test_ipset_nl_commands.c $(LIB_OBJS) $(TEST_SUPPORT_OBJS)
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS) -Itests/vendor -Itests/unit $(LDFLAGS) -Wl,--wrap=mnl_socket_open -Wl,--wrap=mnl_socket_bind -Wl,--wrap=mnl_socket_close -Wl,--wrap=mnl_socket_sendto -Wl,--wrap=mnl_socket_recvfrom -o $@ $< $(LIB_OBJS) $(TEST_SUPPORT_OBJS) $(LDLIBS) $(DEP_LIBS)
+
+$(BUILDDIR)/tests/test_ipset_refresh_app: tests/unit/test_ipset_refresh_app.c src/netfilter/ruleset.c src/api/app.c $(LIB_OBJS) $(TEST_SUPPORT_OBJS)
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS) -Itests/vendor -Itests/unit $(LDFLAGS) -o $@ $< $(filter-out $(BUILDDIR)/src/netfilter/ruleset.o $(BUILDDIR)/src/api/app.o,$(LIB_OBJS)) $(TEST_SUPPORT_OBJS) $(LDLIBS) $(DEP_LIBS)
+
+$(BUILDDIR)/tests/test_ipset_refresh: tests/unit/test_ipset_refresh.c src/netfilter/ipset.c $(LIB_OBJS) $(TEST_SUPPORT_OBJS)
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS) -Itests/vendor -Itests/unit $(LDFLAGS) -o $@ $< $(filter-out $(BUILDDIR)/src/netfilter/ipset.o,$(LIB_OBJS)) $(TEST_SUPPORT_OBJS) $(LDLIBS) $(DEP_LIBS)
+
 $(BUILDDIR)/tests/test_ruleset_indexed: tests/unit/test_ruleset_indexed.c $(LIB_OBJS) $(TEST_SUPPORT_OBJS)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -Itests/vendor -Itests/unit $(LDFLAGS) -o $@ $< $(filter-out $(BUILDDIR)/src/netfilter/ruleset.o,$(LIB_OBJS)) $(TEST_SUPPORT_OBJS) $(LDLIBS) $(DEP_LIBS)

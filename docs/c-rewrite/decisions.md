@@ -4,6 +4,86 @@ Format: ID, status (proposed/accepted/superseded), context, decision,
 consequences. Phase 0 entries are **proposed** unless marked otherwise —
 final acceptance happens when the implementing phase starts.
 
+### Atomic ipset content refresh (2026-12-03)
+
+**Status: accepted; scoped follow-up to D-89 and D-93.** Rule reconciliation now
+prepares complete replacement `hash:net` sets and swaps their contents into the
+existing public `<prefix><id>_4` / `_6` names. The current C routing engine,
+chains, fwmarks, route tables and configuration/API fields are retained. This
+adopts the staging idea from upstream `51d45777340c8259cd8f5e898b72b0ca87533886`,
+not that commit's Go routing engine or two-slot public naming scheme.
+
+Both changed families are created and filled before the first live SWAP.
+Failure to construct desired lists, read existing contents/headers, create a
+staging set or add any entry returns an error without writing either live set.
+A SWAP is atomic for one kernel set. IPv4 and IPv6 are separate operations: a
+failed second SWAP attempts to restore IPv4 using its still-retained old set.
+If rollback also fails, the operation returns `MT_ERR_STATE`, logs the retained
+name, and retries restoration before another refresh or DNS add. DNS writes
+return `MT_ERR_AGAIN` while that recovery still fails. There is no global
+atomicity across families, groups, route changes or external kernel writers.
+
+Staging uses protocol 6, the live set's type/revision/family, default timeout,
+hashsize and maxelem, read with a header-only LIST. Only this backend's existing
+`hash:net` revision 0 format is accepted; unsupported external replacements fail
+instead of silently dropping extensions. LIST snapshots require successful
+DONE completion; success ACKs do not end a dump, interrupted/error/truncated
+completions fail, and replies from old sequences are ignored. Retained entries
+keep the greater remaining TTL, with permanent entries taking precedence. Implicit host CIDRs
+are normalized to the kernel's /32 or /128 representation, so a desired host
+cannot be deleted as an obsolete explicit-prefix alias. Successive duplicate
+host forms retain the last desired write before old-entry TTL preservation.
+Time spent building/filling staging is deducted using the monotonic clock;
+expired dynamic entries are skipped, never installed with timeout=0. DNS TTL
+writes remain the response-local, last-write behavior defined by D-87.
+
+Temporary names have 30 characters: `mts_`, a 96-bit random nonce, and a family
+suffix. Exclusive CREATE proves ownership; collisions retry with another nonce
+without adopting, flushing or destroying the existing object. Only exact names
+successfully created by the current object are cleaned. Cleanup errors retain
+those names and retry before a later refresh and during teardown. A cleanup
+error after a successful SWAP is logged without reporting the already-applied
+configuration as rejected. A process killed before cleanup can leave an orphan;
+there is deliberately no broad prefix sweep and no persistent ownership journal
+in this change. Administrators may inspect/remove such an unreferenced orphan
+while the daemon is stopped. Names alone cannot prove ownership of another
+process's kernel objects.
+
+Content-only updates keep existing route objects: individual group edits/rule
+CRUD, bulk group replacement with the same order and routing identity, and
+subscription fetch/replacement with unchanged order, IDs, enable flags,
+interfaces/profiles and effective priorities. Subscription content refresh no
+longer disables every subscription, and unchanged subscriptions issue no ipset
+writes. Route topology changes and full prepared YAML reload/import retain the
+existing C rebuild path. Earlier successful groups in a multi-group request
+may require best-effort reconciliation on a later failure; this is not a
+multi-group transaction. Group rule candidates and group/subscription DNS matcher snapshots are
+prepared before apply, and old models/snapshots survive a failed fill. The app
+holds `nf_mu` through temporary group rebinding, sync, publication and ownership
+transfer, so the committer cannot read a freed candidate. DNS writes and sync
+remain owned by the event-loop thread; no asynchronous fill is introduced.
+
+Cost is deliberately explicit: changed families are fully populated, requiring
+one ADD per desired kernel member plus header, CREATE, SWAP and DESTROY
+operations and temporary kernel storage for old plus new contents. This can
+cost more than an incremental diff for a small change in a large set. Unchanged
+families use LIST comparison and allocate no staging set. The deterministic
+1,000-IPv4/1-IPv6 replacement test observes 1,001 staging ADDs, two SWAPs and no
+live ADD/DEL operations. These are operation counts, not a latency or throughput
+claim; forwarding/CPU/latency effects on routers require hardware measurement.
+
+`test_ipset_refresh` covers both-family preparation, every create/fill/list
+failure boundary, second-swap rollback and rollback failure, TTL expiry,
+permanent/longer-TTL preservation, empty refresh, cleanup retry, foreign-name
+collisions and bounded live mutation counts. Parser and linker-wrapped transport tests check typed metadata, exclusive
+CREATE/SWAP/LIST requests, network byte order and complete dump error handling. `test_ipset_refresh_app` exercises real app/ruleset
+content paths, old model preservation, unrelated subscriptions, snapshot failure
+and a competing reader excluded by `nf_mu`. The netfilter CI job runs the
+kernel mode in a disposable network namespace for legacy and nft iptables:
+referenced sets, IPv4/IPv6 replacement, TTL/type/capacity preservation and a real
+maxelem fill rejection. It fails when the required kernel is unavailable;
+normal unprivileged unit mode explicitly skips only that kernel test.
+
 ## D-94 — Bounded DNS resource use and TTL arithmetic for General limits (2026-11-11)
 
 Status: **accepted correctness fix**. General accepts the full unsigned 32-bit

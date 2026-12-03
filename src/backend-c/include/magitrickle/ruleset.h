@@ -77,6 +77,13 @@ const mt_group_t *mt_ruleset_group(const mt_ruleset_t *rs);
 mt_group_t *mt_ruleset_group_mut(mt_ruleset_t *rs);
 bool mt_ruleset_runtime_enabled(const mt_ruleset_t *rs);
 
+/* Content-only replacement can keep the live route/ipsets. Rebind borrows
+ * group and does no kernel work; caller owns synchronization, sync and model
+ * rollback. Identity, enable flag, interface/profile and routing priority must
+ * match so changing routes still goes through the established routing engine. */
+bool mt_ruleset_same_route(const mt_ruleset_t *rs, const mt_group_t *group);
+mt_err_t mt_ruleset_rebind_group(mt_ruleset_t *rs, const mt_group_t *group);
+
 mt_err_t mt_ruleset_enable(mt_ruleset_t *rs);
 mt_err_t mt_ruleset_reconfigure_profile(mt_ruleset_t *rs);
 bool mt_ruleset_uses_interface(const mt_ruleset_t *rs, const char *name);
@@ -94,7 +101,7 @@ mt_err_t mt_ruleset_prepare_iptables(mt_ruleset_t *rs);
 /* Rebuilds ipset contents from the group's subnet/subnet6 rules (static
  * CIDRs, including the "0.0.0.0/0"/"::/0" two-halves split -- see
  * decisions.md) plus domain-type rules matched against the cache's known
- * domains, diffed against the ipset's current contents -- port of
+ * domains, prepared in private sets and swapped after a complete fill -- port of
  * rule_set.go's sync(). No-op unless both runtime- and configured-enabled. */
 mt_err_t mt_ruleset_sync(mt_ruleset_t *rs, mt_cache_t *cache, int64_t now);
 

@@ -510,6 +510,13 @@ static void handle_put_group(mt_http_req_t *req, mt_http_res_t *res, void *ud) {
         mt_http_res_write_error(res, err == MT_ERR_STATE ? 409 : 400, err_msg);
         return;
     }
+    if (mt_ruleset_same_route(rs, built)) {
+        err = mt_app_replace_group_contents(ctx->app, rs, built);
+        if (err != MT_OK) { mt_http_res_write_error(res, 500, mt_err_str(err)); return; }
+        mt_http_res_write_json(res, 200, group_to_json(live, true));
+        maybe_save(ctx, req, res);
+        return;
+    }
     if (was_enabled) {
         err = mt_ruleset_disable(rs);
         if (err != MT_OK) { mt_group_free(built); mt_http_res_write_error(res, 500, mt_err_str(err)); return; }
@@ -595,22 +602,31 @@ static void handle_put_rules(mt_http_req_t *req, mt_http_res_t *res, void *ud) {
                                  err == MT_ERR_NOENT ? "rule not found" : "invalid rule");
         return;
     }
-    for (size_t k = 0; k < group->n_rules; k++) { mt_rule_free(group->rules[k]); }
-    free(group->rules);
-    group->rules = built.rules;
-    group->n_rules = built.n_rules;
-    republish_dns_snapshot(ctx);
-
-    if (mt_ruleset_runtime_enabled(rs)) {
-        err = mt_app_sync_group(ctx->app, rs);
-        if (err != MT_OK) {
-            mt_http_res_write_error(res, 500, mt_err_str(err));
-            return;
-        }
-    }
+    err = mt_app_replace_group_rules(ctx->app, rs, built.rules, built.n_rules);
+    if (err != MT_OK) { mt_http_res_write_error(res, 500, mt_err_str(err)); return; }
 
     mt_http_res_write_json(res, 200, wrap_rules(group->rules, group->n_rules));
     maybe_save(ctx, req, res);
+}
+
+static void clear_owned_rules(mt_group_t *group) {
+    for (size_t i = 0; i < group->n_rules; i++) { mt_rule_free(group->rules[i]); }
+    free(group->rules); group->rules = NULL; group->n_rules = 0;
+}
+
+static mt_err_t clone_owned_rules(const mt_group_t *source, mt_group_t *out) {
+    for (size_t i = 0; i < source->n_rules; i++) {
+        const mt_rule_t *old = source->rules[i];
+        mt_rule_t *rule = mt_rule_new();
+        mt_err_t err = rule ? MT_OK : MT_ERR_NOMEM;
+        if (rule) { rule->id = old->id; rule->enable = old->enable; }
+        if (err == MT_OK) { err = mt_strset(&rule->name, old->name); }
+        if (err == MT_OK) { err = mt_strset(&rule->type, old->type); }
+        if (err == MT_OK) { err = mt_strset(&rule->rule, old->rule); }
+        if (err == MT_OK) { err = mt_group_add_rule(out, rule); }
+        if (err != MT_OK) { mt_rule_free(rule); clear_owned_rules(out); return err; }
+    }
+    return MT_OK;
 }
 
 static void handle_create_rule(mt_http_req_t *req, mt_http_res_t *res, void *ud) {
@@ -634,20 +650,15 @@ static void handle_create_rule(mt_http_req_t *req, mt_http_res_t *res, void *ud)
         mt_http_res_write_error(res, 500, "out of memory");
         return;
     }
-    if (mt_group_add_rule(group, rule) != MT_OK) {
-        mt_rule_free(rule);
-        mt_http_res_write_error(res, 500, "out of memory");
-        return;
+    mt_group_t candidate = {0};
+    mt_err_t err = clone_owned_rules(group, &candidate);
+    if (err == MT_OK) { err = mt_group_add_rule(&candidate, rule); }
+    if (err != MT_OK) {
+        mt_rule_free(rule); clear_owned_rules(&candidate);
+        mt_http_res_write_error(res, 500, "out of memory"); return;
     }
-    republish_dns_snapshot(ctx);
-
-    if (mt_ruleset_runtime_enabled(rs)) {
-        mt_err_t err = mt_app_sync_group(ctx->app, rs);
-        if (err != MT_OK) {
-            mt_http_res_write_error(res, 500, mt_err_str(err));
-            return;
-        }
-    }
+    err = mt_app_replace_group_rules(ctx->app, rs, candidate.rules, candidate.n_rules);
+    if (err != MT_OK) { mt_http_res_write_error(res, 500, mt_err_str(err)); return; }
 
     mt_http_res_write_json(res, 200, rule_to_json(rule));
     maybe_save(ctx, req, res);
@@ -674,25 +685,18 @@ static void handle_put_rule(mt_http_req_t *req, mt_http_res_t *res, void *ud) {
         mt_http_res_write_error(res, 400, "failed to parse request");
         return;
     }
-    /* Matches Go's PutRule exactly: the resolved rule's fields are
-     * overwritten in place; the body's own "id" (if any) is never read --
-     * the rule's identity always stays the path-resolved one. */
-    mt_rule_t *rule = mt_ruleset_group_mut(rs)->rules[idx];
-    mt_err_t err = fill_rule_fields(rule, json);
+    /* The path-resolved ID remains unchanged; edits are prepared independently
+     * so a staging failure cannot publish a new DNS matcher with old sets. */
+    mt_group_t candidate = {0};
+    mt_err_t err = clone_owned_rules(mt_ruleset_group(rs), &candidate);
+    mt_rule_t *rule = err == MT_OK ? candidate.rules[idx] : NULL;
+    if (err == MT_OK) { err = fill_rule_fields(rule, json); }
     cJSON_Delete(json);
     if (err != MT_OK) {
-        mt_http_res_write_error(res, 500, "out of memory");
-        return;
+        clear_owned_rules(&candidate); mt_http_res_write_error(res, 500, "out of memory"); return;
     }
-    republish_dns_snapshot(ctx);
-
-    if (mt_ruleset_runtime_enabled(rs)) {
-        err = mt_app_sync_group(ctx->app, rs);
-        if (err != MT_OK) {
-            mt_http_res_write_error(res, 500, mt_err_str(err));
-            return;
-        }
-    }
+    err = mt_app_replace_group_rules(ctx->app, rs, candidate.rules, candidate.n_rules);
+    if (err != MT_OK) { mt_http_res_write_error(res, 500, mt_err_str(err)); return; }
 
     mt_http_res_write_json(res, 200, rule_to_json(rule));
     maybe_save(ctx, req, res);
@@ -705,19 +709,14 @@ static void handle_delete_rule(mt_http_req_t *req, mt_http_res_t *res, void *ud)
     size_t idx;
     if (!resolve_rule(rs, req, res, &idx)) { return; }
 
-    mt_group_t *group = mt_ruleset_group_mut(rs);
-    mt_rule_free(group->rules[idx]);
-    for (size_t i = idx; i + 1 < group->n_rules; i++) { group->rules[i] = group->rules[i + 1]; }
-    group->n_rules--;
-    republish_dns_snapshot(ctx);
-
-    if (mt_ruleset_runtime_enabled(rs)) {
-        mt_err_t err = mt_app_sync_group(ctx->app, rs);
-        if (err != MT_OK) {
-            mt_http_res_write_error(res, 500, mt_err_str(err));
-            return;
-        }
-    }
+    mt_group_t candidate = {0};
+    mt_err_t err = clone_owned_rules(mt_ruleset_group(rs), &candidate);
+    if (err != MT_OK) { mt_http_res_write_error(res, 500, "out of memory"); return; }
+    mt_rule_free(candidate.rules[idx]);
+    for (size_t i = idx; i + 1 < candidate.n_rules; i++) { candidate.rules[i] = candidate.rules[i + 1]; }
+    candidate.n_rules--;
+    err = mt_app_replace_group_rules(ctx->app, rs, candidate.rules, candidate.n_rules);
+    if (err != MT_OK) { mt_http_res_write_error(res, 500, mt_err_str(err)); return; }
 
     mt_http_res_write(res, 200, NULL, NULL, 0);
     maybe_save(ctx, req, res);

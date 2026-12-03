@@ -1,7 +1,6 @@
 /* Real ipset transport: hand-built NFNETLINK/NFNL_SUBSYS_IPSET messages
  * over libmnl (spec: no libnetfilter_ipset dependency, no shell-exec for
- * ipset -- see ipset.h for the wire-format provenance notes and the
- * documented "cannot be exercised in this sandbox" limitation).
+ * ipset -- see ipset.h for wire-format provenance and the kernel-test seam).
  */
 #include "magitrickle/ipset.h"
 #include "magitrickle/ipset_nl_parser.h"
@@ -10,6 +9,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <libmnl/libmnl.h>
+#include <limits.h>
 #include <linux/netfilter/ipset/ip_set.h>
 #include <linux/netfilter/nfnetlink.h>
 #include <linux/netlink.h>
@@ -51,6 +51,7 @@ static uint16_t ipset_flags(uint16_t cmd) {
     switch (cmd) {
     case IPSET_CMD_CREATE:
         return NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE;
+    case IPSET_CMD_SWAP:
     case IPSET_CMD_DESTROY:
     case IPSET_CMD_ADD:
     case IPSET_CMD_DEL:
@@ -72,36 +73,53 @@ static uint16_t ipset_flags(uint16_t cmd) {
 static mt_err_t nl_execute(nl_real_t *r, struct nlmsghdr *nlh, int *out_code,
                           void (*msg_cb)(const struct nlmsghdr *, void *), void *cb_ud) {
     *out_code = 0;
-
-    if (mnl_socket_sendto(r->nl, nlh, nlh->nlmsg_len) < 0) { return mt_err_from_errno(errno); }
+    const bool dump = (nlh->nlmsg_flags & NLM_F_DUMP) == NLM_F_DUMP;
+    const uint32_t seq = nlh->nlmsg_seq;
+    ssize_t sent;
+    do { sent = mnl_socket_sendto(r->nl, nlh, nlh->nlmsg_len); }
+    while (sent < 0 && errno == EINTR);
+    if (sent < 0) { return mt_err_from_errno(errno); }
+    if ((size_t)sent != nlh->nlmsg_len) { return MT_ERR_IO; }
 
     uint8_t buf[MT_IPSET_RECVBUF];
     for (;;) {
-        ssize_t ret = mnl_socket_recvfrom(r->nl, buf, sizeof(buf));
+        ssize_t ret;
+        do { ret = mnl_socket_recvfrom(r->nl, buf, sizeof(buf)); }
+        while (ret < 0 && errno == EINTR);
         if (ret < 0) { return mt_err_from_errno(errno); }
-        if (ret == 0) { break; }
+        if (ret == 0) { return MT_ERR_PROTO; }
 
         int len = (int)ret;
         struct nlmsghdr *h = (struct nlmsghdr *)buf;
-        bool done = false;
         while (mnl_nlmsg_ok(h, len)) {
+            /* An interrupted dump/previous ACK may still be queued. It must
+             * neither complete this transaction nor contribute its rows. */
+            if (h->nlmsg_seq != seq) { h = mnl_nlmsg_next(h, &len); continue; }
+            if (h->nlmsg_flags & NLM_F_DUMP_INTR) { return MT_ERR_AGAIN; }
             if (h->nlmsg_type == NLMSG_ERROR) {
-                struct nlmsgerr *e = (struct nlmsgerr *)mnl_nlmsg_get_payload(h);
+                if (mnl_nlmsg_get_payload_len(h) < sizeof(struct nlmsgerr)) { return MT_ERR_PROTO; }
+                const struct nlmsgerr *e = mnl_nlmsg_get_payload(h);
+                if (e->error == INT_MIN) { return MT_ERR_PROTO; }
                 *out_code = e->error < 0 ? -e->error : e->error;
-                done = true;
-                break;
+                if (*out_code != 0 || !dump) { return MT_OK; }
+                /* A success ACK acknowledges a dump request, not completion.
+                 * Consume its DONE (including a late error) before publishing. */
+            } else if (h->nlmsg_type == NLMSG_DONE) {
+                if (!dump || mnl_nlmsg_get_payload_len(h) < sizeof(int)) { return MT_ERR_PROTO; }
+                int status; memcpy(&status, mnl_nlmsg_get_payload(h), sizeof(status));
+                if (status == INT_MIN) { return MT_ERR_PROTO; }
+                *out_code = status < 0 ? -status : status;
+                return MT_OK;
+            } else if (h->nlmsg_type == NLMSG_OVERRUN) {
+                return MT_ERR_IO;
+            } else if (h->nlmsg_type != NLMSG_NOOP) {
+                if (!dump || h->nlmsg_type != nlh->nlmsg_type) { return MT_ERR_PROTO; }
+                if (msg_cb) { msg_cb(h, cb_ud); }
             }
-            if (h->nlmsg_type == NLMSG_DONE) {
-                done = true;
-                break;
-            }
-            if (msg_cb) { msg_cb(h, cb_ud); }
             h = mnl_nlmsg_next(h, &len);
         }
-        if (done) { break; }
-        if (!(nlh->nlmsg_flags & NLM_F_DUMP)) { break; }
+        if (len != 0) { return MT_ERR_PROTO; }
     }
-    return MT_OK;
 }
 
 static mt_err_t real_create(mt_ipset_nl_t *self, const char *name, int family,
@@ -126,6 +144,129 @@ static mt_err_t real_create(mt_ipset_nl_t *self, const char *name, int family,
     if (err != MT_OK) { return err; }
     if (code == 0) { return MT_OK; }
     return mt_err_from_errno(code);
+}
+
+/* Staging creation is exclusive: never adopt or delete a colliding set. */
+static mt_err_t real_create_exclusive(mt_ipset_nl_t *self, const char *name,
+                                      const mt_ipset_params_t *p) {
+    if (strlen(name) >= MT_IPSET_NAME_SIZE || strcmp(p->type, "hash:net") ||
+        p->revision != 0 || (p->family != AF_INET && p->family != AF_INET6) ||
+        !p->hashsize || !p->maxelem) { return MT_ERR_INVAL; }
+    nl_real_t *r = (nl_real_t *)self;
+    uint8_t buf[MT_IPSET_REQBUF] = {0};
+    struct nlmsghdr *h = put_header(buf, IPSET_CMD_CREATE,
+                                      ipset_flags(IPSET_CMD_CREATE) | NLM_F_EXCL, ++r->seq);
+    mnl_attr_put_strz(h, IPSET_ATTR_SETNAME, name);
+    mnl_attr_put_strz(h, IPSET_ATTR_TYPENAME, p->type);
+    mnl_attr_put_u8(h, IPSET_ATTR_REVISION, p->revision);
+    mnl_attr_put_u8(h, IPSET_ATTR_FAMILY, p->family);
+    struct nlattr *data = mnl_attr_nest_start(h, IPSET_ATTR_DATA);
+    mnl_attr_put_u32(h, IPSET_ATTR_TIMEOUT | NLA_F_NET_BYTEORDER, htonl(p->default_timeout));
+    mnl_attr_put_u32(h, IPSET_ATTR_HASHSIZE | NLA_F_NET_BYTEORDER, htonl(p->hashsize));
+    mnl_attr_put_u32(h, IPSET_ATTR_MAXELEM | NLA_F_NET_BYTEORDER, htonl(p->maxelem));
+    mnl_attr_nest_end(h, data);
+    int code = 0;
+    mt_err_t err = nl_execute(r, h, &code, NULL, NULL);
+    if (err != MT_OK) { return err; }
+    if (code == EEXIST || code == IPSET_ERR_EXIST) { return MT_ERR_EXIST; }
+    return code ? mt_err_from_errno(code) : MT_OK;
+}
+
+static mt_err_t real_swap(mt_ipset_nl_t *self, const char *name, const char *other) {
+    if (strlen(name) >= MT_IPSET_NAME_SIZE || strlen(other) >= MT_IPSET_NAME_SIZE) {
+        return MT_ERR_INVAL;
+    }
+    nl_real_t *r = (nl_real_t *)self;
+    uint8_t buf[MT_IPSET_REQBUF] = {0};
+    struct nlmsghdr *h = put_header(buf, IPSET_CMD_SWAP, ipset_flags(IPSET_CMD_SWAP), ++r->seq);
+    mnl_attr_put_strz(h, IPSET_ATTR_SETNAME, name);
+    mnl_attr_put_strz(h, IPSET_ATTR_SETNAME2, other);
+    int code = 0;
+    mt_err_t err = nl_execute(r, h, &code, NULL, NULL);
+    return err != MT_OK ? err : code ? mt_err_from_errno(code) : MT_OK;
+}
+
+typedef struct header_ctx {
+    mt_ipset_params_t params;
+    unsigned seen;
+    mt_err_t err;
+} header_ctx_t;
+
+static int header_data_cb(const struct nlattr *attr, void *ud) {
+    header_ctx_t *ctx = ud;
+    uint32_t *field = NULL; unsigned bit = 0;
+    switch (mnl_attr_get_type(attr)) {
+    case IPSET_ATTR_TIMEOUT: field = &ctx->params.default_timeout; bit = 8; break;
+    case IPSET_ATTR_HASHSIZE: field = &ctx->params.hashsize; bit = 16; break;
+    case IPSET_ATTR_MAXELEM: field = &ctx->params.maxelem; bit = 32; break;
+    default: return MNL_CB_OK;
+    }
+    if ((ctx->seen & bit) || mnl_attr_validate(attr, MNL_TYPE_U32) != 0 ||
+        !(attr->nla_type & NLA_F_NET_BYTEORDER)) { return MNL_CB_ERROR; }
+    *field = ntohl(mnl_attr_get_u32(attr)); ctx->seen |= bit;
+    return MNL_CB_OK;
+}
+
+static int header_attr_cb(const struct nlattr *attr, void *ud) {
+    header_ctx_t *ctx = ud;
+    switch (mnl_attr_get_type(attr)) {
+    case IPSET_ATTR_TYPENAME:
+        if ((ctx->seen & 1u) || mnl_attr_validate(attr, MNL_TYPE_NUL_STRING) != 0 ||
+            mnl_attr_get_payload_len(attr) > sizeof(ctx->params.type) ||
+            strlen(mnl_attr_get_str(attr)) + 1 != mnl_attr_get_payload_len(attr)) { return MNL_CB_ERROR; }
+        memcpy(ctx->params.type, mnl_attr_get_str(attr), mnl_attr_get_payload_len(attr));
+        ctx->seen |= 1; break;
+    case IPSET_ATTR_FAMILY:
+        if ((ctx->seen & 2u) || mnl_attr_validate(attr, MNL_TYPE_U8) != 0) { return MNL_CB_ERROR; }
+        ctx->params.family = mnl_attr_get_u8(attr); ctx->seen |= 2; break;
+    case IPSET_ATTR_REVISION:
+        if ((ctx->seen & 4u) || mnl_attr_validate(attr, MNL_TYPE_U8) != 0) { return MNL_CB_ERROR; }
+        ctx->params.revision = mnl_attr_get_u8(attr); ctx->seen |= 4; break;
+    case IPSET_ATTR_DATA:
+        if ((ctx->seen & 64u) || !(attr->nla_type & NLA_F_NESTED) ||
+            mnl_attr_validate(attr, MNL_TYPE_NESTED) != 0) { return MNL_CB_ERROR; }
+        ctx->seen |= 64u;
+        return mnl_attr_parse_nested(attr, header_data_cb, ctx);
+    default: break;
+    }
+    return MNL_CB_OK;
+}
+
+mt_err_t mt_ipset_nl_parse_header_message(const struct nlmsghdr *h, mt_ipset_params_t *out) {
+    if (!h || !out || h->nlmsg_len < sizeof(*h) + sizeof(struct nfgenmsg)) { return MT_ERR_PROTO; }
+    header_ctx_t ctx = {0};
+    if (mnl_attr_parse(h, sizeof(struct nfgenmsg), header_attr_cb, &ctx) < 0 || ctx.seen != 127) {
+        return MT_ERR_PROTO;
+    }
+    /* These are exactly the sets this backend creates. Refuse an externally
+     * replaced set with extensions/revision we cannot reproduce faithfully. */
+    if (strcmp(ctx.params.type, "hash:net") || ctx.params.revision != 0 ||
+        (ctx.params.family != AF_INET && ctx.params.family != AF_INET6) ||
+        !ctx.params.hashsize || !ctx.params.maxelem) { return MT_ERR_STATE; }
+    *out = ctx.params;
+    return MT_OK;
+}
+
+static void header_msg_cb(const struct nlmsghdr *h, void *ud) {
+    header_ctx_t *ctx = ud;
+    ctx->err = mt_ipset_nl_parse_header_message(h, &ctx->params);
+    ctx->seen++;
+}
+
+static mt_err_t real_describe(mt_ipset_nl_t *self, const char *name, mt_ipset_params_t *out) {
+    nl_real_t *r = (nl_real_t *)self;
+    uint8_t buf[MT_IPSET_REQBUF] = {0};
+    struct nlmsghdr *h = put_header(buf, IPSET_CMD_LIST, ipset_flags(IPSET_CMD_LIST), ++r->seq);
+    mnl_attr_put_strz(h, IPSET_ATTR_SETNAME, name);
+    mnl_attr_put_u32(h, IPSET_ATTR_FLAGS | NLA_F_NET_BYTEORDER, htonl(IPSET_FLAG_LIST_HEADER));
+    header_ctx_t ctx = {0}; int code = 0;
+    mt_err_t err = nl_execute(r, h, &code, header_msg_cb, &ctx);
+    if (err != MT_OK) { return err; }
+    if (code) { return mt_err_from_errno(code); }
+    if (ctx.err != MT_OK) { return ctx.err; }
+    if (ctx.seen != 1) { return MT_ERR_PROTO; }
+    *out = ctx.params;
+    return MT_OK;
 }
 
 static mt_err_t real_destroy(mt_ipset_nl_t *self, const char *name) {
@@ -392,6 +533,9 @@ static const mt_ipset_nl_ops_t k_real_ops = {
     .del = real_del,
     .list4 = real_list4,
     .list6 = real_list6,
+    .describe = real_describe,
+    .create_exclusive = real_create_exclusive,
+    .swap = real_swap,
     .destroy_self = real_destroy_self,
 };
 

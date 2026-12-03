@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 
 typedef struct fake_entry {
     uint8_t ip[16];
@@ -16,6 +17,7 @@ typedef struct fake_entry {
 typedef struct fake_set {
     char name[64];
     bool exists;
+    mt_ipset_params_t params;
     fake_entry_t *entries;
     size_t n, cap;
 } fake_set_t;
@@ -26,9 +28,9 @@ struct mt_fake_ipset_nl {
     size_t n_sets, cap_sets;
     fake_ipset_call_t *calls;
     size_t n_calls, cap_calls;
-    bool fail_pending;
-    fake_ipset_call_kind_t fail_kind;
-    mt_err_t fail_err;
+    struct { bool active; fake_ipset_call_kind_t kind; size_t skip; mt_err_t err; } faults[16];
+    void (*observer)(mt_fake_ipset_nl_t *, const fake_ipset_call_t *, void *);
+    void *observer_ud;
 };
 
 static fake_set_t *find_set(mt_fake_ipset_nl_t *f, const char *name) {
@@ -64,21 +66,25 @@ static void log_call(mt_fake_ipset_nl_t *f, const fake_ipset_call_t *call) {
         f->cap_calls = newcap;
     }
     f->calls[f->n_calls++] = *call;
+    if (f->observer) { f->observer(f, call, f->observer_ud); }
 }
 
 static bool consume_failure(mt_fake_ipset_nl_t *f, fake_ipset_call_kind_t kind, mt_err_t *out) {
-    if (f->fail_pending && f->fail_kind == kind) {
-        f->fail_pending = false;
-        *out = f->fail_err;
-        return true;
+    bool failed = false;
+    for (size_t i = 0; i < 16; i++) {
+        if (!f->faults[i].active || f->faults[i].kind != kind) { continue; }
+        if (f->faults[i].skip) { f->faults[i].skip--; }
+        else if (!failed) {
+            f->faults[i].active = false; *out = f->faults[i].err; failed = true;
+        }
     }
+    if (failed) { return true; }
     return false;
 }
 
 static mt_err_t fake_create(mt_ipset_nl_t *self, const char *name, int family,
                             uint32_t default_timeout) {
     mt_fake_ipset_nl_t *f = (mt_fake_ipset_nl_t *)self;
-    (void)family;
     fake_ipset_call_t call = {0};
     call.kind = FAKE_IPSET_CALL_CREATE;
     snprintf(call.name, sizeof(call.name), "%s", name);
@@ -92,6 +98,8 @@ static mt_err_t fake_create(mt_ipset_nl_t *self, const char *name, int family,
     fake_set_t *s = find_or_create_set(f, name);
     if (!s) { return MT_ERR_NOMEM; }
     s->exists = true;
+    s->params = (mt_ipset_params_t){.type = "hash:net", .family = (uint8_t)family,
+                                   .default_timeout = default_timeout, .hashsize = 1024, .maxelem = 65536};
     s->n = 0;
     return MT_OK;
 }
@@ -134,6 +142,7 @@ static mt_err_t fake_add(mt_ipset_nl_t *self, const char *name, const uint8_t *i
     fake_set_t *s = find_or_create_set(f, name);
     if (!s) { return MT_ERR_NOMEM; }
 
+    if (!cidr) { cidr = (uint8_t)(iplen * 8u); }
     for (size_t i = 0; i < s->n; i++) {
         if (s->entries[i].iplen == iplen && s->entries[i].cidr == cidr &&
             memcmp(s->entries[i].ip, ip, iplen) == 0) {
@@ -178,6 +187,7 @@ static mt_err_t fake_del(mt_ipset_nl_t *self, const char *name, const uint8_t *i
     fake_set_t *s = find_set(f, name);
     if (!s) { return MT_OK; } /* "entry not present" swallowed, matches Go IPSET_ERR_EXIST swallow */
 
+    if (!cidr) { cidr = (uint8_t)(iplen * 8u); }
     for (size_t i = 0; i < s->n; i++) {
         if (s->entries[i].iplen == iplen && s->entries[i].cidr == cidr &&
             memcmp(s->entries[i].ip, ip, iplen) == 0) {
@@ -253,6 +263,51 @@ static mt_err_t fake_list6(mt_ipset_nl_t *self, const char *name, mt_ipset_entry
     return MT_OK;
 }
 
+static mt_err_t fake_describe(mt_ipset_nl_t *self, const char *name, mt_ipset_params_t *out) {
+    mt_fake_ipset_nl_t *f = (mt_fake_ipset_nl_t *)self;
+    fake_ipset_call_t call = {.kind = FAKE_IPSET_CALL_DESCRIBE};
+    snprintf(call.name, sizeof(call.name), "%s", name); log_call(f, &call);
+    mt_err_t err;
+    if (consume_failure(f, call.kind, &err)) { return err; }
+    fake_set_t *s = find_set(f, name);
+    if (!s || !s->exists) { return MT_ERR_NOENT; }
+    *out = s->params;
+    return MT_OK;
+}
+
+static mt_err_t fake_create_exclusive(mt_ipset_nl_t *self, const char *name,
+                                      const mt_ipset_params_t *params) {
+    mt_fake_ipset_nl_t *f = (mt_fake_ipset_nl_t *)self;
+    fake_ipset_call_t call = {.kind = FAKE_IPSET_CALL_CREATE_EXCLUSIVE, .params = *params};
+    snprintf(call.name, sizeof(call.name), "%s", name); log_call(f, &call);
+    mt_err_t err;
+    if (consume_failure(f, call.kind, &err)) { return err; }
+    if (strlen(name) >= MT_IPSET_NAME_SIZE) { return MT_ERR_INVAL; }
+    fake_set_t *s = find_or_create_set(f, name);
+    if (!s) { return MT_ERR_NOMEM; }
+    if (s->exists) { return MT_ERR_EXIST; }
+    s->exists = true; s->n = 0; s->params = *params;
+    return MT_OK;
+}
+
+static mt_err_t fake_swap(mt_ipset_nl_t *self, const char *name, const char *other) {
+    mt_fake_ipset_nl_t *f = (mt_fake_ipset_nl_t *)self;
+    fake_ipset_call_t call = {.kind = FAKE_IPSET_CALL_SWAP};
+    snprintf(call.name, sizeof(call.name), "%s", name);
+    snprintf(call.other, sizeof(call.other), "%s", other); log_call(f, &call);
+    mt_err_t err;
+    if (consume_failure(f, call.kind, &err)) { return err; }
+    fake_set_t *a = find_set(f, name), *b = find_set(f, other);
+    if (!a || !b || !a->exists || !b->exists) { return MT_ERR_NOENT; }
+    if (a->params.family != b->params.family || strcmp(a->params.type, b->params.type) ||
+        a->params.revision != b->params.revision) { return MT_ERR_INVAL; }
+    fake_entry_t *entries = a->entries; size_t n = a->n, cap = a->cap;
+    mt_ipset_params_t params = a->params;
+    a->entries = b->entries; a->n = b->n; a->cap = b->cap; a->params = b->params;
+    b->entries = entries; b->n = n; b->cap = cap; b->params = params;
+    return MT_OK;
+}
+
 static void fake_destroy_self(mt_ipset_nl_t *self) {
     mt_fake_ipset_nl_t *f = (mt_fake_ipset_nl_t *)self;
     if (!f) { return; }
@@ -269,6 +324,9 @@ static const mt_ipset_nl_ops_t k_fake_ops = {
     .del = fake_del,
     .list4 = fake_list4,
     .list6 = fake_list6,
+    .describe = fake_describe,
+    .create_exclusive = fake_create_exclusive,
+    .swap = fake_swap,
     .destroy_self = fake_destroy_self,
 };
 
@@ -303,7 +361,33 @@ size_t mt_fake_ipset_nl_entry_count(const mt_fake_ipset_nl_t *f, const char *nam
 }
 
 void mt_fake_ipset_nl_fail_next(mt_fake_ipset_nl_t *f, fake_ipset_call_kind_t kind, mt_err_t err) {
-    f->fail_pending = true;
-    f->fail_kind = kind;
-    f->fail_err = err;
+    mt_fake_ipset_nl_fail_after(f, kind, 0, err);
+}
+
+void mt_fake_ipset_nl_fail_after(mt_fake_ipset_nl_t *f, fake_ipset_call_kind_t kind,
+                                 size_t skip, mt_err_t err) {
+    for (size_t i = 0; i < 16; i++) {
+        if (f->faults[i].active) { continue; }
+        f->faults[i].active = true; f->faults[i].kind = kind;
+        f->faults[i].skip = skip; f->faults[i].err = err; return;
+    }
+    abort(); /* test bug: exhausted fault queue */
+}
+
+void mt_fake_ipset_nl_observe(mt_fake_ipset_nl_t *f,
+    void (*observer)(mt_fake_ipset_nl_t *, const fake_ipset_call_t *, void *), void *ud) {
+    f->observer = observer; f->observer_ud = ud;
+}
+
+size_t mt_fake_ipset_nl_set_count(const mt_fake_ipset_nl_t *f) {
+    size_t n = 0;
+    for (size_t i = 0; i < f->n_sets; i++) { if (f->sets[i].exists) { n++; } }
+    return n;
+}
+
+mt_err_t mt_fake_ipset_nl_set_params(mt_fake_ipset_nl_t *f, const char *name,
+                                      const mt_ipset_params_t *params) {
+    fake_set_t *s = find_set(f, name);
+    if (!s || !s->exists) { return MT_ERR_NOENT; }
+    s->params = *params; return MT_OK;
 }

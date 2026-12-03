@@ -236,6 +236,13 @@ transcripts + IT in netns.
   add with replace; list/del tolerate IPSET_ERR_EXIST.
 - Existing sets of wrong type are destroyed and recreated; existing sets are
   flushed on enable.
+- Content reconciliation prepares private compatible sets and swaps them into
+  unchanged public names. Both changed families fill before any live write;
+  second-family swap failure attempts first-family rollback. Atomicity is per
+  kernel set, not across families/routes. See the atomic-ipset follow-up to
+  D-93 for TTL preservation, exact temporary-set ownership and crash limits.
+  Content-only group/subscription updates retain their route objects; routing
+  topology changes and full YAML reload/import still use the existing rebuild.
 - chains: `<ChainPrefix><hex-id>` in filter/mangle/nat with the exact rule
   text listed in current-architecture.md §5 (including the CONNMARK
   save-mark rule — Keenetic-critical).
@@ -294,8 +301,9 @@ tests. C-verify: UT port + DIFF (parse corpus) + CT (sync endpoints).
   enable values cannot resurrect removed exceptions. See D-82 for additive
   YAML serialization and downgrade limits.
 - Subscription rule sets: runtime key `sub_<hex-id>`, ipset/chain names
-  derive from it; rebuild = disable-all + recreate (visible netfilter churn
-  during rebuild; C may improve only if observable end state identical).
+  derive from it. Content refresh with unchanged routing identity now preserves
+  live route objects and swaps changed ipsets; topology changes retain the
+  disable/recreate path (atomic-ipset follow-up to D-93).
 
 ## 9. Interfaces / platform
 

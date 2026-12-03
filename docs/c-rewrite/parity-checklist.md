@@ -132,6 +132,18 @@ work in *this* particular sandbox instance. No code regression is
 implicated; this is an environment gap, named explicitly rather than
 silently assumed away.
 
+**Documented content-refresh divergence (atomic-ipset follow-up to D-93):**
+reconciliation stages compatible IPv4/IPv6 sets before per-set SWAP instead of
+live add/delete, and content-only subscription/group changes preserve existing
+routes. Public naming, route ordering, static membership and DNS TTL semantics
+remain. Fault/rollback/ownership/TTL and application-lifetime tests cover this
+path; the required kernel namespace mode is wired into `check-netfilter.yml`
+for legacy and nft. The local development sandbox cannot open
+`NETLINK_NETFILTER` even in a user/network namespace, so local unit success is
+not evidence of a kernel run. Kernel CI and normal target cross-build/on-router
+checks remain required. SIGKILL orphans and lack of cross-family/global
+atomicity are explicit limitations.
+
 ## 8. Subscriptions
 
 **PASS.** Fetch redirect semantics (301/302 only, ≤5 redirects, loop
