@@ -89,6 +89,13 @@ class Peer:
         self.send(command)
         return self.wait(lambda line: line.startswith(command.split()[0] + " "))
 
+    def pause(self):
+        self.proc.send_signal(signal.SIGSTOP)
+        # kill(SIGSTOP) only posts the signal. Wait until servicing has really
+        # stopped before sending a known number of packets into the queue.
+        pid, status = os.waitpid(self.proc.pid, os.WUNTRACED)
+        assert pid == self.proc.pid and os.WIFSTOPPED(status), "listener exited before pause"
+
     def terminate(self):
         if self.proc.poll() is None:
             self.proc.send_signal(signal.SIGCONT)
@@ -228,7 +235,7 @@ def integration(binary):
             seen(helper, 400, 0)
         # Stop with responses already waiting: rules are removed first, then
         # queued packets are accepted before the queue socket is closed.
-        helper.proc.send_signal(signal.SIGSTOP)
+        helper.pause()
         payload = answer(450)
         server.send({"family": 4, "to": "192.0.2.2", "port": 20053,
                      "data": payload.hex(), "repeat": 16})
@@ -254,7 +261,7 @@ def integration(binary):
         assert helper.command("start") == "start ok"
         # Stop userspace servicing. The production bounded queue/socket fills;
         # a later response must still reach the client with FAIL_OPEN enabled.
-        helper.proc.send_signal(signal.SIGSTOP)
+        helper.pause()
         flood = answer(30000)
         server.send({"family": 4, "to": "192.0.2.2", "port": 20053,
                      "data": flood.hex(), "repeat": 4096})
