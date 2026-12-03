@@ -241,6 +241,7 @@ static mt_err_t refresh_put(refresh_family_t *f, const uint8_t *address, uint8_t
         if (err != MT_OK) { return err; }
         f->n++;
     }
+    if (!f->entries || pos >= f->n || pos >= f->capacity) { return MT_ERR_STATE; }
     refresh_entry_t *e = &f->entries[pos];
     memcpy(e->address, key, f->iplen); e->cidr = key[f->iplen];
     /* Last desired alias wins, as successive ADD replace operations would. */
@@ -248,18 +249,20 @@ static mt_err_t refresh_put(refresh_family_t *f, const uint8_t *address, uint8_t
     return MT_OK;
 }
 
-static void refresh_keep(refresh_family_t *f, const uint8_t *address, uint8_t cidr,
+static mt_err_t refresh_keep(refresh_family_t *f, const uint8_t *address, uint8_t cidr,
                            bool timed, uint32_t timeout, uint64_t now, size_t *kept) {
     uint8_t key[17]; refresh_key(key, address, f->iplen, cidr);
     size_t pos;
     if (!mt_lookup_get(&f->index, key, (size_t)f->iplen + 1, &pos)) {
-        f->changed = true; return;
+        f->changed = true; return MT_OK;
     }
+    if (!f->entries || pos >= f->n || pos >= f->capacity) { return MT_ERR_STATE; }
     (*kept)++;
     refresh_entry_t *e = &f->entries[pos];
     uint64_t old = timed && timeout ? now + timeout : 0;
     if (old && (!e->deadline || e->deadline > old)) { f->changed = true; }
     else if (!old || (e->deadline && old > e->deadline)) { e->deadline = old; }
+    return MT_OK;
 }
 
 static mt_err_t refresh_compare(mt_ipset_t *r, refresh_family_t *f) {
@@ -271,9 +274,9 @@ static mt_err_t refresh_compare(mt_ipset_t *r, refresh_family_t *f) {
         mt_ipset_entry4_t *old = NULL;
         err = r->nl->ops->list4(r->nl, r->name4, &old, &n);
         if (err == MT_OK) {
-            for (size_t i = 0; i < n; i++) {
-                refresh_keep(f, old[i].subnet.addr, old[i].subnet.cidr,
-                               old[i].has_timeout, old[i].timeout, now, &kept);
+            for (size_t i = 0; i < n && err == MT_OK; i++) {
+                err = refresh_keep(f, old[i].subnet.addr, old[i].subnet.cidr,
+                                     old[i].has_timeout, old[i].timeout, now, &kept);
             }
         }
         free(old);
@@ -281,9 +284,9 @@ static mt_err_t refresh_compare(mt_ipset_t *r, refresh_family_t *f) {
         mt_ipset_entry6_t *old = NULL;
         err = r->nl->ops->list6(r->nl, r->name6, &old, &n);
         if (err == MT_OK) {
-            for (size_t i = 0; i < n; i++) {
-                refresh_keep(f, old[i].subnet.addr, old[i].subnet.cidr,
-                               old[i].has_timeout, old[i].timeout, now, &kept);
+            for (size_t i = 0; i < n && err == MT_OK; i++) {
+                err = refresh_keep(f, old[i].subnet.addr, old[i].subnet.cidr,
+                                     old[i].has_timeout, old[i].timeout, now, &kept);
             }
         }
         free(old);

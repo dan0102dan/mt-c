@@ -689,11 +689,14 @@ static void handle_put_rule(mt_http_req_t *req, mt_http_res_t *res, void *ud) {
      * so a staging failure cannot publish a new DNS matcher with old sets. */
     mt_group_t candidate = {0};
     mt_err_t err = clone_owned_rules(mt_ruleset_group(rs), &candidate);
+    if (err == MT_OK && (!candidate.rules || idx >= candidate.n_rules || !candidate.rules[idx])) {
+        err = MT_ERR_STATE;
+    }
     mt_rule_t *rule = err == MT_OK ? candidate.rules[idx] : NULL;
     if (err == MT_OK) { err = fill_rule_fields(rule, json); }
     cJSON_Delete(json);
     if (err != MT_OK) {
-        clear_owned_rules(&candidate); mt_http_res_write_error(res, 500, "out of memory"); return;
+        clear_owned_rules(&candidate); mt_http_res_write_error(res, 500, mt_err_str(err)); return;
     }
     err = mt_app_replace_group_rules(ctx->app, rs, candidate.rules, candidate.n_rules);
     if (err != MT_OK) { mt_http_res_write_error(res, 500, mt_err_str(err)); return; }
@@ -712,6 +715,9 @@ static void handle_delete_rule(mt_http_req_t *req, mt_http_res_t *res, void *ud)
     mt_group_t candidate = {0};
     mt_err_t err = clone_owned_rules(mt_ruleset_group(rs), &candidate);
     if (err != MT_OK) { mt_http_res_write_error(res, 500, "out of memory"); return; }
+    if (!candidate.rules || idx >= candidate.n_rules || !candidate.rules[idx]) {
+        clear_owned_rules(&candidate); mt_http_res_write_error(res, 500, mt_err_str(MT_ERR_STATE)); return;
+    }
     mt_rule_free(candidate.rules[idx]);
     for (size_t i = idx; i + 1 < candidate.n_rules; i++) { candidate.rules[i] = candidate.rules[i + 1]; }
     candidate.n_rules--;
