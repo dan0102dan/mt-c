@@ -24,13 +24,17 @@ jobs:
           sudo apt-get install -y libyaml-dev libpcre2-dev libmnl-dev libcjson-dev libcurl4-openssl-dev iptables ipset iproute2
       - name: Build recovery tests with Keenetic code enabled
         working-directory: src/backend-c
-        run: make ENTWARE_KN=1 CFLAGS_EXTRA=-Werror build/host/tests/test_nfrebuild_recovery build/host/tests/test_nfcommit
+        run: make ENTWARE_KN=1 CFLAGS_EXTRA=-Werror build/host/tests/test_nfrebuild_recovery build/host/tests/test_nfcommit build/host/tests/test_ipset_refresh build/host/tests/test_ipset_refresh_app build/host/tests/test_ipset_nl_parser build/host/tests/test_ipset_nl_commands
       - name: Deterministic fake and fault-injection tests
         working-directory: src/backend-c
         run: |
           set -euo pipefail
           timeout 90s build/host/tests/test_nfrebuild_recovery -v 2>&1 | tee recovery-fake.log
           timeout 30s build/host/tests/test_nfcommit -v 2>&1 | tee recovery-worker.log
+          timeout 30s build/host/tests/test_ipset_refresh -v 2>&1 | tee recovery-ipset-fake.log
+          timeout 30s build/host/tests/test_ipset_refresh_app -v 2>&1 | tee recovery-ipset-app.log
+          timeout 30s build/host/tests/test_ipset_nl_parser -v 2>&1 | tee recovery-ipset-parser.log
+          timeout 30s build/host/tests/test_ipset_nl_commands -v 2>&1 | tee recovery-ipset-wire.log
       - name: Real kernel recovery (iptables-legacy and iptables-nft)
         working-directory: src/backend-c
         run: |
@@ -47,6 +51,14 @@ jobs:
               else
                 failed=1
                 echo "Kernel recovery FAILED on iptables-$frontend" >&2
+              fi
+              if sudo env MT_TEST_REAL_IPSET=1 unshare --net \
+                  timeout 90s build/host/tests/test_ipset_refresh -v 2>&1 | \
+                  tee "recovery-ipset-kernel-$frontend.log"; then
+                echo "Kernel ipset refresh passed on iptables-$frontend"
+              else
+                failed=1
+                echo "Kernel ipset refresh FAILED on iptables-$frontend" >&2
               fi
             else
               failed=1

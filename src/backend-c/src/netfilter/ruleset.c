@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <time.h>
 
 #include "magitrickle/log.h"
 #include "magitrickle/lookup.h"
@@ -493,116 +494,27 @@ static void sync_build_new_lists(mt_ruleset_t *rs, mt_cache_t *cache, int64_t no
     mt_cache_free_strings(known, n_known);
 }
 
-static void sync_diff_v4(mt_ruleset_t *rs, new4_list_t *new4, mt_err_t *err) {
-    mt_ipset_entry4_t *old = NULL;
-    size_t n_old = 0;
-    *err = mt_ipset_list4(rs->ipset, &old, &n_old);
-    if (*err != MT_OK) { return; }
-
-    bool *kept = n_old ? calloc(n_old, sizeof(bool)) : NULL;
-    if (n_old && !kept) {
-        free(old);
-        *err = MT_ERR_NOMEM;
-        return;
-    }
-
-    mt_lookup_t old_index = {0};
-    for (size_t j = 0; j < n_old; j++) {
-        unsigned char bytes[5];
-        memcpy(bytes, old[j].subnet.addr, 4); bytes[4] = old[j].subnet.cidr;
-        *err = mt_lookup_put(&old_index, bytes, sizeof(bytes), j, NULL);
-        if (*err != MT_OK) { mt_lookup_clear(&old_index); free(old); free(kept); return; }
-    }
-
+static mt_err_t sync_replace(mt_ruleset_t *rs, const new4_list_t *new4,
+                               const new6_list_t *new6, uint64_t elapsed) {
+    mt_ipset_entry4_t *v4 = new4->n ? calloc(new4->n, sizeof(*v4)) : NULL;
+    mt_ipset_entry6_t *v6 = new6->n ? calloc(new6->n, sizeof(*v6)) : NULL;
+    if ((new4->n && !v4) || (new6->n && !v6)) { free(v4); free(v6); return MT_ERR_NOMEM; }
+    size_t n4 = 0, n6 = 0;
     for (size_t i = 0; i < new4->n; i++) {
-        bool skip = false;
-        unsigned char bytes[5]; size_t j;
-        memcpy(bytes, new4->items[i].subnet.addr, 4); bytes[4] = new4->items[i].subnet.cidr;
-        if (mt_lookup_get(&old_index, bytes, sizeof(bytes), &j)) {
-            if (!old || !kept || j >= n_old) {
-                *err = MT_ERR_STATE;
-                mt_lookup_clear(&old_index); free(old); free(kept); return;
-            }
-            kept[j] = true;
-            skip = !old[j].has_timeout ||
-                   (new4->items[i].has_ttl && new4->items[i].ttl < old[j].timeout);
-        }
-        if (skip) { continue; }
-        const uint32_t *ttlp = new4->items[i].has_ttl ? &new4->items[i].ttl : NULL;
-        mt_err_t aerr = mt_ipset_add4(rs->ipset, new4->items[i].subnet, ttlp);
-        if (aerr != MT_OK) {
-            MT_ERROR("ruleset %s: failed to add ipv4 subnet: %s", rs->group->name,
-                     mt_err_str(aerr));
-        }
+        if (new4->items[i].has_ttl && new4->items[i].ttl <= elapsed) { continue; }
+        v4[n4].subnet = new4->items[i].subnet;
+        v4[n4].has_timeout = new4->items[i].has_ttl;
+        v4[n4++].timeout = new4->items[i].has_ttl ? new4->items[i].ttl - (uint32_t)elapsed : 0;
     }
-    for (size_t j = 0; j < n_old; j++) {
-        if (kept[j]) { continue; }
-        mt_err_t derr = mt_ipset_del4(rs->ipset, old[j].subnet);
-        if (derr != MT_OK) {
-            MT_ERROR("ruleset %s: failed to delete ipv4 subnet: %s", rs->group->name,
-                     mt_err_str(derr));
-        }
-    }
-
-    mt_lookup_clear(&old_index);
-    free(old);
-    free(kept);
-}
-
-static void sync_diff_v6(mt_ruleset_t *rs, new6_list_t *new6, mt_err_t *err) {
-    mt_ipset_entry6_t *old = NULL;
-    size_t n_old = 0;
-    *err = mt_ipset_list6(rs->ipset, &old, &n_old);
-    if (*err != MT_OK) { return; }
-
-    bool *kept = n_old ? calloc(n_old, sizeof(bool)) : NULL;
-    if (n_old && !kept) {
-        free(old);
-        *err = MT_ERR_NOMEM;
-        return;
-    }
-
-    mt_lookup_t old_index = {0};
-    for (size_t j = 0; j < n_old; j++) {
-        unsigned char bytes[17];
-        memcpy(bytes, old[j].subnet.addr, 16); bytes[16] = old[j].subnet.cidr;
-        *err = mt_lookup_put(&old_index, bytes, sizeof(bytes), j, NULL);
-        if (*err != MT_OK) { mt_lookup_clear(&old_index); free(old); free(kept); return; }
-    }
-
     for (size_t i = 0; i < new6->n; i++) {
-        bool skip = false;
-        unsigned char bytes[17]; size_t j;
-        memcpy(bytes, new6->items[i].subnet.addr, 16); bytes[16] = new6->items[i].subnet.cidr;
-        if (mt_lookup_get(&old_index, bytes, sizeof(bytes), &j)) {
-            if (!old || !kept || j >= n_old) {
-                *err = MT_ERR_STATE;
-                mt_lookup_clear(&old_index); free(old); free(kept); return;
-            }
-            kept[j] = true;
-            skip = !old[j].has_timeout ||
-                   (new6->items[i].has_ttl && new6->items[i].ttl < old[j].timeout);
-        }
-        if (skip) { continue; }
-        const uint32_t *ttlp = new6->items[i].has_ttl ? &new6->items[i].ttl : NULL;
-        mt_err_t aerr = mt_ipset_add6(rs->ipset, new6->items[i].subnet, ttlp);
-        if (aerr != MT_OK) {
-            MT_ERROR("ruleset %s: failed to add ipv6 subnet: %s", rs->group->name,
-                     mt_err_str(aerr));
-        }
+        if (new6->items[i].has_ttl && new6->items[i].ttl <= elapsed) { continue; }
+        v6[n6].subnet = new6->items[i].subnet;
+        v6[n6].has_timeout = new6->items[i].has_ttl;
+        v6[n6++].timeout = new6->items[i].has_ttl ? new6->items[i].ttl - (uint32_t)elapsed : 0;
     }
-    for (size_t j = 0; j < n_old; j++) {
-        if (kept[j]) { continue; }
-        mt_err_t derr = mt_ipset_del6(rs->ipset, old[j].subnet);
-        if (derr != MT_OK) {
-            MT_ERROR("ruleset %s: failed to delete ipv6 subnet: %s", rs->group->name,
-                     mt_err_str(derr));
-        }
-    }
-
-    mt_lookup_clear(&old_index);
-    free(old);
-    free(kept);
+    mt_err_t err = mt_ipset_replace(rs->ipset, v4, n4, v6, n6);
+    free(v4); free(v6);
+    return err;
 }
 
 mt_err_t mt_ruleset_sync(mt_ruleset_t *rs, mt_cache_t *cache, int64_t now) {
@@ -613,9 +525,14 @@ mt_err_t mt_ruleset_sync(mt_ruleset_t *rs, mt_cache_t *cache, int64_t now) {
     new6_list_t new6 = {0};
     mt_err_t err = MT_OK;
 
+    struct timespec begin, finish;
+    if (clock_gettime(CLOCK_MONOTONIC, &begin) != 0) { return MT_ERR_IO; }
     sync_build_new_lists(rs, cache, now, &new4, &new6, &err);
-    if (err == MT_OK) { sync_diff_v4(rs, &new4, &err); }
-    if (err == MT_OK) { sync_diff_v6(rs, &new6, &err); }
+    if (err == MT_OK && clock_gettime(CLOCK_MONOTONIC, &finish) != 0) { err = MT_ERR_IO; }
+    if (err == MT_OK) {
+        uint64_t elapsed = finish.tv_sec > begin.tv_sec ? (uint64_t)(finish.tv_sec - begin.tv_sec) : 0;
+        err = sync_replace(rs, &new4, &new6, elapsed);
+    }
 
     mt_lookup_clear(&new4.index);
     mt_lookup_clear(&new6.index);
@@ -652,3 +569,17 @@ void mt_ruleset_set_interface_states(mt_ruleset_t *rs, const mt_kn_ifstate_t *st
     mt_ipset_to_link_set_interface_states(rs->ipset_to_link, state);
 }
 #endif
+
+bool mt_ruleset_same_route(const mt_ruleset_t *rs, const mt_group_t *group) {
+    const mt_group_t *old = rs->group;
+    return mt_id_equal(old->id, group->id) && old->enable == group->enable &&
+           mt_group_routing_order(old) == mt_group_routing_order(group) &&
+           strcmp(old->iface ? old->iface : "", group->iface ? group->iface : "") == 0 &&
+           strcmp(old->profile ? old->profile : "", group->profile ? group->profile : "") == 0;
+}
+
+mt_err_t mt_ruleset_rebind_group(mt_ruleset_t *rs, const mt_group_t *group) {
+    if (!mt_ruleset_same_route(rs, group)) { return MT_ERR_INVAL; }
+    rs->group = group;
+    return MT_OK;
+}

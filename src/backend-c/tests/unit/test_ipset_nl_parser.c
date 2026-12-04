@@ -137,10 +137,59 @@ TEST ignores_invalid_or_wrong_family_rows_without_fabricating_addresses(void) {
     PASS();
 }
 
+static struct nlmsghdr *header_message(uint8_t *buf, uint8_t family, uint8_t revision,
+                                        bool maxelem, bool byteorder) {
+    struct nlmsghdr *h = mnl_nlmsg_put_header(buf);
+    (void)mnl_nlmsg_put_extra_header(h, sizeof(struct nfgenmsg));
+    mnl_attr_put_strz(h, IPSET_ATTR_TYPENAME, "hash:net");
+    mnl_attr_put_u8(h, IPSET_ATTR_FAMILY, family);
+    mnl_attr_put_u8(h, IPSET_ATTR_REVISION, revision);
+    struct nlattr *data = mnl_attr_nest_start(h, IPSET_ATTR_DATA);
+    mnl_attr_put_u32(h, IPSET_ATTR_TIMEOUT | NLA_F_NET_BYTEORDER, htonl(300));
+    mnl_attr_put_u32(h, IPSET_ATTR_HASHSIZE | NLA_F_NET_BYTEORDER, htonl(4096));
+    if (maxelem) {
+        mnl_attr_put_u32(h, (uint16_t)(IPSET_ATTR_MAXELEM | (byteorder ? NLA_F_NET_BYTEORDER : 0)),
+                           htonl(123456));
+    }
+    mnl_attr_nest_end(h, data);
+    return h;
+}
+
+TEST header_clone_preserves_network_order_family_timeout_and_capacity(void) {
+    const uint8_t families[] = {AF_INET, AF_INET6};
+    for (size_t i = 0; i < 2; i++) {
+        uint8_t buf[512] = {0}; mt_ipset_params_t p;
+        struct nlmsghdr *h = header_message(buf, families[i], 0, true, true);
+        ASSERT_EQ(MT_OK, mt_ipset_nl_parse_header_message(h, &p));
+        ASSERT_STR_EQ("hash:net", p.type); ASSERT_EQ(families[i], p.family);
+        ASSERT_EQ(0u, p.revision); ASSERT_EQ(300u, p.default_timeout);
+        ASSERT_EQ(4096u, p.hashsize); ASSERT_EQ(123456u, p.maxelem);
+    }
+    PASS();
+}
+
+TEST incomplete_or_unsupported_header_never_uses_silent_defaults(void) {
+    uint8_t buf[512] = {0}; mt_ipset_params_t p;
+    ASSERT_EQ(MT_ERR_PROTO, mt_ipset_nl_parse_header_message(header_message(buf, AF_INET, 0, false, true), &p));
+    memset(buf, 0, sizeof(buf));
+    ASSERT_EQ(MT_ERR_PROTO, mt_ipset_nl_parse_header_message(header_message(buf, AF_INET, 0, true, false), &p));
+    memset(buf, 0, sizeof(buf));
+    ASSERT_EQ(MT_ERR_STATE, mt_ipset_nl_parse_header_message(header_message(buf, AF_INET, 7, true, true), &p));
+    memset(buf, 0, sizeof(buf));
+    ASSERT_EQ(MT_ERR_STATE, mt_ipset_nl_parse_header_message(header_message(buf, AF_UNSPEC, 0, true, true), &p));
+    memset(buf, 0, sizeof(buf));
+    struct nlmsghdr *h = header_message(buf, AF_INET, 0, true, true);
+    mnl_attr_put_u8(h, IPSET_ATTR_FAMILY, AF_INET);
+    ASSERT_EQ(MT_ERR_PROTO, mt_ipset_nl_parse_header_message(h, &p));
+    PASS();
+}
+
 GREATEST_MAIN_DEFS();
 
 int main(int argc, char **argv) {
     GREATEST_MAIN_BEGIN();
+    RUN_TEST(header_clone_preserves_network_order_family_timeout_and_capacity);
+    RUN_TEST(incomplete_or_unsupported_header_never_uses_silent_defaults);
     RUN_TEST(ignores_invalid_or_wrong_family_rows_without_fabricating_addresses);
     RUN_TEST(parses_nested_ipv4_entry);
     RUN_TEST(parses_nested_ipv6_entry);

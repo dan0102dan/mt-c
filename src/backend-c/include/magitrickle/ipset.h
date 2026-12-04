@@ -8,12 +8,9 @@
  * IPSET_PROTOCOL=7 default, so the C backend produces the same requests
  * the Go binary already sends in production.
  *
- * Known limitation (see docs/c-rewrite/phase-5-report.md): this sandbox
- * has no `ip_set` kernel module (confirmed in Phase 0 and re-confirmed
- * here), so none of this can be exercised against a real kernel in this
- * environment; only the fake transport (tests/unit/fake_ipset_nl.c) is
- * exercised by the unit tests. On-device validation is required before
- * this is trusted on a real router.
+ * Real-kernel coverage lives in test_ipset_refresh's opt-in namespace mode
+ * and the netfilter CI job (legacy/nft references). Ordinary unprivileged
+ * unit tests use the transport seam below.
  *
  * The mt_ipset_nl_t transport is a seam so tests can inject a fake
  * in-memory backend instead of the real libmnl/netlink one.
@@ -55,6 +52,16 @@ typedef struct mt_ipset_entry6 {
 
 /* ---- netlink transport seam --------------------------------------------- */
 
+/* IPSET_MAXNAMELEN includes the terminating NUL. Keep temporary names
+ * bounded even when a caller configures a long public prefix. */
+#define MT_IPSET_NAME_SIZE 32u
+
+typedef struct mt_ipset_params {
+    char type[MT_IPSET_NAME_SIZE];
+    uint8_t family, revision;
+    uint32_t default_timeout, hashsize, maxelem;
+} mt_ipset_params_t;
+
 typedef struct mt_ipset_nl mt_ipset_nl_t;
 
 typedef struct mt_ipset_nl_ops {
@@ -81,6 +88,14 @@ typedef struct mt_ipset_nl_ops {
                       size_t *out_n);
     mt_err_t (*list6)(mt_ipset_nl_t *self, const char *name, mt_ipset_entry6_t **out,
                       size_t *out_n);
+    /* Complete creation parameters for our hash:net revision 0 sets.
+     * Unsupported external set formats must fail instead of losing features. */
+    mt_err_t (*describe)(mt_ipset_nl_t *self, const char *name, mt_ipset_params_t *out);
+    /* Must return MT_ERR_EXIST without changing an existing set. */
+    mt_err_t (*create_exclusive)(mt_ipset_nl_t *self, const char *name,
+                                  const mt_ipset_params_t *params);
+    /* One kernel-atomic name/content exchange; references keep using name. */
+    mt_err_t (*swap)(mt_ipset_nl_t *self, const char *name, const char *other);
     void (*destroy_self)(mt_ipset_nl_t *self);
 } mt_ipset_nl_ops_t;
 
@@ -125,5 +140,21 @@ mt_err_t mt_ipset_del6(mt_ipset_t *r, mt_ipv6_subnet_t subnet);
  * Go's ListIPv4Subnets/ListIPv6Subnets returning (nil, nil). */
 mt_err_t mt_ipset_list4(mt_ipset_t *r, mt_ipset_entry4_t **out, size_t *out_n);
 mt_err_t mt_ipset_list6(mt_ipset_t *r, mt_ipset_entry6_t **out, size_t *out_n);
+
+/* Reconcile a complete desired pair through privately owned staging sets.
+ * Entries are borrowed; cidr=0 means host, timeout=0/absent means permanent.
+ * Retained entries keep the greater remaining TTL (permanent wins). Relative
+ * TTLs are reduced by time spent preparing the replacement, never converted
+ * to permanent on expiry. An unchanged family does not swap.
+ *
+ * Fill failure leaves both live sets untouched. IPv4 swaps first; failed IPv6
+ * swap attempts IPv4 rollback. If rollback also fails, MT_ERR_STATE is returned
+ * and the old IPv4 set is retained for retry before the next refresh/DNS add.
+ * DNS adds return MT_ERR_AGAIN while recovery continues to fail. There is no cross-family or
+ * cross-ruleset atomicity. Caller serializes refresh with DNS writes (the app
+ * already owns both on its loop thread). */
+mt_err_t mt_ipset_replace(mt_ipset_t *r,
+                           const mt_ipset_entry4_t *entries4, size_t n4,
+                           const mt_ipset_entry6_t *entries6, size_t n6);
 
 #endif /* MAGITRICKLE_IPSET_H */

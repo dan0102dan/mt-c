@@ -16,4 +16,6 @@ mt_err_t mt_ipset_nl_parse_list_message(const struct nlmsghdr *h, uint8_t iplen,
                                         mt_ipset_entry4_t **out4, mt_ipset_entry6_t **out6,
                                         size_t *out_n);
 
+mt_err_t mt_ipset_nl_parse_header_message(const struct nlmsghdr *h, mt_ipset_params_t *out);
+
 #endif /* MAGITRICKLE_IPSET_NL_PARSER_H */

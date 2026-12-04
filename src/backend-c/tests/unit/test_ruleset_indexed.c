@@ -249,16 +249,6 @@ static int compare_builders(mt_group_t *group, mt_cache_t *cache, int64_t now) {
     PASS();
 }
 
-static mt_err_t reference_sync(mt_ruleset_t *rs, mt_cache_t *cache, int64_t now) {
-    if (!rs->enabled || !rs->group->enable) { return MT_OK; }
-    new4_list_t a = {0}; new6_list_t b = {0}; mt_err_t err = MT_OK;
-    reference_build_new_lists(rs, cache, now, &a, &b, &err);
-    if (err == MT_OK) { sync_diff_v4(rs, &a, &err); }
-    if (err == MT_OK) { sync_diff_v6(rs, &b, &err); }
-    lists_clear(&a, &b);
-    return err;
-}
-
 static mt_group_t *mixed_group(void) {
     mt_group_t *g = mt_group_new();
     if (!g) { return NULL; }
@@ -334,45 +324,6 @@ TEST fifty_thousand_subnet_entries_are_indexed_and_ordered(void) {
     ASSERT_EQ(MT_OK, new6_upsert(&b, six, true, 120, true)); ASSERT_EQ(1u, b.n);
     ASSERT_EQ(120u, b.items[0].ttl); ASSERT_EQ(0u, b.items[0].subnet.addr[15]);
     lists_clear(&a, &b); PASS();
-}
-TEST indexed_diff_preserves_permanent_entries_and_updates_ttls(void) {
-    mt_fake_ipset_nl_t *fake = mt_fake_ipset_nl_new(); ASSERT(fake);
-    mt_ipset_t *ipset = mt_ipset_new(mt_fake_ipset_nl_as_transport(fake), "test"); ASSERT(ipset);
-    ASSERT_EQ(MT_OK, mt_ipset_enable(ipset));
-    mt_group_t group = {.name = "test", .enable = true};
-    mt_ruleset_t rs = {.group = &group, .ipset = ipset, .enabled = true};
-    mt_ipv4_subnet_t permanent = {.addr = {10, 0, 0, 0}, .cidr = 24};
-    mt_ipv4_subnet_t timed = {.addr = {10, 1, 0, 0}, .cidr = 24};
-    mt_ipv4_subnet_t obsolete = {.addr = {10, 2, 0, 0}, .cidr = 24};
-    uint32_t ttl = 60;
-    /* Simulate the kernel LIST representation of a permanent entry:
-     * no timeout attribute, rather than the fake's literal ADD timeout=0. */
-    mt_ipset_nl_t *transport = mt_fake_ipset_nl_as_transport(fake);
-    ASSERT_EQ(MT_OK, transport->ops->add(transport, mt_ipset_name4(ipset), permanent.addr,
-                                        4, permanent.cidr, false, 0, true));
-    ASSERT_EQ(MT_OK, mt_ipset_add4(ipset, timed, &ttl));
-    ASSERT_EQ(MT_OK, mt_ipset_add4(ipset, obsolete, NULL));
-    size_t before; (void)mt_fake_ipset_nl_calls(fake, &before);
-    new4_list_t a = {0}; new6_list_t b = {0};
-    ASSERT_EQ(MT_OK, new4_upsert(&a, permanent, true, 120, false));
-    ASSERT_EQ(MT_OK, new4_upsert(&a, timed, true, 90, false));
-    mt_err_t err = MT_OK; sync_diff_v4(&rs, &a, &err); ASSERT_EQ(MT_OK, err);
-    size_t count; const fake_ipset_call_t *calls = mt_fake_ipset_nl_calls(fake, &count);
-    unsigned adds = 0, deletes = 0;
-    for (size_t i = before; i < count; i++) {
-        if (calls[i].kind == FAKE_IPSET_CALL_ADD) {
-            adds++; ASSERT_EQ(1u, calls[i].ip[1]); ASSERT_EQ(90u, calls[i].timeout);
-        }
-        if (calls[i].kind == FAKE_IPSET_CALL_DEL) { deletes++; ASSERT_EQ(2u, calls[i].ip[1]); }
-    }
-    ASSERT_EQ(1u, adds); ASSERT_EQ(1u, deletes);
-    /* A lower requested TTL does not shorten an existing entry. */
-    a.items[1].ttl = 10;
-    (void)mt_fake_ipset_nl_calls(fake, &before);
-    sync_diff_v4(&rs, &a, &err); ASSERT_EQ(MT_OK, err);
-    calls = mt_fake_ipset_nl_calls(fake, &count);
-    for (size_t i = before; i < count; i++) { ASSERT_EQ(FAKE_IPSET_CALL_LIST, calls[i].kind); }
-    lists_clear(&a, &b); mt_ipset_free(ipset); PASS();
 }
 TEST mixed_rules_keep_alias_expiry_max_ttl_and_static_entries(void) {
     mt_group_t *g = mixed_group(); mt_cache_t *cache = mixed_cache();
@@ -606,40 +557,10 @@ TEST seeded_mixed_configs_match_the_rule_major_reference(void) {
     PASS();
 }
 
-static bool same_call(const fake_ipset_call_t *a, const fake_ipset_call_t *b) {
-    return a->kind == b->kind && !strcmp(a->name, b->name) && a->iplen == b->iplen &&
-           a->cidr == b->cidr && !memcmp(a->ip, b->ip, a->iplen) &&
-           a->has_timeout == b->has_timeout && a->timeout == b->timeout && a->replace == b->replace;
-}
-
-static int equivalent_calls(const fake_ipset_call_t *want, size_t n_want,
-                            const fake_ipset_call_t *got, size_t n_got) {
-    ASSERT_EQ(n_want, n_got);
-    size_t *positions = calloc(n_want ? n_want : 1, sizeof(*positions)); ASSERT(positions);
-    for (size_t i = 0; i < n_want; i++) {
-        positions[i] = SIZE_MAX;
-        for (size_t j = 0; j < n_got; j++) {
-            if (!same_call(&want[i], &got[j])) { continue; }
-            bool used = false;
-            for (size_t k = 0; k < i; k++) { if (positions[k] == j) { used = true; } }
-            if (!used) { positions[i] = j; break; }
-        }
-        ASSERT(positions[i] < n_got);
-        if (want[i].kind != FAKE_IPSET_CALL_ADD && want[i].kind != FAKE_IPSET_CALL_DEL) { continue; }
-        for (size_t k = 0; k < i; k++) {
-            if (want[k].kind == FAKE_IPSET_CALL_LIST || want[k].iplen != want[i].iplen) { continue; }
-            if (!memcmp(want[k].ip, want[i].ip, want[i].iplen)) {
-                ASSERT(positions[k] < positions[i]);
-            }
-        }
-    }
-    free(positions); PASS();
-}
-
-TEST public_sync_keeps_kernel_diff_and_host_write_order(void) {
+TEST public_sync_keeps_desired_state_and_host_write_order(void) {
     mt_group_t *g = mixed_group(); mt_cache_t *cache = mixed_cache(); ASSERT(g && cache);
     mt_fake_ipset_nl_t *fakes[2] = {mt_fake_ipset_nl_new(), mt_fake_ipset_nl_new()};
-    mt_ipset_t *sets[2]; mt_ruleset_t rs[2]; size_t before[2];
+    mt_ipset_t *sets[2]; mt_ruleset_t rs[2];
     for (size_t i = 0; i < 2; i++) {
         ASSERT(fakes[i]);
         sets[i] = mt_ipset_new(mt_fake_ipset_nl_as_transport(fakes[i]), "sync"); ASSERT(sets[i]);
@@ -653,15 +574,25 @@ TEST public_sync_keeps_kernel_diff_and_host_write_order(void) {
         old4.addr[3] = 250; old6.addr[15] = 250;
         ASSERT_EQ(MT_OK, mt_ipset_add4(sets[i], old4, NULL));
         ASSERT_EQ(MT_OK, mt_ipset_add6(sets[i], old6, NULL));
-        (void)mt_fake_ipset_nl_calls(fakes[i], &before[i]);
     }
     memset(&observed, 0, sizeof(observed));
-    ASSERT_EQ(MT_OK, reference_sync(&rs[0], cache, 1020));
+    /* The frozen rule-major builder is still the desired-state oracle.
+     * Apply its ordered entries to the isolated reference set; kernel state
+     * is compared below because swap deliberately changes the transcript. */
+    new4_list_t want4 = {0}; new6_list_t want6 = {0}; mt_err_t err = MT_OK;
+    reference_build_new_lists(&rs[0], cache, 1020, &want4, &want6, &err);
+    ASSERT_EQ(MT_OK, err);
+    ASSERT_EQ(MT_OK, mt_ipset_disable(sets[0])); ASSERT_EQ(MT_OK, mt_ipset_enable(sets[0]));
+    for (size_t i = 0; i < want4.n; i++) {
+        ASSERT_EQ(MT_OK, mt_ipset_add4(sets[0], want4.items[i].subnet,
+                   want4.items[i].has_ttl ? &want4.items[i].ttl : NULL));
+    }
+    for (size_t i = 0; i < want6.n; i++) {
+        ASSERT_EQ(MT_OK, mt_ipset_add6(sets[0], want6.items[i].subnet,
+                   want6.items[i].has_ttl ? &want6.items[i].ttl : NULL));
+    }
+    lists_clear(&want4, &want6);
     ASSERT_EQ(MT_OK, mt_ruleset_sync(&rs[1], cache, 1020));
-    size_t count[2]; const fake_ipset_call_t *calls[2];
-    for (size_t i = 0; i < 2; i++) { calls[i] = mt_fake_ipset_nl_calls(fakes[i], &count[i]); }
-    CHECK_CALL(equivalent_calls(calls[0] + before[0], count[0] - before[0],
-                                calls[1] + before[1], count[1] - before[1]));
     mt_ipset_entry4_t *a[2]; mt_ipset_entry6_t *b[2]; size_t na[2], nb[2];
     for (size_t i = 0; i < 2; i++) {
         ASSERT_EQ(MT_OK, mt_ipset_list4(sets[i], &a[i], &na[i]));
@@ -735,7 +666,6 @@ int main(int argc, char **argv) {
     GREATEST_MAIN_BEGIN();
     mt_log_set_level(MT_LOG_DISABLED);
     RUN_TEST(fifty_thousand_subnet_entries_are_indexed_and_ordered);
-    RUN_TEST(indexed_diff_preserves_permanent_entries_and_updates_ttls);
     RUN_TEST(mixed_rules_keep_alias_expiry_max_ttl_and_static_entries);
     RUN_TEST(namespace_edge_cases_keep_single_rule_semantics);
     RUN_TEST(static_host_keys_keep_first_insertion_and_last_kernel_write_order);
@@ -743,7 +673,7 @@ int main(int argc, char **argv) {
     RUN_TEST(empty_cache_skips_dynamic_compilation_but_keeps_static_rules);
     RUN_TEST(disabled_groups_and_runtime_disabled_rulesets_are_noops);
     RUN_TEST(seeded_mixed_configs_match_the_rule_major_reference);
-    RUN_TEST(public_sync_keeps_kernel_diff_and_host_write_order);
+    RUN_TEST(public_sync_keeps_desired_state_and_host_write_order);
     RUN_TEST(allocation_failure_after_a_complete_block_does_not_touch_ipsets);
     GREATEST_MAIN_END();
 }
