@@ -12,6 +12,8 @@
     ariaLabel?: string;
     trigger?: Snippet;
     triggerClass?: string;
+    triggerId?: string;
+    describedBy?: string;
     disabled?: boolean;
     invalid?: boolean;
     compact?: boolean;
@@ -27,6 +29,8 @@
     ariaLabel = "Select",
     trigger,
     triggerClass,
+    triggerId,
+    describedBy,
     disabled = false,
     invalid,
     compact = false,
@@ -66,7 +70,13 @@
     bind:value={selected}
     bind:open
   >
-    <Select.Trigger aria-label={ariaLabel} aria-invalid={invalid} class={triggerClass}>
+    <Select.Trigger
+      id={triggerId}
+      aria-label={ariaLabel}
+      aria-describedby={describedBy}
+      aria-invalid={invalid}
+      class={triggerClass}
+    >
       {#if trigger}
         {@render trigger()}
       {:else}

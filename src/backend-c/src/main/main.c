@@ -22,6 +22,7 @@
 #include <net/if.h>
 #include <netinet/in.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -38,6 +39,7 @@
 #include "magitrickle/dns_query_log.h"
 #include "magitrickle/dnspipeline.h"
 #include "magitrickle/dnsproxy.h"
+#include "magitrickle/dnsqueue.h"
 #include "magitrickle/groups.h"
 #include "magitrickle/httpd.h"
 #include "magitrickle/iptables.h"
@@ -83,6 +85,8 @@ struct daemon {
 #endif
     mt_loop_t *loop;
     mt_dnsproxy_t *proxy;
+    mt_dnsqueue_t *dns_queue;
+    mt_dns_queue_rules_t *dns_queue_rules;
     mt_dns_query_log_t *query_log;
     mt_dns_clients_t *dns_clients;
     mt_cache_t *cache;
@@ -107,6 +111,7 @@ struct daemon {
     mt_auth_ctx_t auth_ctx;
     mt_static_ctx_t static_ctx;
     bool shutdown_requested;
+    atomic_int runtime_error; /* Queue errors also arrive on the committer. */
     const char *failure_stage;
 
     /* Not owned by daemon_teardown (cfg is main()'s own local, config_path
@@ -148,6 +153,14 @@ static mt_err_t daemon_teardown(struct daemon *d)
      * this does not wait out a full rebuild. */
     mt_app_stop_netfilter_committer(d->app);
 
+    /* Stop new queued traffic before draining the observer. --queue-bypass
+     * still protects subsequent packets if removing rules fails. */
+    first = mt_dns_queue_rules_disable(d->dns_queue_rules);
+    mt_err_t queue_stop = mt_dnsqueue_stop(d->dns_queue);
+    if (first == MT_OK) { first = queue_stop; }
+    mt_dnsqueue_destroy(d->dns_queue);
+    d->dns_queue = NULL;
+
     mt_httpd_destroy(d->http_tcp);
     d->http_tcp = NULL;
     mt_httpd_destroy(d->http_unix);
@@ -160,9 +173,12 @@ static mt_err_t daemon_teardown(struct daemon *d)
         (void)mt_loop_del_timer(d->loop, d->route_reconcile_timer);
         d->route_reconcile_timer = 0;
     }
-    first = mt_app_suspend(d->app);
+    mt_err_t suspend = mt_app_suspend(d->app);
+    if (first == MT_OK) { first = suspend; }
     mt_app_destroy(d->app);
     d->app = NULL;
+    mt_dns_queue_rules_free(d->dns_queue_rules);
+    d->dns_queue_rules = NULL;
 #ifdef MT_ENTWARE_KN
     mt_kn_ifstate_free(d->interface_states);
     d->interface_states = NULL;
@@ -224,6 +240,14 @@ static void reload_config(struct daemon *d)
     } else {
         MT_INFO("config reloaded from %s", d->config_path);
     }
+}
+
+static void on_dns_queue_error(mt_err_t error, void *ud)
+{
+    struct daemon *d = ud;
+    MT_ERROR("NFQUEUE DNS observer failed: %s; stopping service", mt_err_str(error));
+    atomic_store(&d->runtime_error, (int)(error != MT_OK ? error : MT_ERR_IO));
+    mt_loop_stop(d->loop);
 }
 
 static void on_signal(mt_loop_t *loop, int signo, void *ud)
@@ -619,8 +643,10 @@ static mt_err_t daemon_apply_live_settings(mt_app_config_t *next, void *userdata
     next->log_level = NULL; /* transfer this single owned string */
     free(previous_log_level);
     mt_log_set_level(mt_log_level_from_str(d->cfg->app.log_level));
-    mt_dnsproxy_set_disable_flags(d->proxy, d->cfg->app.dns_proxy.disable_fake_ptr,
-                                  d->cfg->app.dns_proxy.disable_drop_aaaa);
+    if (d->proxy) {
+        mt_dnsproxy_set_disable_flags(d->proxy, d->cfg->app.dns_proxy.disable_fake_ptr,
+                                      d->cfg->app.dns_proxy.disable_drop_aaaa);
+    }
     mt_dns_pipeline_set_additional_ttl(d->pipeline,
         (uint32_t)(d->cfg->app.netfilter.ipset.additional_ttl / MT_DURATION_SEC));
     if (toggle_web) {
@@ -642,6 +668,7 @@ static mt_err_t daemon_start(struct daemon *d, mt_config_t *cfg, const char *con
                               const struct bound_ports *restore_ports)
 {
     memset(d, 0, sizeof(*d));
+    atomic_init(&d->runtime_error, MT_OK);
     d->cfg = cfg; d->config_path = config_path; d->settings = settings; d->cache = cache;
     mt_update_resume();
     mt_log_set_level(mt_log_level_from_str(cfg->app.log_level));
@@ -757,16 +784,33 @@ static mt_err_t daemon_start(struct daemon *d, mt_config_t *cfg, const char *con
         /* Optional diagnostics must not turn low RAM into a DNS outage. */
         MT_WARN("DNS history unavailable (out of memory); DNS forwarding will continue");
     }
-    if (prepared_upstream) { d->upstream = *prepared_upstream; }
-    else { err = mt_dnsproxy_resolve_upstream(pcfg.upstream_addr, pcfg.upstream_port, &d->upstream); }
-    if (err == MT_OK) { err = mt_dnsproxy_create_resolved(&pcfg, d->loop, on_response, d, &d->upstream, &d->proxy); }
-    if (err != MT_OK) { MT_ERROR("failed to create DNS proxy: %s", mt_err_str(err)); return err; }
-    mt_dnsproxy_set_query_log(d->proxy, d->query_log);
-    d->failure_stage = "bind DNS listener";
-    err = mt_dnsproxy_start(d->proxy);
-    if (err != MT_OK) {
-        MT_ERROR("failed to start DNS proxy: %s", mt_err_str(err));
-        return err != MT_OK ? err : MT_ERR_SYS;
+    if (cfg->app.dns_proxy.mode == MT_DNS_MODE_NFQUEUE) {
+        mt_dnsqueue_config_t qcfg = {.queue_num = cfg->app.dns_proxy.nfqueue.queue_num};
+        err = mt_dnsqueue_create(&qcfg, d->loop, on_response, d, &d->dns_queue);
+        if (err != MT_OK) { return err; }
+        mt_dnsqueue_set_query_log(d->dns_queue, d->query_log);
+        mt_dnsqueue_set_error_callback(d->dns_queue, on_dns_queue_error, d);
+        d->failure_stage = "start experimental NFQUEUE DNS observer (Linux >= 3.10, nfnetlink_queue required)";
+        err = mt_dnsqueue_start(d->dns_queue);
+        if (err != MT_OK) {
+            MT_ERROR("failed to start NFQUEUE queue %u: %s; proxy mode remains available",
+                     qcfg.queue_num, mt_err_str(err));
+            return err;
+        }
+        MT_INFO("experimental NFQUEUE DNS mode, queue %u: passive UDP/53 replies; proxy PTR/AAAA options are inactive",
+                qcfg.queue_num);
+    } else {
+        if (prepared_upstream) { d->upstream = *prepared_upstream; }
+        else { err = mt_dnsproxy_resolve_upstream(pcfg.upstream_addr, pcfg.upstream_port, &d->upstream); }
+        if (err == MT_OK) { err = mt_dnsproxy_create_resolved(&pcfg, d->loop, on_response, d, &d->upstream, &d->proxy); }
+        if (err != MT_OK) { MT_ERROR("failed to create DNS proxy: %s", mt_err_str(err)); return err; }
+        mt_dnsproxy_set_query_log(d->proxy, d->query_log);
+        d->failure_stage = "bind DNS listener";
+        err = mt_dnsproxy_start(d->proxy);
+        if (err != MT_OK) {
+            MT_ERROR("failed to start DNS proxy: %s", mt_err_str(err));
+            return err;
+        }
     }
 
     sigset_t set;
@@ -782,7 +826,12 @@ static mt_err_t daemon_start(struct daemon *d, mt_config_t *cfg, const char *con
     /* ---- port 53 DNAT remap ---------------------------------------------- */
     d->failure_stage = "configure DNS interception";
 
-    if (!cfg->app.dns_proxy.disable_remap53) {
+    if (cfg->app.dns_proxy.mode == MT_DNS_MODE_NFQUEUE) {
+        d->dns_queue_rules = mt_dns_queue_rules_new(cfg->app.netfilter.iptables.chain_prefix,
+            cfg->app.dns_proxy.nfqueue.queue_num, d->ipt4, d->ipt6);
+        if (!d->dns_queue_rules) { return MT_ERR_INVAL; }
+        mt_dns_queue_rules_set_error_callback(d->dns_queue_rules, on_dns_queue_error, d);
+    } else if (!cfg->app.dns_proxy.disable_remap53) {
         mt_remap_addr_t *addrs = NULL;
         size_t n_addrs = 0;
         err = collect_link_addrs(cfg->app.link, cfg->app.n_link, &addrs, &n_addrs);
@@ -986,6 +1035,12 @@ static mt_err_t daemon_start(struct daemon *d, mt_config_t *cfg, const char *con
      * builds without a committer this is a no-op and the netfilter.d hook
      * keeps committing in place. */
     mt_app_set_port_remap(d->app, d->port_remap);
+    mt_app_set_dns_queue_rules(d->app, d->dns_queue_rules);
+    d->failure_stage = "configure NFQUEUE DNS interception (mangle POSTROUTING must use ACCEPT policy)";
+    if (d->dns_queue_rules) {
+        err = mt_dns_queue_rules_enable(d->dns_queue_rules);
+        if (err != MT_OK) { return err; }
+    }
     d->failure_stage = "start routing reconciliation";
     err = mt_app_start_netfilter_committer(d->app);
     if (err != MT_OK) {
@@ -1011,6 +1066,7 @@ static mt_err_t daemon_start_recovery(struct daemon *d, mt_config_t *cfg,
                                        const struct bound_ports *ports)
 {
     memset(d, 0, sizeof(*d));
+    atomic_init(&d->runtime_error, MT_OK);
     d->cfg = cfg; d->config_path = config_path; d->settings = settings; d->cache = cache;
     mt_update_resume();
     d->upstream = *upstream;
@@ -1109,6 +1165,8 @@ int main(int argc, char **argv)
     else { err = daemon_start(&d, &cfg, path, settings, cache, NULL, NULL); }
     while (err == MT_OK) {
         err = mt_loop_run(d.loop);
+        mt_err_t runtime_error = (mt_err_t)atomic_load(&d.runtime_error);
+        if (runtime_error != MT_OK) { err = runtime_error; }
         if (err != MT_OK || d.shutdown_requested || !mt_settings_ready(settings)) { break; }
         err = daemon_apply_settings(&d, &cfg, path, settings, cache);
     }

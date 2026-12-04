@@ -10,6 +10,8 @@ type Host = { address: string; port: number };
 export type MockGeneralSettings = {
   httpWeb: { enabled: boolean; auth: { enabled: boolean }; host: Host };
   dnsProxy: {
+    mode: "proxy" | "nfqueue";
+    nfqueue: { queueNum: number };
     host: Host;
     upstream: Host;
     disableRemap53: boolean;
@@ -97,6 +99,8 @@ function readSettings(value: unknown): MockGeneralSettings {
   const dns = fields(
     settings.dnsProxy,
     [
+      "mode",
+      "nfqueue",
       "host",
       "upstream",
       "disableRemap53",
@@ -114,6 +118,8 @@ function readSettings(value: unknown): MockGeneralSettings {
     "netfilter",
   );
   const ipset = fields(netfilter.ipset, ["additionalTTLSeconds"], "netfilter.ipset");
+  if (dns.mode !== "proxy" && dns.mode !== "nfqueue") throw new SettingsError("dnsProxy.mode");
+  const queue = fields(dns.nfqueue, ["queueNum"], "dnsProxy.nfqueue");
   if (
     !Array.isArray(settings.link) ||
     settings.link.some(
@@ -140,6 +146,8 @@ function readSettings(value: unknown): MockGeneralSettings {
       host: host(http.host, "httpWeb.host"),
     },
     dnsProxy: {
+      mode: dns.mode,
+      nfqueue: { queueNum: integer(queue.queueNum, "dnsProxy.nfqueue.queueNum", 0, 65535) },
       host: host(dns.host, "dnsProxy.host"),
       upstream: host(dns.upstream, "dnsProxy.upstream", true),
       disableRemap53: boolean(dns.disableRemap53, "dnsProxy.disableRemap53"),
@@ -197,6 +205,8 @@ function project(config: ServerConfig): MockGeneralSettings {
   return readSettings({
     httpWeb: { enabled: http.enabled, auth: http.auth, host: http.host },
     dnsProxy: {
+      mode: dns.mode ?? "proxy",
+      nfqueue: dns.nfqueue ?? { queueNum: 3553 },
       host: dns.host,
       upstream: dns.upstream,
       disableRemap53: dns.disableRemap53,
@@ -259,6 +269,8 @@ export function mockRequiresDnsRestart(
   const runtime = (settings: MockGeneralSettings) => ({
     httpWeb: { host: settings.httpWeb.host },
     dnsProxy: {
+      mode: settings.dnsProxy.mode,
+      nfqueue: settings.dnsProxy.nfqueue,
       host: settings.dnsProxy.host,
       upstream: settings.dnsProxy.upstream,
       disableRemap53: settings.dnsProxy.disableRemap53,

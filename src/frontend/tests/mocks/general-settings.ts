@@ -5,6 +5,8 @@ export function generalSettings(): MockGeneralSettings {
   return {
     httpWeb: { enabled: true, auth: { enabled: false }, host: { address: "0.0.0.0", port: 8080 } },
     dnsProxy: {
+      mode: "proxy",
+      nfqueue: { queueNum: 3553 },
       host: { address: "::", port: 3553 },
       upstream: { address: "127.0.0.1", port: 53 },
       disableRemap53: false,

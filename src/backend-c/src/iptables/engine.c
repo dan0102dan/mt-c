@@ -28,6 +28,8 @@ struct mt_ipt {
     size_t n_tables, cap_tables;
     mt_ipt_executable_t *exe;
     mt_cancel_t *cancel; /* borrowed, nullable */
+    mt_ipt_policy_violation_cb policy_violation_cb;
+    void *policy_violation_ud;
 };
 
 mt_ipt_t *mt_ipt_new(mt_ipt_executable_t *exe) {
@@ -192,6 +194,24 @@ mt_err_t mt_ipt_insert(mt_ipt_t *ipt, const char *table, const char *chain, int 
                        const char *const *args, size_t n_args) {
     return dispatch_rule_op(ipt, table, chain, args, n_args, rule_num, 1);
 }
+
+mt_err_t mt_ipt_append_terminal(mt_ipt_t *ipt, const char *table, const char *chain,
+                                const char *const *args, size_t n_args) {
+    table_reg_t *t = find_table(ipt, table);
+    chain_reg_t *c = t ? find_chain_reg(t, chain) : NULL;
+    if (!c) { return MT_ERR_STATE; }
+    if (!c->chain->ops->append_terminal) { return MT_ERR_INVAL; }
+    mt_ipt_rule_t *rule = mt_ipt_rule_new(args, n_args);
+    if (!rule) { return MT_ERR_NOMEM; }
+    mt_err_t err = c->chain->ops->append_terminal(c->chain, rule);
+    mt_ipt_rule_free(rule);
+    return err;
+}
+
+void mt_ipt_set_policy_violation_callback(mt_ipt_t *ipt,
+    mt_ipt_policy_violation_cb cb, void *ud) {
+    if (ipt) { ipt->policy_violation_cb = cb; ipt->policy_violation_ud = ud; }
+}
 mt_err_t mt_ipt_delete(mt_ipt_t *ipt, const char *table, const char *chain,
                        const char *const *args, size_t n_args) {
     return dispatch_rule_op(ipt, table, chain, args, n_args, 0, 2);
@@ -205,6 +225,7 @@ bool mt_ipt_err_is_chain_not_initialized(mt_err_t err) {
 
 typedef struct chain_builder {
     char *chain_name;
+    bool accepts_by_default;
     mt_ipt_rule_t **rules;
     size_t n_rules, cap_rules;
 } chain_builder_t;
@@ -238,6 +259,7 @@ static chain_builder_t *builder_find_or_create_chain(table_builder_t *t, const c
         t->cap_chains = newcap;
     }
     chain_builder_t *nc = &t->chains[t->n_chains];
+    nc->accepts_by_default = false;
     nc->chain_name = strndup(name, len);
     if (!nc->chain_name) { return NULL; }
     /* Non-NULL sentinel array even with zero rules, so callers can tell
@@ -427,9 +449,15 @@ mt_err_t mt_ipt_get_current_rules(mt_ipt_t *ipt, mt_ipt_rules_snapshot_t **out) 
                                       * save output — see decisions.md). */
                 break;
             }
-            if (!builder_find_or_create_chain(cur_table, (const char *)body, name_len)) {
+            chain_builder_t *decl = builder_find_or_create_chain(cur_table, (const char *)body, name_len);
+            if (!decl) {
                 err = MT_ERR_NOMEM;
-}
+            } else {
+                size_t at = space_idx;
+                while (at < body_len && body[at] == ' ') { at++; }
+                decl->accepts_by_default = body_len - at >= 7 &&
+                    memcmp(body + at, "ACCEPT ", 7) == 0;
+            }
             break;
         }
         case '-': {
@@ -564,6 +592,7 @@ mt_err_t mt_ipt_get_current_rules(mt_ipt_t *ipt, mt_ipt_rules_snapshot_t **out) 
         for (size_t ci = 0; ci < tb->n_chains; ci++) {
             chain_builder_t *cb = &tb->chains[ci];
             dst->chains[ci].chain_name = cb->chain_name;
+            dst->chains[ci].accepts_by_default = cb->accepts_by_default;
             dst->chains[ci].rules = cb->rules;
             dst->chains[ci].n_rules = cb->n_rules;
         }
@@ -852,6 +881,16 @@ static mt_err_t commit_rules(mt_ipt_t *ipt, const char *owned_prefix) {
                 cur_table ? mt_ipt_table_rules_find_chain(cur_table, c->chain_name) : NULL;
             mt_ipt_rule_t *const *existing = cur_chain ? cur_chain->rules : NULL;
             size_t n_existing = cur_chain ? cur_chain->n_rules : 0;
+
+            if (c->chain->ops->requires_accept_policy &&
+                c->chain->ops->requires_accept_policy(c->chain) &&
+                (!cur_chain || !cur_chain->accepts_by_default)) {
+                err = MT_ERR_STATE;
+                if (ipt->policy_violation_cb) {
+                    ipt->policy_violation_cb(t->table_name, c->chain_name, ipt->policy_violation_ud);
+                }
+                break;
+            }
 
             mt_ipt_command_t *cmds = NULL;
             size_t n_cmds = 0;

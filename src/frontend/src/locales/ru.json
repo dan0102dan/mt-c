@@ -427,5 +427,14 @@
   "Failed to save imported configuration": "Не удалось сохранить импортированную конфигурацию",
   "Configuration changed; refresh the import preview": "Черновик изменился. Откройте импорт заново.",
   "Configuration changed on the server. Reload before saving; your draft is unchanged.": "Конфигурация на сервере изменилась. Экспортируйте черновик, если хотите его сохранить, и обновите страницу.",
-  "Save the imported configuration before syncing subscriptions.": "Сохраните импортированную конфигурацию перед синхронизацией подписок."
+  "Save the imported configuration before syncing subscriptions.": "Сохраните импортированную конфигурацию перед синхронизацией подписок.",
+  "DNS processing mode": "Режим обработки DNS",
+  "DNS proxy": "DNS-прокси",
+  "NFQUEUE (experimental)": "NFQUEUE (экспериментально)",
+  "Queue number": "Номер очереди",
+  "Select a DNS processing mode.": "Выберите режим обработки DNS.",
+  "Enter a queue number from 0 to 65535.": "Введите номер очереди от 0 до 65535.",
+  "Observes UDP/53 replies without changing packets. Your existing DNS server stays in use. PTR blocking, AAAA filtering and TCP DNS observation are unavailable in this mode.": "Наблюдает за ответами UDP/53 без изменения пакетов. Текущий DNS-сервер продолжает работать. Блокировка PTR, фильтрация AAAA и наблюдение за TCP DNS в этом режиме недоступны.",
+  "Requires Linux 3.10 or newer and NFQUEUE kernel support.": "Требуется Linux 3.10 или новее с поддержкой NFQUEUE в ядре.",
+  "DNS replies are observed on every egress interface except loopback. Routing remains limited by the enabled IP families and configured routing rules.": "Ответы DNS отслеживаются на всех исходящих интерфейсах, кроме loopback. Маршрутизация по-прежнему определяется включёнными семействами IP и настроенными правилами."
 }

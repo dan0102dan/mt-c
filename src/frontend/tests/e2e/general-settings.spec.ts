@@ -1,8 +1,14 @@
 import { expect, test, type Page } from "@playwright/test";
 
+
+
 import { mockRequiresDnsRestart, type MockGeneralSettings } from "../../dev/settings-mock";
 import type { Profile } from "../../src/types";
 import { generalServerConfig, generalSettings } from "../mocks/general-settings";
+
+
+
+
 
 type Operation = {
   id: string;
@@ -1374,4 +1380,110 @@ for (const russian of [false, true]) {
     expect(state.checkReads).toBe(3);
     expect(state.writes).toEqual([]);
   });
+}
+
+test("NFQUEUE settings validate, save, reload and preserve the proxy configuration", async ({
+  page,
+}) => {
+  const { state } = await backend(page);
+  await page.goto("/");
+  await openGeneral(page);
+  await page.getByRole("textbox", { name: "Upstream DNS server", exact: true }).fill("8.8.8.8");
+  await page.getByLabel("DNS processing mode", { exact: true }).click();
+  await page.getByRole("option", { name: "NFQUEUE (experimental)", exact: true }).click();
+  await expect(page.getByRole("textbox", { name: "Upstream DNS server", exact: true })).toHaveCount(
+    0,
+  );
+  await expect(
+    page.getByRole("switch", { name: "Filter IPv6 answers (AAAA)", exact: true }),
+  ).toHaveCount(0);
+  const queue = page.getByRole("spinbutton", { name: "Queue number", exact: true });
+  await queue.fill("65536");
+  await expect(queue).toHaveAttribute("aria-invalid", "true");
+  await expect(page.locator("#save-settings")).toBeDisabled();
+  await queue.fill("0");
+  await confirmSave(page);
+  await applied(page);
+  expect(state.settings.dnsProxy.mode).toBe("nfqueue");
+  expect(state.settings.dnsProxy.nfqueue.queueNum).toBe(0);
+  expect(state.settings.dnsProxy.upstream.address).toBe("8.8.8.8");
+  expect(state.settings.dnsProxy.disableDropAAAA).toBe(false);
+  expect(state.writes).toHaveLength(1);
+  expect(state.writes[0].allow_dns_restart).toBe(true);
+  await page.reload();
+  await showPage(page, "Settings");
+  await page.getByRole("tab", { name: "General", exact: true }).click();
+  await expect(queue).toHaveValue("0");
+  await page.getByLabel("DNS processing mode", { exact: true }).click();
+  await page.getByRole("option", { name: "DNS proxy", exact: true }).click();
+  await expect(page.getByRole("textbox", { name: "Upstream DNS server", exact: true })).toHaveValue(
+    "8.8.8.8",
+  );
+  await expect(
+    page.getByRole("switch", { name: "Filter IPv6 answers (AAAA)", exact: true }),
+  ).toHaveAttribute("aria-checked", "true");
+  await confirmSave(page);
+  await applied(page);
+  expect(state.settings.dnsProxy.mode).toBe("proxy");
+});
+
+test("NFQUEUE activation failure preserves the draft and allows an explicit retry", async ({
+  page,
+}) => {
+  const { state } = await backend(page);
+  state.applyFailure = "failed";
+  await page.goto("/");
+  await openGeneral(page);
+  await page.getByLabel("DNS processing mode", { exact: true }).click();
+  await page.getByRole("option", { name: "NFQUEUE (experimental)", exact: true }).click();
+  await page.getByRole("spinbutton", { name: "Queue number", exact: true }).fill("1234");
+  await confirmSave(page);
+  await expect(page.locator("#general")).toHaveAttribute("data-application-state", "failed");
+  expect(state.settings.dnsProxy.mode).toBe("proxy");
+  await expect(page.getByRole("spinbutton", { name: "Queue number", exact: true })).toHaveValue(
+    "1234",
+  );
+  expect(state.writes).toHaveLength(1);
+  state.applyFailure = null;
+  await confirmSave(page);
+  await applied(page);
+  expect(state.writes).toHaveLength(2);
+  expect(state.settings.dnsProxy.nfqueue.queueNum).toBe(1234);
+});
+
+for (const russian of [false, true]) {
+  for (const width of [1280, 390]) {
+    test(`NFQUEUE controls fit ${width}px (${russian ? "ru" : "en"})`, async ({
+      page,
+    }, testInfo) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      if (russian)
+        await page.addInitScript(() =>
+          localStorage.setItem("locale", JSON.stringify({ value: "ru" })),
+        );
+      const { state } = await backend(page);
+      state.settings.dnsProxy.mode = "nfqueue";
+      await page.goto("/");
+      const menu = page.getByRole("button", { name: "Open menu", exact: true });
+      if (await menu.isVisible()) await menu.click();
+      await page
+        .getByRole("tab", { name: russian ? "Настройки" : "Settings", exact: true })
+        .click();
+      await page.getByRole("tab", { name: russian ? "Общие" : "General", exact: true }).click();
+      await expect(
+        page.getByRole("spinbutton", {
+          name: russian ? "Номер очереди" : "Queue number",
+          exact: true,
+        }),
+      ).toHaveValue("3553");
+      await expect(
+        page.getByLabel(russian ? "Режим обработки DNS" : "DNS processing mode", { exact: true }),
+      ).toBeVisible();
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+      ).toBe(true);
+      await page.screenshot({ path: testInfo.outputPath("nfqueue-controls.png"), fullPage: true });
+      expect(state.writes).toHaveLength(0);
+    });
+  }
 }

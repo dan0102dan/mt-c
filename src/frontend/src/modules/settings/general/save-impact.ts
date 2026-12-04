@@ -7,6 +7,8 @@ export function requiresDnsRestart(current: GeneralSettings, next: GeneralSettin
   const restartValues = (settings: GeneralSettings) => [
     settings.httpWeb.host.address,
     settings.httpWeb.host.port,
+    settings.dnsProxy.mode,
+    settings.dnsProxy.nfqueue.queueNum,
     settings.dnsProxy.host.address,
     settings.dnsProxy.host.port,
     settings.dnsProxy.upstream.address,

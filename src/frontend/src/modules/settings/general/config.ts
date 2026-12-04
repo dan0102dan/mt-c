@@ -93,6 +93,11 @@ export const generalSettingsSchema = strictObject({
     host: strictObject({ address: localAddress, port }),
   }),
   dnsProxy: strictObject({
+    mode: optional(picklist(["proxy", "nfqueue"], "Select a DNS processing mode."), "proxy"),
+    nfqueue: optional(
+      strictObject({ queueNum: unsigned(0, 65535, "Enter a queue number from 0 to 65535.") }),
+      { queueNum: 3553 },
+    ),
     host: strictObject({ address: localAddress, port }),
     upstream: strictObject({ address: dnsAddress, port }),
     disableRemap53: boolean(),
@@ -183,6 +188,8 @@ export function readSettingsError(error: unknown): SettingsError {
 }
 
 export type GeneralDraft = {
+  dnsMode: string;
+  dnsQueueNum: string;
   upstreamAddress: string;
   upstreamPort: string;
   dnsAddress: string;
@@ -212,6 +219,8 @@ export type SwitchField = Exclude<DraftField, TextField>;
 
 export function emptyDraft(): GeneralDraft {
   return {
+    dnsMode: "proxy",
+    dnsQueueNum: "3553",
     upstreamAddress: "",
     upstreamPort: "",
     dnsAddress: "",
@@ -265,6 +274,8 @@ export function parseInterfaceNames(value: string): string[] {
 
 export function settingsToDraft(settings: GeneralSettings): GeneralDraft {
   return {
+    dnsMode: settings.dnsProxy.mode ?? "proxy",
+    dnsQueueNum: String(settings.dnsProxy.nfqueue?.queueNum ?? 3553),
     upstreamAddress: settings.dnsProxy.upstream.address,
     upstreamPort: String(settings.dnsProxy.upstream.port),
     dnsAddress: settings.dnsProxy.host.address,
@@ -289,6 +300,8 @@ export function settingsToDraft(settings: GeneralSettings): GeneralDraft {
 }
 
 const fieldPaths: Record<string, DraftField> = {
+  "dnsProxy.mode": "dnsMode",
+  "dnsProxy.nfqueue.queueNum": "dnsQueueNum",
   "httpWeb.enabled": "webEnabled",
   "httpWeb.auth.enabled": "authEnabled",
   "httpWeb.host.address": "webAddress",
@@ -325,6 +338,8 @@ export function buildGeneralSettings(draft: GeneralDraft): {
       host: { address: draft.webAddress.trim(), port: numeric(draft.webPort) },
     },
     dnsProxy: {
+      mode: draft.dnsMode,
+      nfqueue: { queueNum: numeric(draft.dnsQueueNum) },
       host: { address: draft.dnsAddress.trim(), port: numeric(draft.dnsPort) },
       upstream: { address: draft.upstreamAddress.trim(), port: numeric(draft.upstreamPort) },
       disableRemap53: !draft.interceptDns,

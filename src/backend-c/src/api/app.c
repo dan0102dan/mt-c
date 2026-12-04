@@ -69,6 +69,7 @@ struct mt_app {
     size_t cap_sub_rulesets;
 
     mt_port_remap_t *port_remap; /* borrowed, nullable (main() owns it) */
+    mt_dns_queue_rules_t *dns_queue_rules; /* borrowed, mutually exclusive with remap */
 
     /* Netfilter committer (nfcommit.h) and the mutex serializing its
      * rebuilds against this thread's own netfilter mutation. Both are
@@ -1468,6 +1469,10 @@ void mt_app_set_port_remap(mt_app_t *app, mt_port_remap_t *remap) {
 #endif
 }
 
+void mt_app_set_dns_queue_rules(mt_app_t *app, mt_dns_queue_rules_t *rules) {
+    if (app) { app->dns_queue_rules = rules; }
+}
+
 /* One pass of the rebuild, with the netfilter lock already held. */
 static mt_err_t rebuild_netfilter_locked(mt_app_t *app, mt_cancel_t *cancel) {
     if (mt_cancel_raised(cancel)) { return MT_ERR_CANCELED; }
@@ -1489,6 +1494,8 @@ static mt_err_t rebuild_netfilter_locked(mt_app_t *app, mt_cancel_t *cancel) {
     if (err != MT_OK) { return err; }
 #endif
     err = mt_port_remap_prepare_iptables(app->port_remap);
+    if (err != MT_OK) { return err; }
+    err = mt_dns_queue_rules_prepare_iptables(app->dns_queue_rules);
     if (err != MT_OK) { return err; }
 
     for (size_t i = 0; i < app->n_rulesets; i++) {

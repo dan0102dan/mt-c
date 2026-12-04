@@ -35,6 +35,7 @@
 #include "magitrickle/iptables.h"
 #include "magitrickle/models.h"
 #include "magitrickle/port_remap.h"
+#include "magitrickle/dns_queue_rules.h"
 #include "magitrickle/rtnl.h"
 #include "magitrickle/ruleset.h"
 #include "magitrickle/yamlio.h"
@@ -340,6 +341,8 @@ mt_err_t mt_app_force_commit_iptables(mt_app_t *app);
 /* Lets the rebuild reach the port-53 DNAT chain, which main() owns.
  * NULL (remap53 disabled) is fine. */
 void mt_app_set_port_remap(mt_app_t *app, mt_port_remap_t *remap);
+/* Borrow the opt-in DNS queue rules for firmware reconciliation. */
+void mt_app_set_dns_queue_rules(mt_app_t *app, mt_dns_queue_rules_t *rules);
 
 /* Prepares the complete replacement in memory, then reconciles owned
  * chains without a separate destructive cleanup. Applied status is invalid

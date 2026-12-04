@@ -319,6 +319,8 @@ mt_err_t mt_app_config_init_defaults(mt_app_config_t *c)
     c->http_web.enabled = true;
     c->http_web.auth.enabled = false;
     c->http_web.host.port = 8080;
+    c->dns_proxy.mode = MT_DNS_MODE_PROXY;
+    c->dns_proxy.nfqueue.queue_num = MT_DNS_NFQUEUE_DEFAULT_QUEUE;
     c->dns_proxy.host.port = 3553;
     c->dns_proxy.upstream.port = 53;
     c->dns_proxy.disable_remap53 = false;

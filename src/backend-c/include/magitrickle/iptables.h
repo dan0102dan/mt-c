@@ -132,6 +132,9 @@ typedef struct mt_ipt_chain_ops {
     /* Optional: patch chains can order an explicitly managed subset of
      * rules without replacing the rest of the chain. */
     mt_err_t (*append_ordered)(mt_ipt_chain_t *self, const mt_ipt_rule_t *rule, int priority);
+    /* A single terminal observer must follow every ordinary rule. */
+    mt_err_t (*append_terminal)(mt_ipt_chain_t *self, const mt_ipt_rule_t *rule);
+    bool (*requires_accept_policy)(const mt_ipt_chain_t *self);
 } mt_ipt_chain_ops_t;
 
 struct mt_ipt_chain {
@@ -188,6 +191,19 @@ mt_err_t mt_ipt_append(mt_ipt_t *ipt, const char *table, const char *chain,
  * reconciliation. Delete() removes an ordered rule in the usual way. */
 mt_err_t mt_ipt_append_ordered(mt_ipt_t *ipt, const char *table, const char *chain,
                                int priority, const char *const *args, size_t n_args);
+/* Patch-chain only, one terminal rule per chain. Repositions that exact rule
+ * after all existing/staged rules in the same commit, preserving foreign order.
+ * Commit requires an existing built-in chain with ACCEPT policy: NF_ACCEPT
+ * resumes at the next netfilter hook and must not bypass a DROP policy. */
+mt_err_t mt_ipt_append_terminal(mt_ipt_t *ipt, const char *table, const char *chain,
+                                const char *const *args, size_t n_args);
+/* A terminal observer detected a non-ACCEPT/missing built-in policy. Called
+ * on the committing thread before any restore; it must not mutate/free this
+ * engine recursively. Register before starting workers, clear after joining.
+ * Intended for scheduling removal of an already installed unsafe observer. */
+typedef void (*mt_ipt_policy_violation_cb)(const char *table, const char *chain, void *ud);
+void mt_ipt_set_policy_violation_callback(mt_ipt_t *ipt,
+    mt_ipt_policy_violation_cb cb, void *ud);
 mt_err_t mt_ipt_insert(mt_ipt_t *ipt, const char *table, const char *chain,
                        int rule_num, const char *const *args, size_t n_args);
 mt_err_t mt_ipt_delete(mt_ipt_t *ipt, const char *table, const char *chain,
@@ -202,6 +218,7 @@ bool mt_ipt_err_is_chain_not_initialized(mt_err_t err);
 
 typedef struct mt_ipt_chain_rules {
     char *chain_name;
+    bool accepts_by_default; /* explicit ACCEPT policy, false for user chains */
     mt_ipt_rule_t **rules; /* NULL/0 = chain declared but empty; the chain
                              * being ABSENT from a table is represented by
                              * it simply not appearing in .chains[] at all

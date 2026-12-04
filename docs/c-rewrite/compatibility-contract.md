@@ -74,7 +74,7 @@ Routes (all under `/api/v1`):
 | POST /system/config/save | 200 `{}`? (writes config; error → 500) |
 | GET /system/settings (D-91) | 200 typed `settings`, app-only `revision`, and nullable last `operation` with ID/state/target revision. Uses the current configuration projection; authenticated and not cached. |
 | POST /system/settings/preview (D-92) | JSON `{settings, revision}`; 200 `{dns_restart_required: boolean}` uses the current runtime and normalized changed values. Authenticated, not cached; no writes, operation reservation or DNS resolution. 400 invalid, 409 stale/busy, 500 preparation failure, 503 unavailable. |
-| PUT /system/settings (D-91, D-92) | JSON `{settings, revision, allow_dns_restart?}` for the 20 allowed app fields. 202 applies live or recreates the runtime after acknowledgement; 200 unchanged and already active; 400 invalid, 409 stale/busy/restart-not-allowed, 500 preparation failure, 503 unavailable. Optional `allow_dns_restart` defaults to true for older clients; false forbids silent escalation after preview. Completion requires succeeded operation and target revision; startup/write failure preserves or restores previous settings, with rollback failure distinct. |
+| PUT /system/settings (D-91, D-92) | JSON `{settings, revision, allow_dns_restart?}` for the allowed app fields, including the optional NFQUEUE additions. 202 applies live or recreates the runtime after acknowledgement; 200 unchanged and already active; 400 invalid, 409 stale/busy/restart-not-allowed, 500 preparation failure, 503 unavailable. Optional `allow_dns_restart` defaults to true for older clients; false forbids silent escalation after preview. Completion requires succeeded operation and target revision; startup/write failure preserves or restores previous settings, with rollback failure distinct. |
 | POST /system/hooks/netfilterd (D-95) | Optional `action` is `notify` (default) or `status`; unknown/non-string actions → 400 without queuing work. Legacy body `{"type","table"}` and explicit `notify` retain iptables re-commit and a 200 acknowledgement: Keenetic queues the rebuild; other platforms keep the synchronous path. `{"action":"status"}` only reads local runtime state: empty, uncached 204 after successful current routing application, 503 while pending/failed. Keenetic enabled policies require an initial validated RCI resolution, preserving D-94 disabled/absent/unmarked semantics. Independent of optional DNS history. Absent in settings-only recovery; normal TCP authentication applies. |
 | **GET /system/update (D-74)** | **200** `{"installed_version":string,"installed_revision":positive_integer,"asset_suffix":string,"can_install":bool,"reason":string}`; purely local, no GitHub request; capability failures are described in `reason`, allocation failure → **500** |
 | **GET /system/update/status (D-74)** | **200** volatile preparation/job JSON (D-75); `idle` with no active job, or `installing, external:true` without job ID while a detached system installer holds the lock after restart; lock access/allocation failure → **500** |
@@ -142,6 +142,17 @@ Source: `api/auth/*`.
   token format must be byte-compatible given same secret and hash).
 
 ## 4. DNS proxy
+
+**Experimental additive mode (2026-12-03).** The behavior below remains the
+`app.dnsProxy.mode: proxy` default. Explicit `nfqueue` enables passive IPv4/IPv6
+UDP/53 response observation via libmnl; `app.dnsProxy.nfqueue.queueNum` defaults
+to 3553 and accepts 0..65535. It does not redirect queries, bind a DNS port,
+resolve the proxy upstream, fake PTR, strip AAAA or observe TCP. Old YAML and
+canonical default saves retain their shape. The General settings API adds the
+two fields; omitted new PUT fields retain the current values. Both changes use
+the existing runtime-restart/rollback operation. See
+[scope, prerequisites, firewall ordering and failure bounds](experimental-nfqueue.md).
+
 
 Source: `utils/dnsMITMProxy/*`, `dns.go`, `start.go`. Tests: none. C-verify:
 DIFF (semantic DNS comparison) + IT + fuzz.

@@ -66,6 +66,14 @@ improvement, not a parity risk.
 
 ## 4. DNS proxy
 
+**Documented opt-in extension (2026-12-03):** `dnsProxy.mode: nfqueue`
+uses the existing C DNS pipeline to observe unchanged UDP/53 responses.
+Default proxy behavior remains the historical contract. Different PTR/AAAA,
+TCP, interface scope, kernel requirements and failure guarantees are explicit
+in [experimental-nfqueue.md](experimental-nfqueue.md), with transport, rules,
+settings and real-kernel CI coverage listed separately.
+
+
 **PASS.** UDP+TCP listeners (dual-stack per config), pktinfo reply source
 address, TCP one-query-per-connection framing, single upstream with
 per-transport idle pools, global concurrency semaphore, per-request

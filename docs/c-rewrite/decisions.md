@@ -4181,6 +4181,35 @@ allocation-failure cleanup are unchanged. Transport tests execute the actual
 response/request handlers for both UDP and TCP; cache tests cover growth, cycles,
 owned output after cache destruction, and every allocation failure in a traversal.
 
+### Experimental NFQUEUE response observation (2026-12-03)
+
+An explicit `dnsProxy.mode: nfqueue` adds a passive libmnl transport while
+`proxy` remains the default. Queue 3553 is the default, with 0..65535 valid.
+The upstream-compatible key is `dnsProxy.nfqueue.queueNum`; there is no `auto`
+mode. Old YAML default serialization remains unchanged, and the General API
+retains new values when an older caller omits them.
+
+Only complete UDP/53 replies reach the existing response callback, before an
+unmodified ACCEPT verdict. PTR synthesis, AAAA filtering and TCP handling stay
+in the proxy. The observer covers every non-loopback egress and does not use
+proxy upstream/listener/link settings. Linux >=3.10 and acknowledged fail-open
+and GSO flags are mandatory. No libnetfilter_queue dependency or new routing
+engine is introduced.
+
+The mangle POSTROUTING observer is terminal because NF_ACCEPT resumes at the
+next hook. A narrow patch-chain terminal operation moves only its exact jump,
+retains foreign rule order and requires ACCEPT policy in the compiler's saved
+snapshot. Queue rules join the existing firmware reconciliation. Startup binds
+the listener before rule installation; shutdown removes rules before a bounded
+ACCEPT drain. Crashes can lose already queued packets; bypass protects future
+packets without a listener. Fatal transport errors stop the runtime visibly.
+
+Settings reuse the existing restart, persistence and rollback controller, with
+no upstream resolution in queue mode. Default proxy options survive a roundtrip.
+The implementation and verification boundaries, optional firmware prerequisites,
+external firewall race limitation and no-performance-claim policy are documented
+in [experimental-nfqueue.md](experimental-nfqueue.md).
+
 ## D-87 — Coalesce duplicate routing writes within a DNS response (2026-10-31)
 
 A response-local buffer retains at most 32 original actions and 4096 bytes of

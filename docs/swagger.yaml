@@ -144,7 +144,34 @@ definitions:
         type: object
         additionalProperties: false
         required: [host, upstream, disableRemap53, disableFakePTR, disableDropAAAA, maxIdleConns, maxConcurrent, timeoutMs]
+        description: >-
+          DNS transport settings. Proxy-specific fields are retained while
+          nfqueue mode is active but do not control the passive observer.
+          Responses always include mode and nfqueue; older PUT clients may
+          omit either added field to preserve its current value.
         properties:
+          mode:
+            type: string
+            enum: [proxy, nfqueue]
+            description: >-
+              DNS proxy or experimental passive UDP/53 response observation.
+              New configurations default to proxy. Changing this value requires
+              acknowledgement of a DNS restart. NFQUEUE requires Linux 3.10 or
+              newer and compatible kernel/firewall support.
+          nfqueue:
+            type: object
+            additionalProperties: false
+            required: [queueNum]
+            properties:
+              queueNum:
+                type: integer
+                minimum: 0
+                maximum: 65535
+                description: >-
+                  NFQUEUE number; zero is valid. New configurations default to
+                  3553. Changing this value requires acknowledgement of a DNS
+                  restart. Omitting the nfqueue object on PUT retains the
+                  current queue number.
           host: {$ref: '#/definitions/types.SettingsEndpoint'}
           upstream: {$ref: '#/definitions/types.SettingsEndpoint'}
           disableRemap53: {type: boolean}
@@ -177,7 +204,10 @@ definitions:
       link:
         type: array
         uniqueItems: true
-        description: Interface names used to collect local addresses for DNS port interception.
+        description: >-
+          Interface names used to collect local addresses for DNS port
+          interception in proxy mode. The NFQUEUE observer covers every egress
+          except loopback and does not use this list.
         items: {type: string, minLength: 1}
       showAllInterfaces: {type: boolean}
       logLevel:

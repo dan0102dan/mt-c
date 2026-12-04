@@ -19,6 +19,7 @@ typedef struct patch_entry {
     mt_ipt_rule_t *rule; /* owned */
     bool ordered;
     int priority;
+    bool terminal;
 } patch_entry_t;
 
 typedef struct chain_patch {
@@ -58,6 +59,7 @@ static mt_err_t add_rule(chain_patch_t *c, mt_ipt_option_t option, int rule_num,
     c->entries[c->n].rule = owned;
     c->entries[c->n].ordered = ordered;
     c->entries[c->n].priority = priority;
+    c->entries[c->n].terminal = false;
     c->n++;
     return MT_OK;
 }
@@ -245,7 +247,7 @@ static mt_err_t patch_compile(mt_ipt_chain_t *self, const char *chain_name,
 
     for (size_t i = 0; i < c->n && err == MT_OK; i++) {
         patch_entry_t *e = &c->entries[i];
-        if (e->ordered) { continue; }
+        if (e->ordered || e->terminal) { continue; }
         char *key = mt_ipt_rule_string(e->rule);
         if (!key) {
             err = MT_ERR_NOMEM;
@@ -279,6 +281,26 @@ static mt_err_t patch_compile(mt_ipt_chain_t *self, const char *chain_name,
         }
     }
 
+    /* A verdict-producing observer must be last, including after rules another
+     * writer appended since our previous commit. Delete by exact rule content;
+     * no foreign rule or position belongs to us. */
+    for (size_t i = 0; i < c->n && err == MT_OK; i++) {
+        patch_entry_t *e = &c->entries[i];
+        if (!e->terminal) { continue; }
+        size_t count = 0;
+        for (size_t j = 0; j < n_existing; j++) {
+            if (mt_ipt_rule_equal(existing[j], e->rule)) { count++; }
+        }
+        if (count == 1 && n == 0 && n_existing &&
+            mt_ipt_rule_equal(existing[n_existing - 1], e->rule)) { continue; }
+        while (count > 0 && err == MT_OK) {
+            err = cmds_push(&cmds, &n, &cap, MT_IPT_OP_DELETE, chain_name, 0, e->rule);
+            count--;
+        }
+        if (err == MT_OK) {
+            err = cmds_push(&cmds, &n, &cap, MT_IPT_OP_APPEND, chain_name, 0, e->rule);
+        }
+    }
     count_map_free(map, map_n);
 
     if (err != MT_OK) {
@@ -297,6 +319,26 @@ static mt_err_t patch_append(mt_ipt_chain_t *self, const mt_ipt_rule_t *rule) {
 
 static mt_err_t patch_append_ordered(mt_ipt_chain_t *self, const mt_ipt_rule_t *rule, int priority) {
     return add_rule((chain_patch_t *)self, MT_IPT_OP_APPEND, 0, rule, true, priority);
+}
+
+static mt_err_t patch_append_terminal(mt_ipt_chain_t *self, const mt_ipt_rule_t *rule) {
+    chain_patch_t *c = (chain_patch_t *)self;
+    for (size_t i = 0; i < c->n; i++) {
+        if (c->entries[i].terminal && !mt_ipt_rule_equal(c->entries[i].rule, rule)) {
+            return MT_ERR_EXIST;
+        }
+    }
+    mt_err_t err = add_rule(c, MT_IPT_OP_APPEND, 0, rule, false, 0);
+    if (err == MT_OK) { c->entries[c->n - 1].terminal = true; }
+    return err;
+}
+
+static bool patch_requires_accept_policy(const mt_ipt_chain_t *self) {
+    const chain_patch_t *c = (const chain_patch_t *)self;
+    for (size_t i = 0; i < c->n; i++) {
+        if (c->entries[i].terminal) { return true; }
+    }
+    return false;
 }
 
 static mt_err_t patch_insert(mt_ipt_chain_t *self, int rule_num, const mt_ipt_rule_t *rule) {
@@ -322,6 +364,8 @@ static const mt_ipt_chain_ops_t k_patch_ops = {
     .remove = patch_remove,
     .destroy = patch_destroy,
     .append_ordered = patch_append_ordered,
+    .append_terminal = patch_append_terminal,
+    .requires_accept_policy = patch_requires_accept_policy,
 };
 
 mt_ipt_chain_t *mt_ipt_chain_patch_new(void) {

@@ -22,11 +22,14 @@ int mt_settings_test_main(int argc, char **argv);
 #undef main
 
 static atomic_int fail_rename, fail_rtnl, fail_iptables, fail_snapshot, starts;
+static atomic_int fail_queue_start, fail_queue_policy, queue_created, queue_started, queue_stopped, queue_destroyed;
+static atomic_int queue_stop_with_rules, queue_destroy_running;
 static atomic_uint admin_port;
 static atomic_bool hold_resolver, resolver_entered, hold_send;
 static atomic_uint held_sends;
 static atomic_int held_fd;
 static mt_fake_ipset_nl_t *current_ipset;
+static mt_fake_ipt_t *current_iptables4;
 
 /* Address discovery is a netlink-backed transport too. Keep the loopback
  * fixture deterministic while exercising the real interception compiler. */
@@ -103,13 +106,97 @@ mt_ipt_executable_t *__wrap_mt_ipt_executable_real_new(mt_ipt_proto_t proto)
 {
     if (atomic_exchange(&fail_iptables, 0)) { return NULL; }
     mt_fake_ipt_t *fake = mt_fake_ipt_new(proto);
+    if (proto == MT_IPT_PROTO_IPV4) { current_iptables4 = fake; }
     if (fake) {
         (void)mt_fake_ipt_set_initial_rules(fake, "filter", "FORWARD", NULL, NULL, 0);
         (void)mt_fake_ipt_set_initial_rules(fake, "mangle", "PREROUTING", NULL, NULL, 0);
+        (void)mt_fake_ipt_set_initial_rules(fake, "mangle", "POSTROUTING", NULL, NULL, 0);
+        if (atomic_exchange(&fail_queue_policy, 0)) {
+            (void)mt_fake_ipt_set_default_policy(fake, "mangle", "POSTROUTING", false);
+        }
         (void)mt_fake_ipt_set_initial_rules(fake, "nat", "PREROUTING", NULL, NULL, 0);
         (void)mt_fake_ipt_set_initial_rules(fake, "nat", "POSTROUTING", NULL, NULL, 0);
     }
     return fake ? mt_fake_ipt_as_executable(fake) : NULL;
+}
+
+static size_t queue_rule_count(mt_ipt_t *ipt)
+{
+    if (!ipt) { return 0; }
+    mt_ipt_rules_snapshot_t *rules = NULL;
+    if (mt_ipt_get_current_rules(ipt, &rules) != MT_OK) { return SIZE_MAX; }
+    const mt_ipt_table_rules_t *table = mt_ipt_rules_snapshot_find_table(rules, "mangle");
+    size_t count = 0;
+    if (table) {
+        const char *names[] = {"POSTROUTING", "MT_DNSQ"};
+        for (size_t n = 0; n < sizeof(names) / sizeof(names[0]); n++) {
+            const mt_ipt_chain_rules_t *chain = mt_ipt_table_rules_find_chain(table, names[n]);
+            for (size_t i = 0; chain && i < chain->n_rules; i++) {
+                const mt_ipt_rule_t *rule = chain->rules[i];
+                for (size_t j = 0; j + 1 < rule->n_parts; j++) {
+                    if (!strcmp(rule->parts[j], "-j") &&
+                        (!strcmp(rule->parts[j + 1], "NFQUEUE") || !strcmp(rule->parts[j + 1], "MT_DNSQ"))) { count++; }
+                }
+            }
+        }
+    }
+    mt_ipt_rules_snapshot_free(rules);
+    return count;
+}
+
+/* Substitute only NFQUEUE's privileged transport. Production queue-rule
+ * compilation, startup ordering, persistence and rollback remain exercised. */
+typedef struct settings_queue {
+    struct daemon *daemon;
+    uint16_t number;
+    bool started;
+} settings_queue_t;
+mt_err_t __wrap_mt_dnsqueue_create(const mt_dnsqueue_config_t *, mt_loop_t *, mt_dnsproxy_msg_cb, void *, mt_dnsqueue_t **);
+mt_err_t __wrap_mt_dnsqueue_start(mt_dnsqueue_t *);
+mt_err_t __wrap_mt_dnsqueue_stop(mt_dnsqueue_t *);
+void __wrap_mt_dnsqueue_destroy(mt_dnsqueue_t *);
+void __wrap_mt_dnsqueue_set_query_log(mt_dnsqueue_t *, mt_dns_query_log_t *);
+void __wrap_mt_dnsqueue_set_error_callback(mt_dnsqueue_t *, mt_dnsqueue_error_cb, void *);
+void __wrap_mt_dnsqueue_stats(const mt_dnsqueue_t *, mt_dnsqueue_stats_t *);
+mt_err_t __wrap_mt_dnsqueue_create(const mt_dnsqueue_config_t *cfg, mt_loop_t *loop,
+    mt_dnsproxy_msg_cb callback, void *userdata, mt_dnsqueue_t **out)
+{
+    (void)loop; (void)callback;
+    settings_queue_t *queue = calloc(1, sizeof(*queue));
+    if (!queue) { return MT_ERR_NOMEM; }
+    queue->daemon = userdata; queue->number = cfg->queue_num;
+    *out = (mt_dnsqueue_t *)queue; atomic_fetch_add(&queue_created, 1);
+    return MT_OK;
+}
+mt_err_t __wrap_mt_dnsqueue_start(mt_dnsqueue_t *opaque)
+{
+    settings_queue_t *queue = (settings_queue_t *)opaque;
+    if (atomic_exchange(&fail_queue_start, 0)) { return MT_ERR_IO; }
+    queue->started = true; atomic_fetch_add(&queue_started, 1); return MT_OK;
+}
+mt_err_t __wrap_mt_dnsqueue_stop(mt_dnsqueue_t *opaque)
+{
+    settings_queue_t *queue = (settings_queue_t *)opaque;
+    if (!queue || !queue->started) { return MT_OK; }
+    if (queue_rule_count(queue->daemon->ipt4) || queue_rule_count(queue->daemon->ipt6)) {
+        atomic_fetch_add(&queue_stop_with_rules, 1);
+    }
+    queue->started = false; atomic_fetch_add(&queue_stopped, 1); return MT_OK;
+}
+void __wrap_mt_dnsqueue_destroy(mt_dnsqueue_t *opaque)
+{
+    settings_queue_t *queue = (settings_queue_t *)opaque;
+    if (!queue) { return; }
+    if (queue->started) { atomic_fetch_add(&queue_destroy_running, 1); }
+    atomic_fetch_add(&queue_destroyed, 1); free(queue);
+}
+void __wrap_mt_dnsqueue_set_query_log(mt_dnsqueue_t *queue, mt_dns_query_log_t *log) { (void)queue; (void)log; }
+void __wrap_mt_dnsqueue_set_error_callback(mt_dnsqueue_t *queue, mt_dnsqueue_error_cb callback, void *userdata)
+{ (void)queue; (void)callback; (void)userdata; }
+void __wrap_mt_dnsqueue_stats(const mt_dnsqueue_t *opaque, mt_dnsqueue_stats_t *out)
+{
+    const settings_queue_t *queue = (const settings_queue_t *)opaque;
+    memset(out, 0, sizeof(*out)); out->running = queue && queue->started;
 }
 
 mt_ruleset_snapshot_t *__real_mt_ruleset_snapshot_build(const mt_config_t *);
@@ -172,6 +259,14 @@ static uint16_t unused_port(void)
     int fd = bound_socket(SOCK_STREAM, &port);
     if (fd >= 0) { close(fd); }
     return port;
+}
+static bool port_is_available(int type, uint16_t port)
+{
+    int fd = socket(AF_INET, type, 0);
+    if (fd < 0) { return false; }
+    struct sockaddr_in address = {.sin_family = AF_INET, .sin_port = htons(port), .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    bool available = bind(fd, (struct sockaddr *)&address, sizeof(address)) == 0;
+    close(fd); return available;
 }
 
 typedef struct dns_stub {
@@ -318,6 +413,12 @@ static void diagnostic(mt_http_req_t *req, mt_http_res_t *res, void *userdata)
     cJSON_AddBoolToObject(json, "ipv4", h->daemon.ipt4 != NULL);
     cJSON_AddBoolToObject(json, "ipv6", h->daemon.ipt6 != NULL);
     cJSON_AddBoolToObject(json, "remap", h->daemon.port_remap != NULL);
+    cJSON_AddBoolToObject(json, "proxy", h->daemon.proxy != NULL);
+    cJSON_AddBoolToObject(json, "nfqueue", h->daemon.dns_queue != NULL);
+    cJSON_AddNumberToObject(json, "queue_rules", (double)queue_rule_count(h->daemon.ipt4));
+    if (h->daemon.dns_queue) {
+        cJSON_AddNumberToObject(json, "queue_number", ((settings_queue_t *)h->daemon.dns_queue)->number);
+    }
     mt_ipt_rules_snapshot_t *rules = NULL;
     cJSON *targets = cJSON_AddArrayToObject(json, "remap_targets");
     if (h->daemon.ipt4 && mt_ipt_get_current_rules(h->daemon.ipt4, &rules) == MT_OK) {
@@ -353,6 +454,8 @@ static void *runtime_loop(void *userdata)
     harness_t *h = userdata;
     for (;;) {
         h->outcome = mt_loop_run(h->daemon.loop);
+        mt_err_t fatal = (mt_err_t)atomic_load(&h->daemon.runtime_error);
+        if (fatal != MT_OK) { h->outcome = fatal; }
         if (h->outcome != MT_OK || !mt_settings_ready(h->settings)) { break; }
         h->outcome = daemon_apply_settings(&h->daemon, &h->config, h->path, h->settings, h->cache);
         if (h->outcome != MT_OK) { break; }
@@ -361,17 +464,26 @@ static void *runtime_loop(void *userdata)
     return NULL;
 }
 
-static harness_t *harness_start_ports(uint16_t upstream, bool enabled_group, bool ephemeral)
+static harness_t *harness_start_ports(uint16_t upstream, bool enabled_group, bool ephemeral, mt_dns_mode_t mode)
 {
     atomic_store(&fail_rename, 0); atomic_store(&fail_rtnl, 0); atomic_store(&fail_iptables, 0); atomic_store(&fail_snapshot, 0);
-    atomic_store(&hold_resolver, false); atomic_store(&hold_send, false); current_ipset = NULL;
+    atomic_store(&fail_queue_start, 0); atomic_store(&fail_queue_policy, 0);
+    atomic_store(&queue_created, 0); atomic_store(&queue_started, 0);
+    atomic_store(&queue_stopped, 0); atomic_store(&queue_destroyed, 0);
+    atomic_store(&queue_stop_with_rules, 0); atomic_store(&queue_destroy_running, 0);
+    atomic_store(&hold_resolver, false); atomic_store(&resolver_entered, false);
+    atomic_store(&hold_send, false); current_ipset = NULL;
+    current_iptables4 = NULL;
     harness_t *h = calloc(1, sizeof(*h));
     if (!h) { return NULL; }
     if (mt_config_init_defaults(&h->config) != MT_OK) { free(h); return NULL; }
     mt_app_config_t *app = &h->config.app;
+    app->dns_proxy.mode = mode;
     mt_strset(&app->http_web.host.address, "127.0.0.1"); app->http_web.host.port = ephemeral ? 0 : unused_port();
     mt_strset(&app->dns_proxy.host.address, "127.0.0.1"); app->dns_proxy.host.port = ephemeral ? 0 : unused_port();
-    mt_strset(&app->dns_proxy.upstream.address, "127.0.0.1"); app->dns_proxy.upstream.port = upstream;
+    /* A dormant proxy upstream must never prevent an NFQUEUE startup. */
+    mt_strset(&app->dns_proxy.upstream.address, mode == MT_DNS_MODE_NFQUEUE ? "unresolvable.invalid" : "127.0.0.1");
+    app->dns_proxy.upstream.port = upstream;
     app->dns_proxy.disable_remap53 = true; app->netfilter.disable_ipv4 = app->netfilter.disable_ipv6 = true;
     if (ephemeral) {
         app->dns_proxy.disable_remap53 = false;
@@ -409,7 +521,7 @@ fail:
     current_ipset = NULL;
     return NULL;
 }
-static harness_t *harness_start(uint16_t upstream, bool enabled_group) { return harness_start_ports(upstream, enabled_group, false); }
+static harness_t *harness_start(uint16_t upstream, bool enabled_group) { return harness_start_ports(upstream, enabled_group, false, MT_DNS_MODE_PROXY); }
 static void harness_stop(harness_t *h)
 {
     atomic_store(&hold_resolver, false); atomic_store(&hold_send, false);
@@ -624,6 +736,72 @@ TEST large_general_limits_remain_usable_without_eager_socket_pool_allocation(voi
     harness_stop(h); stub_stop(&stub); PASS();
 }
 
+TEST dns_transport_projection_accepts_legacy_clients_without_resetting_mode(void)
+{
+    mt_app_config_t base, parsed; char field[96];
+    ASSERT_EQ(MT_OK, mt_app_config_init_defaults(&base));
+    cJSON *json = mt_settings_json(&base); ASSERT(json);
+    cJSON *dns = item(json, "dnsProxy");
+    ASSERT_STR_EQ("proxy", text_value(dns, "mode"));
+    ASSERT_EQ(3553, item(item(dns, "nfqueue"), "queueNum")->valueint);
+    cJSON_Delete(json);
+    base.dns_proxy.mode = MT_DNS_MODE_NFQUEUE;
+    base.dns_proxy.nfqueue.queue_num = 0;
+    json = mt_settings_json(&base); ASSERT(json); dns = item(json, "dnsProxy");
+    ASSERT_STR_EQ("nfqueue", text_value(dns, "mode"));
+    ASSERT_EQ(0, item(item(dns, "nfqueue"), "queueNum")->valueint);
+    cJSON_DeleteItemFromObjectCaseSensitive(dns, "mode");
+    cJSON_DeleteItemFromObjectCaseSensitive(dns, "nfqueue");
+    ASSERT_EQ(MT_OK, mt_settings_parse(json, &base, &parsed, field));
+    ASSERT_EQ(MT_DNS_MODE_NFQUEUE, parsed.dns_proxy.mode);
+    ASSERT_EQ(0, parsed.dns_proxy.nfqueue.queue_num);
+    mt_app_config_clear(&parsed);
+    cJSON_AddStringToObject(dns, "mode", "proxy");
+    ASSERT_EQ(MT_OK, mt_settings_parse(json, &base, &parsed, field));
+    ASSERT_EQ(MT_DNS_MODE_PROXY, parsed.dns_proxy.mode);
+    ASSERT_EQ(0, parsed.dns_proxy.nfqueue.queue_num);
+    mt_app_config_clear(&parsed);
+    cJSON_DeleteItemFromObjectCaseSensitive(dns, "mode");
+    cJSON_AddNumberToObject(cJSON_AddObjectToObject(dns, "nfqueue"), "queueNum", UINT16_MAX);
+    ASSERT_EQ(MT_OK, mt_settings_parse(json, &base, &parsed, field));
+    ASSERT_EQ(MT_DNS_MODE_NFQUEUE, parsed.dns_proxy.mode);
+    ASSERT_EQ(UINT16_MAX, parsed.dns_proxy.nfqueue.queue_num);
+    mt_app_config_clear(&parsed); cJSON_Delete(json); mt_app_config_clear(&base);
+    PASS();
+}
+
+TEST dns_transport_projection_rejects_invalid_fields(void)
+{
+    mt_app_config_t base, parsed; char field[96];
+    ASSERT_EQ(MT_OK, mt_app_config_init_defaults(&base));
+    const char *invalid_modes[] = {"\"auto\"", "\"NFQUEUE\"", "\"\"", "null", "false", "0", "[]", "{}"};
+    for (size_t i = 0; i < sizeof(invalid_modes) / sizeof(invalid_modes[0]); i++) {
+        cJSON *json = mt_settings_json(&base); ASSERT(json);
+        cJSON_ReplaceItemInObjectCaseSensitive(item(json, "dnsProxy"), "mode", cJSON_Parse(invalid_modes[i]));
+        ASSERT_EQ(MT_ERR_INVAL, mt_settings_parse(json, &base, &parsed, field));
+        ASSERT_STR_EQ("dnsProxy.mode", field); cJSON_Delete(json);
+    }
+    const char *invalid_queues[] = {"-1", "65536", "0.5", "\"0\"", "null", "false", "[]", "{}"};
+    for (size_t i = 0; i < sizeof(invalid_queues) / sizeof(invalid_queues[0]); i++) {
+        cJSON *json = mt_settings_json(&base); ASSERT(json);
+        cJSON_ReplaceItemInObjectCaseSensitive(item(item(json, "dnsProxy"), "nfqueue"), "queueNum", cJSON_Parse(invalid_queues[i]));
+        ASSERT_EQ(MT_ERR_INVAL, mt_settings_parse(json, &base, &parsed, field));
+        ASSERT_STR_EQ("dnsProxy.nfqueue.queueNum", field); cJSON_Delete(json);
+    }
+    const char *invalid_objects[] = {"null", "[]", "{}", "{\"queueNum\":0,\"unexpected\":1}", "{\"queueNum\":0,\"queueNum\":1}"};
+    for (size_t i = 0; i < sizeof(invalid_objects) / sizeof(invalid_objects[0]); i++) {
+        cJSON *json = mt_settings_json(&base); ASSERT(json);
+        cJSON_ReplaceItemInObjectCaseSensitive(item(json, "dnsProxy"), "nfqueue", cJSON_Parse(invalid_objects[i]));
+        ASSERT_EQ(MT_ERR_INVAL, mt_settings_parse(json, &base, &parsed, field));
+        ASSERT(!strncmp(field, "dnsProxy.nfqueue", 16)); cJSON_Delete(json);
+    }
+    cJSON *json = mt_settings_json(&base); ASSERT(json);
+    cJSON_AddStringToObject(item(json, "dnsProxy"), "mode", "nfqueue");
+    ASSERT_EQ(MT_ERR_INVAL, mt_settings_parse(json, &base, &parsed, field));
+    ASSERT_STR_EQ("dnsProxy.mode", field);
+    cJSON_Delete(json); mt_app_config_clear(&base); PASS();
+}
+
 TEST preview_classifies_actual_changes_without_mutating_or_resolving(void)
 {
     dns_stub_t stub; ASSERT(stub_start(&stub, 12)); harness_t *h = harness_start(stub.port, false); ASSERT(h);
@@ -637,6 +815,7 @@ TEST preview_classifies_actual_changes_without_mutating_or_resolving(void)
         {"httpWeb.enabled", "false", false}, {"httpWeb.auth.enabled", "true", false},
         {"httpWeb.host.address", "\"0.0.0.0\"", true}, {"httpWeb.host.port", "1", true},
         {"dnsProxy.host.address", "\"0.0.0.0\"", true}, {"dnsProxy.host.port", "1", true},
+        {"dnsProxy.mode", "\"nfqueue\"", true}, {"dnsProxy.nfqueue.queueNum", "0", true},
         {"dnsProxy.upstream.address", "\"unresolvable.invalid\"", true}, {"dnsProxy.upstream.port", "1", true},
         {"dnsProxy.disableRemap53", "false", true}, {"dnsProxy.disableFakePTR", "true", false},
         {"dnsProxy.disableDropAAAA", "true", false}, {"dnsProxy.maxIdleConns", "20", true},
@@ -674,6 +853,161 @@ TEST preview_classifies_actual_changes_without_mutating_or_resolving(void)
     ASSERT_STR_EQ(text_value(snapshot, "revision"), text_value(response, "revision")); ASSERT(cJSON_IsNull(item(response, "operation")));
     char *after = read_file(h->path); ASSERT(after); ASSERT_STR_EQ(before, after);
     free(before); free(after); cJSON_Delete(snapshot); cJSON_Delete(response); harness_stop(h); stub_stop(&stub); PASS();
+}
+
+TEST nfqueue_switch_preserves_proxy_settings_and_live_changes_do_not_restart(void)
+{
+    dns_stub_t stub; ASSERT(stub_start(&stub, 12));
+    harness_t *h = harness_start_ports(stub.port, false, true, MT_DNS_MODE_PROXY); ASSERT(h);
+    uint16_t web = h->daemon.ports.http, dns = h->daemon.ports.dns;
+    cJSON *snapshot = NULL, *ack = NULL, *state = NULL;
+    ASSERT_EQ(200, request(web, "GET", "/api/v1/system/settings", NULL, &snapshot));
+    replace_setting(snapshot, "dnsProxy.mode", "\"nfqueue\"");
+    replace_setting(snapshot, "dnsProxy.nfqueue.queueNum", "0");
+    atomic_store(&resolver_entered, false);
+    ASSERT_EQ(202, submit(web, snapshot, &ack));
+    cJSON *observing = await_operation(web, text_value(item(ack, "operation"), "id"), "succeeded"); ASSERT(observing);
+    ASSERT(!atomic_load(&resolver_entered));
+    ASSERT_EQ(1, atomic_load(&queue_started));
+    ASSERT_EQ(MT_DNS_MODE_NFQUEUE, h->config.app.dns_proxy.mode);
+    ASSERT_EQ(0, h->config.app.dns_proxy.nfqueue.queue_num);
+    ASSERT_EQ(dns, h->config.app.dns_proxy.host.port);
+    ASSERT_STR_EQ("127.0.0.1", h->config.app.dns_proxy.upstream.address);
+    ASSERT_EQ(stub.port, h->config.app.dns_proxy.upstream.port);
+    ASSERT(port_is_available(SOCK_DGRAM, dns)); ASSERT(port_is_available(SOCK_STREAM, dns));
+    ASSERT_EQ(200, request(web, "GET", "/test/state", NULL, &state));
+    ASSERT(cJSON_IsFalse(item(state, "proxy"))); ASSERT(cJSON_IsFalse(item(state, "remap")));
+    ASSERT(cJSON_IsTrue(item(state, "nfqueue"))); ASSERT_EQ(0, item(state, "queue_number")->valueint);
+    ASSERT_EQ(2, item(state, "queue_rules")->valueint); cJSON_Delete(state);
+    mt_config_t saved; ASSERT_EQ(MT_OK, mt_config_init_defaults(&saved));
+    ASSERT_EQ(MT_OK, mt_config_load_file(&saved, h->path));
+    ASSERT_EQ(MT_DNS_MODE_NFQUEUE, saved.app.dns_proxy.mode);
+    ASSERT_EQ(0, saved.app.dns_proxy.nfqueue.queue_num); mt_config_clear(&saved);
+    cJSON_Delete(snapshot); snapshot = observing; cJSON_Delete(ack);
+    replace_setting(snapshot, "dnsProxy.disableFakePTR", "true");
+    replace_setting(snapshot, "dnsProxy.disableDropAAAA", "true");
+    replace_setting(snapshot, "logLevel", "\"warn\"");
+    ASSERT_EQ(202, submit_without_restart(web, snapshot, &ack));
+    observing = await_operation(web, text_value(item(ack, "operation"), "id"), "succeeded"); ASSERT(observing);
+    ASSERT_EQ(1, atomic_load(&queue_started)); ASSERT_EQ(0, atomic_load(&queue_stopped));
+    ASSERT(!atomic_load(&resolver_entered));
+    ASSERT(h->config.app.dns_proxy.disable_fake_ptr); ASSERT(h->config.app.dns_proxy.disable_drop_aaaa);
+    ASSERT_STR_EQ("warn", h->config.app.log_level);
+    cJSON_Delete(snapshot); snapshot = observing; cJSON_Delete(ack);
+    replace_setting(snapshot, "dnsProxy.mode", "\"proxy\"");
+    ASSERT_EQ(202, submit(web, snapshot, &ack));
+    cJSON *proxy = await_operation(web, text_value(item(ack, "operation"), "id"), "succeeded"); ASSERT(proxy);
+    ASSERT(atomic_load(&resolver_entered));
+    ASSERT_EQ(1, atomic_load(&queue_stopped)); ASSERT_EQ(1, atomic_load(&queue_destroyed));
+    ASSERT_EQ(0, atomic_load(&queue_stop_with_rules)); ASSERT_EQ(0, atomic_load(&queue_destroy_running));
+    ASSERT_EQ(MT_DNS_MODE_PROXY, h->config.app.dns_proxy.mode);
+    ASSERT_EQ(0, h->config.app.dns_proxy.nfqueue.queue_num);
+    ASSERT_EQ(1, dns_query(dns, false, false, NULL)); ASSERT_EQ(1, dns_query(dns, true, false, NULL));
+    ASSERT_EQ(200, request(web, "GET", "/test/state", NULL, &state));
+    ASSERT(cJSON_IsTrue(item(state, "proxy"))); ASSERT(cJSON_IsTrue(item(state, "remap")));
+    ASSERT(cJSON_IsFalse(item(state, "nfqueue"))); ASSERT_EQ(0, item(state, "queue_rules")->valueint);
+    cJSON_Delete(state); cJSON_Delete(snapshot); cJSON_Delete(ack); cJSON_Delete(proxy);
+    harness_stop(h); stub_stop(&stub); PASS();
+}
+
+TEST nfqueue_startup_policy_and_persistence_failures_roll_back_and_retry(void)
+{
+    for (unsigned failure = 0; failure < 3; failure++) {
+        dns_stub_t stub; ASSERT(stub_start(&stub, 12));
+        harness_t *h = harness_start(stub.port, false); ASSERT(h);
+        uint16_t web = h->daemon.ports.http, dns = h->daemon.ports.dns;
+        cJSON *snapshot = NULL, *ack = NULL;
+        ASSERT_EQ(200, request(web, "GET", "/api/v1/system/settings", NULL, &snapshot));
+        char *before = read_file(h->path); ASSERT(before);
+        replace_setting(snapshot, "dnsProxy.mode", "\"nfqueue\"");
+        replace_setting(snapshot, "dnsProxy.nfqueue.queueNum", "65535");
+        replace_setting(snapshot, "netfilter.disableIPv4", "false");
+        if (failure == 0) { atomic_store(&fail_queue_start, 1); }
+        else if (failure == 1) { atomic_store(&fail_queue_policy, 1); }
+        else { atomic_store(&fail_rename, 1); }
+        atomic_store(&resolver_entered, false);
+        ASSERT_EQ(202, submit(web, snapshot, &ack));
+        cJSON *failed = await_operation(web, text_value(item(ack, "operation"), "id"), "failed"); ASSERT(failed);
+        ASSERT_STR_EQ(text_value(snapshot, "revision"), text_value(failed, "revision"));
+        ASSERT_EQ(MT_DNS_MODE_PROXY, h->config.app.dns_proxy.mode);
+        ASSERT(!atomic_load(&resolver_entered));
+        ASSERT_EQ(1, dns_query(dns, false, false, NULL)); ASSERT_EQ(1, dns_query(dns, true, false, NULL));
+        ASSERT_EQ(atomic_load(&queue_created), atomic_load(&queue_destroyed));
+        ASSERT_EQ(0, atomic_load(&queue_stop_with_rules)); ASSERT_EQ(0, atomic_load(&queue_destroy_running));
+        char *after = read_file(h->path); ASSERT(after); ASSERT_STR_EQ(before, after);
+        free(before); free(after); cJSON_Delete(ack); cJSON_Delete(failed);
+        ASSERT_EQ(202, submit(web, snapshot, &ack));
+        cJSON *observing = await_operation(web, text_value(item(ack, "operation"), "id"), "succeeded"); ASSERT(observing);
+        ASSERT_EQ(MT_DNS_MODE_NFQUEUE, h->config.app.dns_proxy.mode);
+        ASSERT_EQ(UINT16_MAX, h->config.app.dns_proxy.nfqueue.queue_num);
+        ASSERT(!atomic_load(&resolver_entered));
+        cJSON_Delete(snapshot); cJSON_Delete(ack); cJSON_Delete(observing);
+        harness_stop(h); stub_stop(&stub);
+        ASSERT_EQ(atomic_load(&queue_created), atomic_load(&queue_destroyed));
+        ASSERT_EQ(0, atomic_load(&queue_stop_with_rules)); ASSERT_EQ(0, atomic_load(&queue_destroy_running));
+    }
+    PASS();
+}
+
+static void change_active_queue_policy(mt_loop_t *loop, void *ud)
+{
+    (void)loop;
+    harness_t *h = ud;
+    if (!current_iptables4 || mt_fake_ipt_set_default_policy(current_iptables4,
+        "mangle", "POSTROUTING", false) != MT_OK) { abort(); }
+    /* Generic builds commit here; Keenetic dispatches on the real committer
+     * thread. Both must notify the loop without mutating/freeing the engine
+     * recursively inside compilation. */
+    (void)mt_app_force_commit_iptables(h->daemon.app);
+}
+
+TEST changed_nfqueue_policy_stops_runtime_and_removes_rules_before_listener(void)
+{
+    harness_t *h = harness_start_ports(53, false, true, MT_DNS_MODE_NFQUEUE); ASSERT(h);
+    ASSERT_EQ(1, atomic_load(&queue_started));
+    ASSERT_EQ(MT_OK, mt_loop_post(h->daemon.loop, change_active_queue_policy, h));
+    for (unsigned i = 0; i < 5000 && atomic_load(&h->daemon.runtime_error) == MT_OK; i++) { pause_ms(1); }
+    ASSERT_EQ(MT_ERR_STATE, atomic_load(&h->daemon.runtime_error));
+    /* Notification stops the loop. It must not close the listener first:
+     * queue-bypass would also skip the now-DROP default policy. */
+    ASSERT_EQ(0, atomic_load(&queue_stopped));
+    harness_stop(h);
+    ASSERT_EQ(1, atomic_load(&queue_stopped)); ASSERT_EQ(1, atomic_load(&queue_destroyed));
+    ASSERT_EQ(0, atomic_load(&queue_stop_with_rules)); ASSERT_EQ(0, atomic_load(&queue_destroy_running));
+    PASS();
+}
+
+TEST nfqueue_start_ignores_saved_upstream_and_projects_dormant_zero_port(void)
+{
+    harness_t *h = harness_start_ports(53, false, true, MT_DNS_MODE_NFQUEUE); ASSERT(h);
+    uint16_t web = h->daemon.ports.http;
+    ASSERT(!atomic_load(&resolver_entered));
+    ASSERT_EQ(0, h->config.app.dns_proxy.host.port);
+    cJSON *snapshot = NULL, *ack = NULL;
+    ASSERT_EQ(200, request(web, "GET", "/api/v1/system/settings", NULL, &snapshot));
+    ASSERT_EQ(3553, item(item(item(item(snapshot, "settings"), "dnsProxy"), "host"), "port")->valueint);
+    ASSERT_EQ(0, h->config.app.dns_proxy.host.port);
+    ASSERT_EQ(200, submit(web, snapshot, &ack));
+    ASSERT_EQ(1, atomic_load(&queue_started)); ASSERT(!atomic_load(&resolver_entered)); cJSON_Delete(ack);
+    replace_setting(snapshot, "logLevel", "\"warn\"");
+    ASSERT_EQ(202, submit_without_restart(web, snapshot, &ack));
+    cJSON *live = await_operation(web, text_value(item(ack, "operation"), "id"), "succeeded"); ASSERT(live);
+    ASSERT_EQ(1, atomic_load(&queue_started)); ASSERT(!atomic_load(&resolver_entered));
+    ASSERT_EQ(0, h->config.app.dns_proxy.host.port);
+    mt_config_t saved; ASSERT_EQ(MT_OK, mt_config_init_defaults(&saved));
+    ASSERT_EQ(MT_OK, mt_config_load_file(&saved, h->path));
+    ASSERT_EQ(0, saved.app.dns_proxy.host.port); mt_config_clear(&saved);
+    cJSON_Delete(snapshot); snapshot = live; cJSON_Delete(ack);
+    replace_setting(snapshot, "dnsProxy.mode", "\"proxy\"");
+    ASSERT_EQ(202, submit(web, snapshot, &ack));
+    cJSON *failed = await_operation(web, text_value(item(ack, "operation"), "id"), "failed"); ASSERT(failed);
+    ASSERT(atomic_load(&resolver_entered));
+    ASSERT_EQ(1, atomic_load(&queue_started)); ASSERT_EQ(0, atomic_load(&queue_stopped));
+    ASSERT_EQ(MT_DNS_MODE_NFQUEUE, h->config.app.dns_proxy.mode);
+    cJSON_Delete(snapshot); cJSON_Delete(ack); cJSON_Delete(failed);
+    harness_stop(h);
+    ASSERT_EQ(0, atomic_load(&queue_stop_with_rules)); ASSERT_EQ(0, atomic_load(&queue_destroy_running));
+    PASS();
 }
 
 TEST toggling_webui_does_not_restart_dns_or_routing(void)
@@ -1125,7 +1459,7 @@ TEST family_and_dns_interception_components_are_recreated(void)
 TEST legacy_ephemeral_ports_are_usable_and_rollback_restores_both_transports(void)
 {
     dns_stub_t stub; ASSERT(stub_start(&stub, 12));
-    harness_t *h = harness_start_ports(stub.port, false, true);
+    harness_t *h = harness_start_ports(stub.port, false, true, MT_DNS_MODE_PROXY);
     if (!h) { stub_stop(&stub); }
     ASSERT(h);
     uint16_t web = h->daemon.ports.http, dns = h->daemon.ports.dns;
@@ -1173,7 +1507,13 @@ int main(int argc, char **argv)
     mt_sub_fetch_global_init();
     RUN_TEST(dns_stub_retries_cross_protocol_port_collision_without_leaking_sockets);
     RUN_TEST(projection_is_strict_and_preserves_hidden_settings);
+    RUN_TEST(dns_transport_projection_accepts_legacy_clients_without_resetting_mode);
+    RUN_TEST(dns_transport_projection_rejects_invalid_fields);
     RUN_TEST(preview_classifies_actual_changes_without_mutating_or_resolving);
+    RUN_TEST(nfqueue_switch_preserves_proxy_settings_and_live_changes_do_not_restart);
+    RUN_TEST(nfqueue_startup_policy_and_persistence_failures_roll_back_and_retry);
+    RUN_TEST(changed_nfqueue_policy_stops_runtime_and_removes_rules_before_listener);
+    RUN_TEST(nfqueue_start_ignores_saved_upstream_and_projects_dormant_zero_port);
     RUN_TEST(large_general_limits_remain_usable_without_eager_socket_pool_allocation);
     RUN_TEST(toggling_webui_does_not_restart_dns_or_routing);
     RUN_TEST(webui_disable_write_failure_keeps_webui_and_dns_running);
