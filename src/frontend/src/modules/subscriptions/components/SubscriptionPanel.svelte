@@ -21,7 +21,7 @@
 
 <script lang="ts">
   import { Collapsible } from "bits-ui";
-  import { getContext, onMount, tick } from "svelte";
+  import { getContext, onMount, tick, type Snippet } from "svelte";
 
   import Button from "../../../components/ui/Button.svelte";
   import DropdownMenu from "../../../components/ui/DropdownMenu.svelte";
@@ -47,15 +47,31 @@
     Refresh,
   } from "../../../components/ui/icons";
   import { draggable } from "../../../lib/dnd";
+  import type { SubscriptionRule } from "../../../types";
 
   type Props = {
+    destination?: Snippet;
+    ruleTypeCell?: Snippet<[SubscriptionRule]>;
+    typeColumnLabel?: string;
+    dragScope?: string;
+    intervalOptions?: typeof intervals;
     subscription_index: number;
     active?: boolean;
     ruleEstimate: number;
     onmeasureRules: (measurements: readonly VirtualMeasurement[]) => void;
   };
 
-  let { subscription_index, active = true, ruleEstimate, onmeasureRules }: Props = $props();
+  let {
+    subscription_index,
+    active = true,
+    ruleEstimate,
+    onmeasureRules,
+    destination,
+    ruleTypeCell,
+    typeColumnLabel,
+    dragScope = "subscription",
+    intervalOptions = intervals,
+  }: Props = $props();
 
   const store = getContext<SubscriptionsStore>(SUBSCRIPTIONS_STORE_CONTEXT);
   if (!store) {
@@ -176,7 +192,7 @@
         name: subscription.name,
         count: subscription.rules.length,
       } as SubscriptionDnD,
-      scope: "subscription",
+      scope: dragScope,
       handle: ".subscription-grip",
       effects: { effectAllowed: "move", dropEffect: "move" },
       dragImage: (node) =>
@@ -224,7 +240,7 @@
                 <span class="update-interval">
                   <span class="interval-label">{t("Update every")}</span>
                   <Select
-                    options={intervals.map((item) => ({
+                    options={intervalOptions.map((item) => ({
                       value: String(item.value),
                       label: t(item.labelKey),
                     }))}
@@ -244,10 +260,14 @@
 
         <div class="subscription-actions">
           <div class="action interface">
-            <RouteSelect
-              bind:interface={subscription.interface}
-              bind:profile={subscription.profile}
-            />
+            {#if destination}
+              {@render destination()}
+            {:else}
+              <RouteSelect
+                bind:interface={subscription.interface}
+                bind:profile={subscription.profile}
+              />
+            {/if}
           </div>
 
           <div class="action toggle">
@@ -325,7 +345,7 @@
                   <div class="subscription-rules-header-column pattern">
                     {t("Pattern")}
                   </div>
-                  <div class="subscription-rules-header-column">{t("Type")}</div>
+                  <div class="subscription-rules-header-column">{typeColumnLabel ?? t("Type")}</div>
 
                   <div class="subscription-rules-header-column">{t("Enabled")}</div>
                 </div>
@@ -346,6 +366,8 @@
                     {#snippet children(index)}
                       {@const originalIndex = originalRuleIndex(index)}
                       <SubscriptionRuleRow
+                        {ruleTypeCell}
+                        {typeColumnLabel}
                         key={subscription.rules[originalIndex].id}
                         bind:rule={subscription.rules[originalIndex]}
                         rule_index={originalIndex}

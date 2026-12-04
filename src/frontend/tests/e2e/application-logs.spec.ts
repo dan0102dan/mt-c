@@ -197,6 +197,7 @@ test("log recording is opt-in; stopping and tab changes keep received records", 
     api.emit("captured after start");
     await expect(rows).toHaveCount(1);
     await expect(rows.first()).toContainText("captured after start");
+    await page.getByRole("tab", { name: "Routing", exact: true }).click();
     await page.getByRole("tab", { name: "Groups", exact: true }).click();
     api.emit("captured on another tab");
     await openLogs(page);

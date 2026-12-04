@@ -61,6 +61,14 @@ typedef void (*mt_sub_rules_done_fn)(void *ud, mt_err_t err,
  * worker. Queue saturation returns MT_ERR_LIMIT without calling done. */
 mt_err_t mt_sub_fetcher_submit_rules(mt_sub_fetcher_t *fetcher, const char *url,
                                      mt_sub_rules_done_fn done, void *ud);
+typedef void (*mt_hosts_fetch_done_fn)(void *ud, mt_err_t err,
+                                       mt_hosts_record_t **rules, size_t count);
+/* Owned transport URL for Hosts only. GitHub file-view URLs fetch their raw
+ * endpoint without changing the user-facing stored URL or guessing ref names. */
+mt_err_t mt_sub_fetch_hosts_url(const char *url, char **out);
+/* Hosts uses the same bounded HTTP workers and deadline; parsing is off-loop. */
+mt_err_t mt_sub_fetcher_submit_hosts(mt_sub_fetcher_t *fetcher, const char *url,
+                                     mt_hosts_fetch_done_fn done, void *ud);
 /* Two bounded workers perform network I/O (and optional parsing). submit/done/destroy run
  * on the loop owner; done borrows body only for the callback. At most 32
  * queued/active/completed requests exist. Accepted jobs get exactly one

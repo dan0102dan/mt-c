@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { createEventDispatcher } from "svelte";
+  import { createEventDispatcher, onDestroy } from "svelte";
 
   import Button from "../../../components/ui/Button.svelte";
   import GenericDialog from "../../../components/ui/GenericDialog.svelte";
@@ -16,9 +16,25 @@
   type DialogProps = {
     open: boolean;
     existingUrls?: string[];
+    showRoute?: boolean;
+    requireName?: boolean;
+    intervalOptions?: typeof intervals;
+    validateUrl?: (value: string) => boolean;
+    loadSummary?: (
+      url: string,
+      signal: AbortSignal,
+    ) => Promise<{ count: number; types: Record<string, number> }>;
   };
 
-  let { open, existingUrls = [] }: DialogProps = $props();
+  let {
+    open,
+    existingUrls = [],
+    showRoute = true,
+    requireName = false,
+    intervalOptions = intervals,
+    validateUrl = validateSubscriptionUrl,
+    loadSummary,
+  }: DialogProps = $props();
 
   const dispatch = createEventDispatcher();
 
@@ -33,6 +49,9 @@
   let isLoading = $state(false);
   let error = $state<string | null>(null);
   let fetchError = $state(false);
+  let requestGeneration = 0;
+  let requestController: AbortController | undefined;
+  onDestroy(() => requestController?.abort());
 
   let typeBreakdown = $derived.by(() => {
     return Object.entries(summary.types)
@@ -42,6 +61,9 @@
   });
 
   function reset() {
+    ++requestGeneration;
+    requestController?.abort();
+    requestController = undefined;
     step = 1;
     url = "";
     name = "";
@@ -62,7 +84,12 @@
   let normalizedUrl = $derived(normalizeSubscriptionUrl(url));
   let existingNormalizedUrls = $derived(existingUrls.map(normalizeSubscriptionUrl));
   let isDuplicate = $derived(existingNormalizedUrls.includes(normalizedUrl));
-  let isValidUrl = $derived(validateSubscriptionUrl(url) && !isDuplicate);
+  let isValidUrl = $derived(validateUrl(url) && !isDuplicate);
+  let canAdd = $derived(
+    summary.count > 0 &&
+      (!requireName ||
+        (name.trim().length > 0 && new TextEncoder().encode(name.trim()).length <= 255)),
+  );
 
   let displayedError = $derived(
     isDuplicate ? t("Subscription already exists") : error || t("Request failed"),
@@ -79,19 +106,26 @@
     }
 
     isLoading = true;
+    const generation = ++requestGeneration;
+    requestController?.abort();
+    requestController = new AbortController();
     error = null;
     fetchError = false;
     try {
       url = normalizedUrl;
-      const res = await fetcher.get<{ count: number; types: Record<string, number> }>(
-        `/subscriptions/rules?url=${encodeURIComponent(normalizedUrl)}&summary=true`,
-      );
+      const res = loadSummary
+        ? await loadSummary(normalizedUrl, requestController.signal)
+        : await fetcher.get<{ count: number; types: Record<string, number> }>(
+            `/subscriptions/rules?url=${encodeURIComponent(normalizedUrl)}&summary=true`,
+          );
+      if (generation !== requestGeneration) return;
       summary = res;
       step = 2;
       if (!selectedInterface) {
         selectedInterface = interfaces.list[0]?.id || "";
       }
     } catch (e) {
+      if (generation !== requestGeneration) return;
       console.error(e);
       error = t("Failed to fetch rules");
       fetchError = true;
@@ -99,11 +133,12 @@
         fetchError = false;
       }, 3000);
     } finally {
-      isLoading = false;
+      if (generation === requestGeneration) isLoading = false;
     }
   }
 
   function handleAdd() {
+    if (!canAdd) return;
     dispatch("add", {
       url: normalizedUrl,
       name,
@@ -120,7 +155,7 @@
       if (step === 1) {
         if (isValidUrl && !isLoading) handleNext();
       } else {
-        if (summary.count > 0) {
+        if (canAdd) {
           handleAdd();
         }
       }
@@ -188,7 +223,7 @@
               <span class="icon"><Refresh size={18} /></span>
               <Select
                 id="sub-interval"
-                options={intervals.map((item) => ({
+                options={intervalOptions.map((item) => ({
                   value: String(item.value),
                   label: t(item.labelKey),
                 }))}
@@ -202,18 +237,18 @@
             </div>
           </div>
 
-          <div class="field">
-            <label for="sub-interface">{t("Route")}</label>
-            <div class="subscription-input-wrapper">
-              <span class="icon"><Network size={18} /></span>
-              <RouteSelect
-                id="sub-interface"
-                bind:interface={selectedInterface}
-                bind:profile={selectedProfile}
-                class="interface-select"
-              />
-            </div>
-          </div>
+          {#if showRoute}<div class="field">
+              <label for="sub-interface">{t("Route")}</label>
+              <div class="subscription-input-wrapper">
+                <span class="icon"><Network size={18} /></span>
+                <RouteSelect
+                  id="sub-interface"
+                  bind:interface={selectedInterface}
+                  bind:profile={selectedProfile}
+                  class="interface-select"
+                />
+              </div>
+            </div>{/if}
         </div>
       </div>
     {/if}
@@ -239,7 +274,7 @@
           </div>
         </Button>
       {:else}
-        <Button onclick={handleAdd} disabled={summary.count === 0} style="width: 100%">
+        <Button onclick={handleAdd} disabled={!canAdd} style="width: 100%">
           {t("Add")}</Button
         >
       {/if}

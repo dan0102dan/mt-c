@@ -29,6 +29,8 @@
 #include <time.h>
 
 #include "magitrickle/app.h"
+#include "magitrickle/hosts_app.h"
+#include "magitrickle/hosts_api.h"
 #ifdef MT_ENTWARE_KN
 #include "magitrickle/dns_keenetic_hook.h"
 #include "magitrickle/keenetic_policy_api.h"
@@ -291,6 +293,8 @@ static void on_subscription_auto_update_timer(mt_loop_t *loop, void *ud)
     mt_err_t err = mt_app_sync_due_subscriptions_async(d->app, d->fetcher,
                                                       now_unix(), auto_update_done, d);
     if (err != MT_OK) { MT_ERROR("failed to schedule subscription sync: %s", mt_err_str(err)); }
+    err = mt_app_hosts_sync_due(d->app, d->fetcher, now_unix(), auto_update_done, d);
+    if (err != MT_OK && err != MT_ERR_LIMIT) { MT_ERROR("failed to schedule hosts subscription sync: %s", mt_err_str(err)); }
 }
 
 /* Match sink: dispatches into the matched group's ipset -- port of dns.go's
@@ -602,6 +606,7 @@ static mt_err_t daemon_open_web(struct daemon *d, const mt_app_config_t *app,
     if (err != MT_OK) { mt_httpd_destroy(http); return err; }
 #endif
     mt_subs_register_routes(http, &d->subs_ctx);
+    mt_hosts_register_routes(http, &d->subs_ctx);
     mt_httpd_route(http, "GET", "/api/v1/auth", mt_auth_status_handler, &d->auth_ctx);
     mt_httpd_route(http, "POST", "/api/v1/auth", mt_auth_login_handler, &d->auth_ctx);
     mt_httpd_set_middleware(http, mt_auth_middleware, &d->auth_ctx);
@@ -872,6 +877,7 @@ static mt_err_t daemon_start(struct daemon *d, mt_config_t *cfg, const char *con
         MT_ERROR("failed to create app");
         return err != MT_OK ? err : MT_ERR_SYS;
     }
+    if (d->proxy) { mt_dnsproxy_set_local_resolver(d->proxy, mt_app_hosts_answer, d->app); }
 #ifdef MT_ENTWARE_KN
     d->interface_states = mt_kn_ifstate_new(on_ndm_state_changed, d);
     if (!d->interface_states) {
@@ -989,6 +995,7 @@ static mt_err_t daemon_start(struct daemon *d, mt_config_t *cfg, const char *con
     }
 #endif
     mt_subs_register_routes(d->http_unix, &d->subs_ctx);
+    mt_hosts_register_routes(d->http_unix, &d->subs_ctx);
     mt_httpd_route(d->http_unix, "GET", "/api/v1/auth", mt_auth_status_handler, &d->auth_ctx);
     mt_httpd_route(d->http_unix, "POST", "/api/v1/auth", mt_auth_login_handler, &d->auth_ctx);
     err = mt_httpd_listen_unix(d->http_unix, MT_SOCK_PATH);

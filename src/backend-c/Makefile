@@ -108,7 +108,7 @@ CORE_SRCS := \
 CONFIG_SRCS := \
     src/config/duration.c \
     src/config/id.c \
-    src/config/models.c src/config/profiles.c \
+    src/config/models.c src/config/profiles.c src/config/hosts_models.c \
     src/config/yaml_scalar.c \
     src/config/yaml_load.c \
     src/config/yaml_save.c \
@@ -117,7 +117,7 @@ CONFIG_SRCS := \
     src/rules/snapshot.c \
     src/subscriptions/subparse.c \
     src/subscriptions/runtime.c \
-    src/dns/pipeline.c
+    src/dns/pipeline.c src/dns/hosts.c
 
 # Netfilter: ipset via libmnl (NFNETLINK/NFNL_SUBSYS_IPSET). Needs libmnl
 # (host + feed sysroots; same cross-build caveat as CONFIG_SRCS -- Phase 8
@@ -151,6 +151,7 @@ API_SRCS := \
     src/update/release.c src/platform/update.c \
     src/api/staticfiles.c \
     src/api/subscriptions_api.c \
+    src/api/hosts_api.c \
     src/crypto/jwt.c
 
 # Subscriptions: fetch + runtime rule sets + sync orchestration
@@ -301,6 +302,11 @@ $(BUILDDIR)/tests/test_dns_fastpath: tests/unit/test_dns_fastpath.c src/dns/prox
 	$(CC) $(CFLAGS) -Itests/vendor -Itests/unit $(LDFLAGS) \
 	    -Wl,--wrap=mt_dns_msg_pack -Wl,--wrap=mt_dns_msg_parse -Wl,--wrap=sendmsg \
 	    -Wl,--wrap=mt_loop_add_timer -Wl,--wrap=mt_loop_add_reusable_timer \
+	    -o $@ $< $(filter-out $(BUILDDIR)/src/dns/proxy.o,$(LIB_OBJS)) $(TEST_SUPPORT_OBJS) $(LDLIBS) $(DEP_LIBS)
+
+$(BUILDDIR)/tests/test_hosts_dns: tests/unit/test_hosts_dns.c src/dns/proxy.c $(LIB_OBJS) $(TEST_SUPPORT_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -Itests/vendor -Itests/unit $(LDFLAGS) -Wl,--wrap=sendmsg \
 	    -o $@ $< $(filter-out $(BUILDDIR)/src/dns/proxy.o,$(LIB_OBJS)) $(TEST_SUPPORT_OBJS) $(LDLIBS) $(DEP_LIBS)
 
 # Exercise real queue dispatch/lifecycle with a local datagram transport and

@@ -260,7 +260,7 @@ for (const width of [390, 1280]) {
       await setup(page, dnsUrl, "en");
       await page.getByRole("tab", { name: "DNS queries", exact: true }).click();
       const activeRow = page.locator(
-        '.app-tab-content[data-state="active"] .page-controls-actions',
+        '.app-tab-content[data-state="active"] .page-controls-actions:visible',
       );
       await expect(
         activeRow.getByRole("button", { name: "Start recording", exact: true }),
@@ -282,9 +282,11 @@ for (const width of [390, 1280]) {
             const until = performance.now() + 450;
             while (performance.now() < until) {
               await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-              const row = document.querySelector(
-                '.app-tab-content[data-state="active"] .page-controls-actions',
-              )!;
+              const row = Array.from(
+                document.querySelectorAll<HTMLElement>(
+                  '.app-tab-content[data-state="active"] .page-controls-actions',
+                ),
+              ).find((element) => element.getClientRects().length > 0)!;
               frames.push({
                 positions: Array.from(
                   row.querySelectorAll("button"),
@@ -299,7 +301,11 @@ for (const width of [390, 1280]) {
             }
             return frames;
           }),
-          page.getByRole("tab", { name, exact: true }).click(),
+          (async () => {
+            if (name === "Groups" || name === "Subscriptions")
+              await page.getByRole("tab", { name: "Routing", exact: true }).click();
+            await page.getByRole("tab", { name, exact: true }).click();
+          })(),
         ]);
         for (const frame of frames) {
           expect(frame.count).toBe(4);

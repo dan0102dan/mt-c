@@ -1,10 +1,12 @@
 import { newProfileId } from "../settings/profiles-data";
 import {
   conflictKey,
+  hostsImportItems,
   planImport,
   sections,
+  selectedHosts,
   type Choice,
-  type Collections,
+  type ImportCollection,
   type ImportPlan,
   type PortableConfig,
   type Section,
@@ -49,12 +51,16 @@ export class ImportPlannerSession {
     for (const source of [current, imported]) {
       for (const section of ["groups", "subscriptions", "profiles"] as const)
         for (const item of source[section] ?? []) this.reserved.add(item.id);
+      for (const item of hostsImportItems(source.hosts)) {
+        this.reserved.add(item.value.id);
+        for (const rule of item.value.rules) this.reserved.add(rule.id);
+      }
       for (const group of source.groups ?? [])
         for (const rule of group.rules) this.reserved.add(rule.id);
     }
   }
 
-  private newId = (section: keyof Collections, old: string): string => {
+  private newId = (section: ImportCollection, old: string): string => {
     const key = conflictKey(section, old);
     let id = this.allocated.get(key);
     if (id) return id;
@@ -82,7 +88,10 @@ export class ImportPlannerSession {
         )
           selected.add(section);
       } else {
-        const list = this.imported[section] ?? [];
+        const list =
+          section === "hosts"
+            ? hostsImportItems(this.imported.hosts)
+            : (this.imported[section] ?? []);
         if (
           !list.length
             ? !excluded.has(`${section}:empty`)
@@ -102,6 +111,7 @@ export class ImportPlannerSession {
     );
     const input: PortableConfig = {
       ...this.imported,
+      hosts: selected.has("hosts") ? selectedHosts(this.imported.hosts, excluded) : undefined,
       groups,
       subscriptions,
       profiles: this.imported.profiles?.filter(

@@ -1,0 +1,602 @@
+import { expect, test, type Locator, type Page } from "@playwright/test";
+
+import type {
+  HostGroup,
+  HostSubscription,
+  HostSubscriptionOverride,
+  HostSubscriptionRule,
+} from "../../src/modules/hosts/hosts-data";
+import type { Group, Subscription } from "../../src/types";
+import { generalSettings } from "../mocks/general-settings";
+
+type Failure = "server" | "conflict" | "network" | "malformed" | "persistence";
+type RequestRecord = { method: string; path: string; body?: unknown };
+
+const hostsUrl = "https://example.test/hosts.txt";
+const sourceRules = (): HostSubscriptionRule[] => [
+  { id: "c1000001", rule: "discord.com", address: "162.159.138.232", enable: true },
+  { id: "c1000002", rule: "discord.com", address: "162.159.137.232", enable: true },
+];
+const hostGroup = (): HostGroup => ({
+  id: "b0000001",
+  name: "Telegram",
+  color: "#42bdf9",
+  enable: true,
+  priority: 300,
+  ipv4: "149.154.167.220",
+  ipv6: "",
+  rules: [{ id: "b1000001", name: "", type: "domain", rule: "my.telegram.org", enable: true }],
+});
+const hostSubscription = (): HostSubscription => ({
+  id: "c0000001",
+  name: "Flowseal",
+  url: hostsUrl,
+  interval: 86400,
+  lastUpdate: 1700000000,
+  enable: true,
+  priority: 100,
+  rules: sourceRules(),
+  overrides: [],
+});
+
+/** Browser assertions cover editor state and its API boundary. Native hosts
+ * tests separately cover downloads, DNS resolution, configuration and disk I/O. */
+async function backend(
+  page: Page,
+  options: { groups?: HostGroup[]; subscriptions?: HostSubscription[]; locale?: "en" | "ru" } = {},
+) {
+  const routingGroups: Group[] = [
+    {
+      id: "a0000001",
+      name: "Routing group",
+      color: "#ffffff",
+      interface: "tun0",
+      enable: true,
+      priority: 300,
+      rules: [
+        { id: "a1000001", name: "Example", type: "domain", rule: "example.com", enable: true },
+      ],
+    },
+  ];
+  const routingSubscriptions: Subscription[] = [
+    {
+      id: "a0000002",
+      name: "Routing subscription",
+      interface: "tun0",
+      enable: true,
+      priority: 100,
+      url: "https://example.test/routes.txt",
+      interval: 86400,
+      lastUpdate: 1700000000,
+      rules: [{ id: "a1000002", rule: "routed.example", type: "domain", enable: true }],
+    },
+  ];
+  const state = {
+    groups: structuredClone(options.groups ?? [hostGroup()]),
+    diskGroups: structuredClone(options.groups ?? [hostGroup()]),
+    subscriptions: structuredClone(options.subscriptions ?? [hostSubscription()]),
+    source: sourceRules(),
+    requests: [] as RequestRecord[],
+    unexpected: [] as string[],
+    groupWrites: [] as { groups: HostGroup[] }[],
+    subscriptionWrites: [] as { subscriptions: HostSubscription[] }[],
+    previews: [] as string[],
+    syncs: 0,
+    failure: null as Failure | null,
+  };
+  const pair = (rule: { rule: string; address: string }) => `${rule.rule}\n${rule.address}`;
+  const canonicalGroup = (group: HostGroup): HostGroup => ({
+    id: group.id,
+    name: group.name.trim(),
+    color: group.color,
+    priority: group.priority,
+    enable: group.enable,
+    ipv4: group.ipv4.trim(),
+    ipv6: group.ipv6 ? new URL(`http://[${group.ipv6}]/`).hostname.slice(1, -1) : "",
+    rules: group.rules.map((rule) => ({
+      ...rule,
+      name: rule.name.trim(),
+      rule: rule.rule.trim().toLowerCase().replace(/\.$/, ""),
+    })),
+  });
+  const canonicalSubscription = (subscription: HostSubscription): HostSubscription => {
+    const old = state.subscriptions.find((item) => item.id === subscription.id);
+    const overrides = new Map<string, HostSubscriptionOverride>(
+      (subscription.overrides ?? old?.overrides ?? [])
+        .filter((rule) => !rule.enable)
+        .map((rule) => [pair(rule), { ...rule }]),
+    );
+    for (const { rule, address, enable } of subscription.rules) {
+      if (enable) overrides.delete(pair({ rule, address }));
+      else overrides.set(pair({ rule, address }), { rule, address, enable });
+    }
+    return { ...structuredClone(subscription), overrides: [...overrides.values()] };
+  };
+
+  await page.addInitScript((locale) => {
+    localStorage.setItem("locale", JSON.stringify({ value: locale }));
+    localStorage.setItem("active_tab", JSON.stringify({ value: "routing" }));
+    localStorage.setItem("routing_tab", JSON.stringify({ value: "groups" }));
+    localStorage.setItem("hosts_tab", JSON.stringify({ value: "groups" }));
+  }, options.locale ?? "en");
+  await page.route("https://api.github.com/**", (route) => route.fulfill({ json: [] }));
+  await page.route("**/api/v1/**", async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const path = url.pathname.replace("/api/v1", "");
+    const method = request.method();
+    if (method === "OPTIONS") return route.fulfill({ status: 204 });
+    state.requests.push({
+      method,
+      path,
+      ...(request.postData() ? { body: request.postDataJSON() as unknown } : {}),
+    });
+    if (path === "/auth" && method === "GET") return route.fulfill({ json: { enabled: false } });
+    if (path === "/system/interfaces" && method === "GET")
+      return route.fulfill({
+        json: { interfaces: ["blackhole", "br0", "tun0"].map((id) => ({ id, name: "" })) },
+      });
+    if (path === "/profiles" && method === "GET") return route.fulfill({ json: { profiles: [] } });
+    if (path === "/groups" && method === "GET")
+      return route.fulfill({ json: { groups: routingGroups } });
+    if (path === "/subscriptions" && method === "GET")
+      return route.fulfill({ json: { subscriptions: routingSubscriptions } });
+    if (path === "/system/settings" && method === "GET")
+      return route.fulfill({
+        json: { settings: generalSettings(), revision: "1".repeat(64), operation: null },
+      });
+    if (path === "/keenetic/policy" && method === "GET")
+      return route.fulfill({
+        json: {
+          settings: { enabled: false, policy_id: "", mode: "include" },
+          runtime: { state: "disabled" },
+        },
+      });
+    if (path === "/keenetic/policies" && method === "GET")
+      return route.fulfill({ json: { policies: [] } });
+    if (path === "/system/update" && method === "GET")
+      return route.fulfill({
+        json: {
+          installed_version: "1.0.0",
+          installed_revision: 1,
+          asset_suffix: "test.ipk",
+          can_install: false,
+          reason: "",
+        },
+      });
+    if (path === "/system/update/status" && method === "GET")
+      return route.fulfill({ json: { stage: "idle" } });
+
+    if (path === "/hosts/groups") {
+      if (method === "GET") return route.fulfill({ json: { groups: state.groups } });
+      if (method === "PUT") {
+        const body = request.postDataJSON() as { groups: HostGroup[] };
+        state.groupWrites.push(structuredClone(body));
+        const failure = state.failure;
+        state.failure = null;
+        if (failure === "network") return route.abort("failed");
+        if (failure === "server" || failure === "conflict")
+          return route.fulfill({
+            status: failure === "server" ? 500 : 409,
+            json: { error: "Changes were not applied" },
+          });
+        if (failure === "malformed") return route.fulfill({ json: { groups: [{}] } });
+        state.groups = body.groups.map(canonicalGroup);
+        if (failure === "persistence")
+          return route.fulfill({
+            status: 500,
+            json: {
+              code: "PERSISTENCE_FAILED",
+              applied: true,
+              error: "Changes are active only in memory",
+              groups: state.groups,
+            },
+          });
+        state.diskGroups = structuredClone(state.groups);
+        return route.fulfill({ json: { groups: state.groups } });
+      }
+    }
+    if (path === "/hosts/subscriptions/rules" && method === "GET") {
+      state.previews.push(url.searchParams.get("url") ?? "");
+      return route.fulfill({ json: { rules: state.source } });
+    }
+    if (path === "/hosts/subscriptions") {
+      if (method === "GET") return route.fulfill({ json: { subscriptions: state.subscriptions } });
+      if (method === "PUT") {
+        const body = request.postDataJSON() as { subscriptions: HostSubscription[] };
+        state.subscriptionWrites.push(structuredClone(body));
+        for (const subscription of body.subscriptions) {
+          const saved = state.subscriptions.find((item) => item.id === subscription.id);
+          if (saved?.url === subscription.url && saved.lastUpdate !== subscription.lastUpdate)
+            return route.fulfill({
+              status: 409,
+              json: {
+                code: "SUBSCRIPTION_CHANGED",
+                error: "Subscription changed; reload before saving",
+              },
+            });
+        }
+        state.subscriptions = body.subscriptions.map(canonicalSubscription);
+        return route.fulfill({ json: { subscriptions: state.subscriptions } });
+      }
+    }
+    const sync = path.match(/^\/hosts\/subscriptions\/([0-9a-f]{8})\/sync$/);
+    if (sync && method === "POST") {
+      expect(request.postData()).toBeNull();
+      const saved = state.subscriptions.find((item) => item.id === sync[1]);
+      if (!saved) return route.fulfill({ status: 404, json: { error: "Unknown subscription" } });
+      state.syncs++;
+      const previous = new Map(saved.rules.map((rule) => [pair(rule), rule]));
+      const overrides = new Map((saved.overrides ?? []).map((rule) => [pair(rule), rule]));
+      saved.rules = state.source.map((rule) => ({
+        ...rule,
+        id: previous.get(pair(rule))?.id ?? rule.id,
+        enable: overrides.get(pair(rule))?.enable ?? true,
+      }));
+      saved.lastUpdate += 3600;
+      return route.fulfill({ json: saved });
+    }
+    state.unexpected.push(`${method} ${path}`);
+    return route.fulfill({ status: 404, json: { error: "Unexpected test request" } });
+  });
+  return state;
+}
+
+const mainTabs = (page: Page) => page.locator("main nav").getByRole("tablist");
+const writesToRouting = (state: Awaited<ReturnType<typeof backend>>) =>
+  state.requests.filter(
+    ({ method, path }) => method !== "GET" && /^\/(groups|subscriptions)(\/|$)/.test(path),
+  );
+
+async function openHosts(page: Page, section: "groups" | "subscriptions" = "groups") {
+  await mainTabs(page).getByRole("tab", { name: "Domain addresses", exact: true }).click();
+  const navigation = page.getByRole("tablist", { name: "Domain address sources", exact: true });
+  await navigation
+    .getByRole("tab", { name: section === "groups" ? "Groups" : "Subscriptions", exact: true })
+    .click();
+  return page.getByRole("tabpanel", { name: "Domain addresses", exact: true });
+}
+
+async function expand(panel: Locator) {
+  const toggle = panel.locator("[data-collapsible-trigger]").first();
+  if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+}
+
+test.use({ viewport: { width: 1280, height: 900 } });
+
+test("three Russian top tabs contain separate routing and address source mini-tabs", async ({
+  page,
+}) => {
+  const state = await backend(page, { locale: "ru" });
+  await page.goto("/");
+  await expect(mainTabs(page).getByRole("tab")).toHaveText([
+    "Маршрутизация",
+    "Адреса доменов",
+    "Настройки",
+  ]);
+  const routing = page.getByRole("tablist", { name: "Маршрутизация", exact: true });
+  await expect(routing.getByRole("tab")).toHaveText(["Группы", "Подписки"]);
+  await expect(page.locator('.group[data-uuid="a0000001"]')).toBeVisible();
+  expect(state.requests.filter(({ path }) => path.startsWith("/hosts/"))).toEqual([]);
+  await routing.getByRole("tab", { name: "Подписки", exact: true }).click();
+  await expect(page.locator('.subscription-panel[data-uuid="a0000002"]')).toBeVisible();
+
+  await mainTabs(page).getByRole("tab", { name: "Адреса доменов", exact: true }).click();
+  const addresses = page.getByRole("tablist", { name: "Источники адресов доменов", exact: true });
+  await expect(addresses.getByRole("tab")).toHaveText(["Группы", "Подписки"]);
+  await expect(page.getByRole("textbox", { name: "IP-адрес: Telegram", exact: true })).toHaveValue(
+    "149.154.167.220",
+  );
+  await expect(page.locator('.group[data-uuid="b0000001"] .host-address-field')).toHaveCount(1);
+  await addresses.getByRole("tab", { name: "Подписки", exact: true }).click();
+  await expect(page.locator('.subscription-panel[data-uuid="c0000001"]')).toBeVisible();
+  await mainTabs(page).getByRole("tab", { name: "Маршрутизация", exact: true }).click();
+  await expect(routing.getByRole("tab", { name: "Подписки", exact: true })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  expect(state.unexpected).toEqual([]);
+});
+
+test("one hosts address field detects IPv4 and replaces it with IPv6 only on explicit save", async ({
+  page,
+}) => {
+  const state = await backend(page, { groups: [] });
+  await page.goto("/");
+  const hosts = await openHosts(page);
+  await hosts.getByRole("button", { name: "Add Group", exact: true }).click();
+  const card = hosts.locator(".group").first();
+  await expect(card.getByPlaceholder("group name...", { exact: true })).toBeFocused();
+  await card.getByPlaceholder("group name...", { exact: true }).fill("Home network");
+  const address = card.getByRole("textbox", { name: "IP address: Home network", exact: true });
+  await expect(card.locator(".host-address-field")).toHaveCount(1);
+  await expect(address).toHaveAttribute("placeholder", "IPv4 or IPv6");
+  await address.fill("192.168.1.999");
+  await card.getByPlaceholder("rule pattern...", { exact: true }).fill("nas.home.arpa");
+  await expect(address).toHaveValue("192.168.1.999");
+  await expect(address).toHaveAttribute("aria-invalid", "true");
+  await page.keyboard.press("Control+s");
+  await expect(address).toBeFocused();
+  expect(state.groupWrites).toHaveLength(0);
+  await address.fill("192.168.1.10");
+  await expect(address).toHaveAttribute("aria-invalid", "false");
+  const type = card.locator(".rule .type [data-select-trigger]");
+  await type.click();
+  await expect(page.getByRole("option")).toHaveText(["Domain"]);
+  await page.keyboard.press("Escape");
+  expect(state.groupWrites).toHaveLength(0);
+  expect(state.groups).toEqual([]);
+
+  const save = page.locator("#save-host-groups");
+  await expect(save).toBeEnabled();
+  await save.click();
+  await expect.poll(() => state.groupWrites.length).toBe(1);
+  await expect(save).toBeDisabled();
+  const sent = state.groupWrites[0].groups[0];
+  expect(sent).toMatchObject({
+    name: "Home network",
+    ipv4: "192.168.1.10",
+    ipv6: "",
+    enable: true,
+    priority: 300,
+    rules: [{ name: "", type: "domain", rule: "nas.home.arpa", enable: true }],
+  });
+  expect(sent).not.toHaveProperty("interface");
+  expect(sent).not.toHaveProperty("profile");
+  await address.fill("fd12:3456:789a:");
+  await expect(address).toHaveValue("fd12:3456:789a:");
+  await expect(address).toHaveAttribute("aria-invalid", "true");
+  await expect(save).toBeDisabled();
+  await address.press("Home");
+  await address.press("Delete");
+  await expect(address).toHaveValue("d12:3456:789a:");
+  expect(await address.evaluate((input: HTMLInputElement) => input.selectionStart)).toBe(0);
+  expect(state.groupWrites).toHaveLength(1);
+  expect(state.groups[0].ipv4).toBe("192.168.1.10");
+  await address.fill("fd12:3456:789a::10");
+  await expect(address).toHaveAttribute("aria-invalid", "false");
+  await expect(save).toBeEnabled();
+  await save.click();
+  await expect.poll(() => state.groupWrites.length).toBe(2);
+  await expect(save).toBeDisabled();
+  expect(state.groupWrites[1].groups[0]).toMatchObject({
+    name: "Home network",
+    ipv4: "",
+    ipv6: "fd12:3456:789a::10",
+  });
+  expect(writesToRouting(state)).toEqual([]);
+  await page.reload();
+  await openHosts(page);
+  await expect(
+    page.getByRole("textbox", { name: "IP address: Home network", exact: true }),
+  ).toHaveValue("fd12:3456:789a::10");
+  await expect(save).toBeDisabled();
+  expect(state.unexpected).toEqual([]);
+});
+
+test("hosts URL preview and Add remain a draft until the explicit Save button", async ({
+  page,
+}) => {
+  const state = await backend(page, { subscriptions: [] });
+  await page.goto("/");
+  const hosts = await openHosts(page, "subscriptions");
+  await hosts.getByRole("button", { name: "Add Subscription", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("URL", { exact: true }).fill(hostsUrl);
+  await dialog.getByRole("button", { name: "Next", exact: true }).click();
+  await expect(dialog.getByText("Found rules: 2", { exact: true })).toBeVisible();
+  expect(state.previews).toEqual([hostsUrl]);
+  expect(state.subscriptionWrites).toEqual([]);
+  await expect(dialog.locator('[data-select-trigger][aria-label="Route"]')).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "Add", exact: true })).toBeDisabled();
+  await dialog.getByLabel("Name", { exact: true }).fill("Flowseal");
+  await dialog.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  const card = hosts.locator(".subscription-panel");
+  await expect(card.getByPlaceholder("subscription name...", { exact: true })).toHaveValue(
+    "Flowseal",
+  );
+  await expect(card.locator(".subscription-rule")).toHaveCount(2);
+  expect(state.subscriptions).toEqual([]);
+  expect(state.subscriptionWrites).toEqual([]);
+  expect(writesToRouting(state)).toEqual([]);
+
+  const save = page.locator("#save-host-subscriptions");
+  await save.click();
+  await expect.poll(() => state.subscriptionWrites.length).toBe(1);
+  await expect(save).toBeDisabled();
+  const sent = state.subscriptionWrites[0].subscriptions[0];
+  expect(sent).toMatchObject({
+    name: "Flowseal",
+    url: hostsUrl,
+    interval: 86400,
+    priority: 100,
+    rules: sourceRules(),
+  });
+  expect(sent).not.toHaveProperty("interface");
+  expect(sent).not.toHaveProperty("profile");
+  expect(sent.rules.every((rule) => !("type" in rule))).toBe(true);
+  expect(writesToRouting(state)).toEqual([]);
+  expect(state.unexpected).toEqual([]);
+});
+
+test("per-address disabling survives save, disappearance from the source, and later sync", async ({
+  page,
+}) => {
+  const state = await backend(page);
+  await page.goto("/");
+  const hosts = await openHosts(page, "subscriptions");
+  const card = hosts.locator('.subscription-panel[data-uuid="c0000001"]');
+  await expand(card);
+  const first = card.locator(".subscription-rule").filter({ hasText: "162.159.138.232" });
+  const second = card.locator(".subscription-rule").filter({ hasText: "162.159.137.232" });
+  await expect(first.getByRole("switch")).toBeChecked();
+  await first.getByRole("switch").click();
+  await expect(first.getByRole("switch")).not.toBeChecked();
+  await expect(second.getByRole("switch")).toBeChecked();
+  expect(state.subscriptionWrites).toEqual([]);
+  const save = page.locator("#save-host-subscriptions");
+  await save.click();
+  await expect.poll(() => state.subscriptionWrites.length).toBe(1);
+  await expect(save).toBeDisabled();
+  expect(
+    state.subscriptionWrites[0].subscriptions[0].rules.map(({ address, enable }) => ({
+      address,
+      enable,
+    })),
+  ).toEqual([
+    { address: "162.159.138.232", enable: false },
+    { address: "162.159.137.232", enable: true },
+  ]);
+
+  state.source = [sourceRules()[1]];
+  const sync = card.locator(".action.sync button");
+  await sync.click();
+  await expect.poll(() => state.syncs).toBe(1);
+  await expect(first).toHaveCount(0);
+  expect(state.subscriptions[0].overrides).toContainEqual({
+    rule: "discord.com",
+    address: "162.159.138.232",
+    enable: false,
+  });
+  state.source = sourceRules();
+  await sync.click();
+  await expect.poll(() => state.syncs).toBe(2);
+  await expect(first.getByRole("switch")).not.toBeChecked();
+  await expect(second.getByRole("switch")).toBeChecked();
+  await expect(save).toBeDisabled();
+  expect(state.subscriptionWrites).toHaveLength(1);
+  expect(writesToRouting(state)).toEqual([]);
+  expect(state.unexpected).toEqual([]);
+});
+
+test("a subscription background-update conflict reloads canonical rows without discarding local edits", async ({
+  page,
+}) => {
+  const state = await backend(page);
+  await page.goto("/");
+  const hosts = await openHosts(page, "subscriptions");
+  const card = hosts.locator('.subscription-panel[data-uuid="c0000001"]');
+  await expand(card);
+  const name = card.getByPlaceholder("subscription name...", { exact: true });
+  const first = card.locator(".subscription-rule").filter({ hasText: "162.159.138.232" });
+  await name.fill("Flowseal local draft");
+  await first.getByRole("switch").click();
+  const originalTimestamp = state.subscriptions[0].lastUpdate;
+  state.subscriptions[0].lastUpdate += 3600;
+  state.subscriptions[0].rules.push({
+    id: "c1000003",
+    rule: "added.example",
+    address: "192.0.2.10",
+    enable: true,
+  });
+  const save = page.locator("#save-host-subscriptions");
+  await save.click();
+  await expect.poll(() => state.subscriptionWrites.length).toBe(1);
+  await expect(name).toHaveValue("Flowseal local draft");
+  await expect(first.getByRole("switch")).not.toBeChecked();
+  expect(state.subscriptionWrites[0].subscriptions[0].lastUpdate).toBe(originalTimestamp);
+  expect(state.subscriptions[0].name).toBe("Flowseal");
+  expect(state.subscriptions[0].rules[0].enable).toBe(true);
+
+  await hosts.getByRole("button", { name: "Retry", exact: true }).click();
+  await expect(card.locator(".subscription-rule")).toHaveCount(3);
+  await expect(card.getByText("added.example", { exact: true })).toBeVisible();
+  await expect(name).toHaveValue("Flowseal local draft");
+  await expect(first.getByRole("switch")).not.toBeChecked();
+  await expect(save).toBeEnabled();
+  await save.click();
+  await expect.poll(() => state.subscriptionWrites.length).toBe(2);
+  await expect(save).toBeDisabled();
+  expect(state.subscriptionWrites[1].subscriptions[0].lastUpdate).toBe(originalTimestamp + 3600);
+  expect(state.subscriptionWrites[1].subscriptions[0].rules).toHaveLength(3);
+  expect(state.subscriptions[0].name).toBe("Flowseal local draft");
+  expect(state.subscriptions[0].rules[0].enable).toBe(false);
+  expect(writesToRouting(state)).toEqual([]);
+  expect(state.unexpected).toEqual([]);
+});
+
+for (const failure of ["server", "conflict", "network", "malformed"] as const) {
+  test(`hosts ${failure} save failure retains the editable draft for retry`, async ({ page }) => {
+    const state = await backend(page);
+    state.failure = failure;
+    await page.goto("/");
+    const hosts = await openHosts(page);
+    const field = hosts.getByRole("textbox", { name: "IP address: Telegram", exact: true });
+    const save = page.locator("#save-host-groups");
+    await field.fill("149.154.167.221");
+    await save.click();
+    await expect.poll(() => state.groupWrites.length).toBe(1);
+    await expect(save).toBeEnabled();
+    await expect(field).toHaveValue("149.154.167.221");
+    expect(state.groups[0].ipv4).toBe("149.154.167.220");
+    await expect(page.getByText("Saved", { exact: true })).toHaveCount(0);
+    await save.click();
+    await expect.poll(() => state.groupWrites.length).toBe(2);
+    await expect(save).toBeDisabled();
+    expect(state.groupWrites[1]).toEqual(state.groupWrites[0]);
+    expect(state.diskGroups[0].ipv4).toBe("149.154.167.221");
+    expect(writesToRouting(state)).toEqual([]);
+    expect(state.unexpected).toEqual([]);
+  });
+}
+
+test("an applied hosts disk failure remains retryable until persistence succeeds", async ({
+  page,
+}) => {
+  const state = await backend(page);
+  state.failure = "persistence";
+  await page.goto("/");
+  const hosts = await openHosts(page);
+  await hosts
+    .getByRole("textbox", { name: "IP address: Telegram", exact: true })
+    .fill("149.154.167.221");
+  const save = page.locator("#save-host-groups");
+  await save.click();
+  await expect.poll(() => state.groupWrites.length).toBe(1);
+  await expect(save).toBeEnabled();
+  expect(state.groups[0].ipv4).toBe("149.154.167.221");
+  expect(state.diskGroups[0].ipv4).toBe("149.154.167.220");
+  await save.click();
+  await expect.poll(() => state.groupWrites.length).toBe(2);
+  await expect(save).toBeDisabled();
+  expect(state.diskGroups[0].ipv4).toBe("149.154.167.221");
+  expect(state.unexpected).toEqual([]);
+});
+
+test("routing drafts survive nested and top-tab switches and an unrelated hosts save", async ({
+  page,
+}) => {
+  const state = await backend(page);
+  await page.goto("/");
+  const routingCard = page.locator('.group[data-uuid="a0000001"]');
+  await routingCard.getByPlaceholder("group name...", { exact: true }).fill("Routing draft");
+  await expand(routingCard);
+  await routingCard.getByPlaceholder("rule pattern...", { exact: true }).fill("draft.example");
+  const routingTabs = page.getByRole("tablist", { name: "Routing", exact: true });
+  await routingTabs.getByRole("tab", { name: "Subscriptions", exact: true }).click();
+  await expect(page.locator('.subscription-panel[data-uuid="a0000002"]')).toBeVisible();
+  const hosts = await openHosts(page);
+  await hosts
+    .getByRole("textbox", { name: "IP address: Telegram", exact: true })
+    .fill("149.154.167.221");
+  await page.locator("#save-host-groups").click();
+  await expect(page.locator("#save-host-groups")).toBeDisabled();
+  await mainTabs(page).getByRole("tab", { name: "Settings", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Add profile", exact: true })).toBeVisible();
+  await mainTabs(page).getByRole("tab", { name: "Routing", exact: true }).click();
+  await expect(
+    routingTabs.getByRole("tab", { name: "Subscriptions", exact: true }),
+  ).toHaveAttribute("aria-selected", "true");
+  await routingTabs.getByRole("tab", { name: "Groups", exact: true }).click();
+  await expect(routingCard.getByPlaceholder("group name...", { exact: true })).toHaveValue(
+    "Routing draft",
+  );
+  await expect(routingCard.getByPlaceholder("rule pattern...", { exact: true })).toHaveValue(
+    "draft.example",
+  );
+  await expect(page.locator("#save-changes")).toBeEnabled();
+  expect(state.groupWrites).toHaveLength(1);
+  expect(writesToRouting(state)).toEqual([]);
+  expect(state.unexpected).toEqual([]);
+});

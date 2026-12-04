@@ -1,5 +1,6 @@
 #include "magitrickle/profiles.h"
 #include "magitrickle/lookup.h"
+#include "magitrickle/hosts_json.h"
 /* Config loader: libyaml document API + yaml.v2 typing semantics +
  * Go LoadConfig overlay behaviour (config.go). */
 #include <stdio.h>
@@ -794,6 +795,50 @@ static mt_err_t group_ids_check(mt_config_t *cfg, mt_group_t *g) {
     mt_lookup_clear(&ids); return err;
 }
 
+/* Convert only the new Hosts section, keeping identity/domain/IP scalars as
+ * text like the existing typed YAML getters. Bounded recursion rejects aliases
+ * which cycle rather than recursing indefinitely. */
+static cJSON *hosts_yaml_json(yaml_document_t *doc, node_t *node, const char *key,
+                              unsigned depth, size_t *budget)
+{
+    if (!node || depth > 12 || !*budget) { return NULL; }
+    (*budget)--;
+    if (node->type == YAML_SCALAR_NODE) {
+        const char *text = scalar_text(node);
+        if (strlen(text) != node->data.scalar.length) { return NULL; }
+        if (key && (!strcmp(key, "enable"))) {
+            mt_scalar_value_t v = mt_yaml_resolve_plain(text);
+            return scalar_is_plain(node) && v.kind == MT_SCALAR_BOOL ? cJSON_CreateBool(v.b) : NULL;
+        }
+        if (key && (!strcmp(key, "priority") || !strcmp(key, "interval") ||
+                    !strcmp(key, "last_update") || !strcmp(key, "lastUpdate"))) {
+            mt_scalar_value_t v = mt_yaml_resolve_plain(text);
+            if (!scalar_is_plain(node) || v.kind != MT_SCALAR_INT) { return NULL; }
+            return cJSON_CreateNumber(v.is_uint ? (double)v.u : (double)v.i);
+        }
+        return cJSON_CreateString(text);
+    }
+    cJSON *out = node->type == YAML_MAPPING_NODE ? cJSON_CreateObject() :
+                 node->type == YAML_SEQUENCE_NODE ? cJSON_CreateArray() : NULL;
+    if (!out) { return NULL; }
+    if (node->type == YAML_MAPPING_NODE) {
+        for (yaml_node_pair_t *p = node->data.mapping.pairs.start; p < node->data.mapping.pairs.top; p++) {
+            node_t *name = node_of(doc, p->key);
+            if (!name || name->type != YAML_SCALAR_NODE) { goto fail; }
+            cJSON *value = hosts_yaml_json(doc, node_of(doc, p->value), scalar_text(name), depth + 1, budget);
+            if (!value || !cJSON_AddItemToObject(out, scalar_text(name), value)) { cJSON_Delete(value); goto fail; }
+        }
+    } else {
+        for (yaml_node_item_t *p = node->data.sequence.items.start; p < node->data.sequence.items.top; p++) {
+            cJSON *value = hosts_yaml_json(doc, node_of(doc, *p), NULL, depth + 1, budget);
+            if (!value || !cJSON_AddItemToArray(out, value)) { cJSON_Delete(value); goto fail; }
+        }
+    }
+    return out;
+fail:
+    cJSON_Delete(out); return NULL;
+}
+
 mt_err_t mt_config_load_buffer(mt_config_t *cfg, const char *buf, size_t len)
 {
     yaml_parser_t parser;
@@ -809,6 +854,8 @@ mt_err_t mt_config_load_buffer(mt_config_t *cfg, const char *buf, size_t len)
     yaml_parser_delete(&parser);
 
     mt_err_t err = MT_OK;
+    mt_hosts_config_t hosts = {0};
+    bool have_hosts = false;
     node_t *root = doc_root(&doc);
 
     /* empty document -> zero config -> version check fails, like Go */
@@ -841,7 +888,28 @@ mt_err_t mt_config_load_buffer(mt_config_t *cfg, const char *buf, size_t len)
         goto out;
     }
 
+    node_t *hosts_node = NULL;
+    if (root && !map_get_unique(&doc, root, "hosts", &hosts_node)) { err = MT_ERR_INVAL; goto out; }
+    if (hosts_node) {
+        size_t budget = 2000000;
+        cJSON *json = hosts_yaml_json(&doc, hosts_node, NULL, 0, &budget);
+        err = json ? mt_hosts_config_parse_json(json, &hosts, true, NULL, 0) : MT_ERR_INVAL;
+        cJSON_Delete(json);
+        if (err != MT_OK) { goto out; }
+        have_hosts = true;
+    }
+
     node_t *app = root != NULL ? map_get(&doc, root, "app") : NULL;
+    if (mt_hosts_config_active(have_hosts ? &hosts : &cfg->hosts)) {
+        mt_dns_mode_t mode = cfg->app.dns_proxy.mode;
+        uint16_t queue = cfg->app.dns_proxy.nfqueue.queue_num;
+        node_t *dns = app && app->type == YAML_MAPPING_NODE ? map_get(&doc, app, "dnsProxy") : NULL;
+        err = load_dns_transport(&doc, dns, &mode, &queue);
+        if (err == MT_OK && mode == MT_DNS_MODE_NFQUEUE) {
+            MT_ERROR("Domain addresses require DNS proxy mode; NFQUEUE is passive"); err = MT_ERR_INVAL;
+        }
+        if (err != MT_OK) { goto out; }
+    }
     if (app != NULL && !node_is_null(app)) {
         err = load_app(&doc, app, &cfg->app);
         if (err != MT_OK) {
@@ -943,7 +1011,16 @@ mt_err_t mt_config_load_buffer(mt_config_t *cfg, const char *buf, size_t len)
 
     err = mt_config_check_route_id_collisions(cfg);
     if (err == MT_OK) { err = mt_profiles_normalize(cfg); }
+    if (err == MT_OK && cfg->app.dns_proxy.mode == MT_DNS_MODE_NFQUEUE &&
+        mt_hosts_config_active(have_hosts ? &hosts : &cfg->hosts)) {
+        MT_ERROR("Domain addresses require DNS proxy mode; NFQUEUE is passive");
+        err = MT_ERR_INVAL;
+    }
+    if (err == MT_OK && have_hosts) {
+        mt_hosts_config_clear(&cfg->hosts); cfg->hosts = hosts; memset(&hosts, 0, sizeof(hosts));
+    }
 out:
+    mt_hosts_config_clear(&hosts);
     free(version_owned);
     yaml_document_delete(&doc);
     return err;

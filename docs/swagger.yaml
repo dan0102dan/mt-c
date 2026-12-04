@@ -1,4 +1,65 @@
 definitions:
+  types.HostsRule:
+    type: object
+    required: [id, rule, enable]
+    properties:
+      id: {type: string, pattern: '^[0-9a-f]{8}$'}
+      name: {type: string, description: 'Optional label, maximum 255 UTF-8 bytes.'}
+      type: {type: string, enum: [domain]}
+      rule: {type: string, description: Exact ASCII or punycode hostname; normalized lowercase without a trailing dot.}
+      enable: {type: boolean}
+  types.HostsGroup:
+    type: object
+    required: [id, name, ipv4, ipv6, rules]
+    properties:
+      id: {type: string, pattern: '^[0-9a-f]{8}$'}
+      name: {type: string, description: Nonempty; maximum 255 UTF-8 bytes.}
+      color: {type: string, default: '#ffffff'}
+      enable: {type: boolean}
+      priority: {type: integer, minimum: 1, maximum: 999, default: 300}
+      ipv4: {type: string, description: IPv4 literal or empty. At least one address family is required.}
+      ipv6: {type: string, description: IPv6 literal or empty. At least one address family is required.}
+      rules: {type: array, items: {$ref: '#/definitions/types.HostsRule'}}
+  types.HostsRecord:
+    type: object
+    required: [id, rule, address, enable]
+    properties:
+      id: {type: string, pattern: '^[0-9a-f]{8}$'}
+      rule: {type: string}
+      address: {type: string, description: A canonical IPv4 or IPv6 literal. Several rows can share a domain.}
+      enable: {type: boolean}
+  types.HostsOverride:
+    type: object
+    required: [rule, address, enable]
+    properties:
+      rule: {type: string}
+      address: {type: string}
+      enable: {type: boolean}
+  types.HostsSubscription:
+    type: object
+    required: [id, name, url, rules]
+    properties:
+      id: {type: string, pattern: '^[0-9a-f]{8}$'}
+      name: {type: string, description: Nonempty; maximum 255 UTF-8 bytes.}
+      url: {type: string, description: HTTP(S) hosts text URL; GitHub blob URLs fetch raw content; maximum 4096 bytes.}
+      enable: {type: boolean}
+      priority: {type: integer, minimum: 1, maximum: 999, default: 100}
+      interval: {type: integer, minimum: 0, maximum: 4294967295, default: 86400, description: Seconds; zero disables automatic updates.}
+      lastUpdate: {type: integer, description: Last successful source refresh in Unix seconds.}
+      rules: {type: array, items: {$ref: '#/definitions/types.HostsRecord'}}
+      overrides: {type: array, items: {$ref: '#/definitions/types.HostsOverride'}, description: Pair-based enable exceptions retained across temporary source removals.}
+  types.HostsGroups:
+    type: object
+    description: Root and rule IDs must be unique across this entire collection.
+    required: [groups]
+    properties:
+      groups: {type: array, items: {$ref: '#/definitions/types.HostsGroup'}}
+  types.HostsSubscriptions:
+    type: object
+    description: Root and record IDs must be unique across this entire collection.
+    required: [subscriptions]
+    properties:
+      subscriptions: {type: array, items: {$ref: '#/definitions/types.HostsSubscription'}}
   types.ErrorRes:
     properties:
       error:
@@ -385,6 +446,77 @@ info:
   title: MagiTrickle API
   version: "0.1"
 paths:
+  /api/v1/hosts/groups:
+    get:
+      summary: Get exact domain address groups
+      produces: [application/json]
+      responses:
+        '200': {description: Canonical groups, schema: {$ref: '#/definitions/types.HostsGroups'}}
+    put:
+      summary: Replace and save exact domain address groups
+      description: Validation and index construction precede atomic publication. Active Hosts require DNS proxy mode. A disk failure returns PERSISTENCE_FAILED, applied true and the canonical groups for retry.
+      consumes: [application/json]
+      produces: [application/json]
+      parameters:
+        - {in: body, name: body, required: true, schema: {$ref: '#/definitions/types.HostsGroups'}}
+        - {in: query, name: save, type: boolean, default: true}
+      responses:
+        '200': {description: Canonical applied groups, schema: {$ref: '#/definitions/types.HostsGroups'}}
+        '400': {description: Invalid input}
+        '409': {description: Conflicting IDs or active Hosts in NFQUEUE mode}
+        '500': {description: 'Persistence failure with applied true and canonical groups, or resource failure before apply'}
+  /api/v1/hosts/subscriptions:
+    get:
+      summary: Get hosts subscriptions and their cached records
+      produces: [application/json]
+      responses:
+        '200': {description: Canonical subscriptions, schema: {$ref: '#/definitions/types.HostsSubscriptions'}}
+    put:
+      summary: Replace and save hosts subscriptions
+      description: Does not fetch URLs. Preview a new source first or sync a saved source. Pair-based enable exceptions survive refresh. An explicit overrides array is imported; omission preserves existing exceptions. For the same ID and URL the cached ID/domain/address set and lastUpdate must match; order and enable edits are allowed. Stale caches return 409 with code SUBSCRIPTION_CHANGED. Configuration import can replace complete source caches.
+      consumes: [application/json]
+      produces: [application/json]
+      parameters:
+        - {in: body, name: body, required: true, schema: {$ref: '#/definitions/types.HostsSubscriptions'}}
+        - {in: query, name: save, type: boolean, default: true}
+      responses:
+        '200': {description: Canonical applied subscriptions, schema: {$ref: '#/definitions/types.HostsSubscriptions'}}
+        '400': {description: Invalid input}
+        '409': {description: Conflicting IDs or active Hosts in NFQUEUE mode}
+        '500': {description: 'Persistence failure with applied true and canonical subscriptions, or resource failure before apply'}
+  /api/v1/hosts/subscriptions/rules:
+    get:
+      summary: Fetch and parse a hosts file without saving it
+      produces: [application/json]
+      parameters:
+        - {in: query, name: url, type: string, required: true}
+      responses:
+        '200':
+          description: Canonical preview records
+          schema:
+            type: object
+            properties:
+              rules: {type: array, items: {$ref: '#/definitions/types.HostsRecord'}}
+        '400': {description: Invalid hosts text or URL}
+        '413': {description: Source size or record limit exceeded}
+        '502': {description: Download failed}
+        '503': {description: Worker queue unavailable}
+  /api/v1/hosts/subscriptions/{subscriptionID}/sync:
+    post:
+      summary: Refresh and save a stored hosts subscription
+      description: No request body. Download and parse run on bounded workers; failed or stale completions retain previous data. Returns the raw canonical subscription object.
+      produces: [application/json]
+      parameters:
+        - {in: path, name: subscriptionID, type: string, required: true}
+        - {in: query, name: save, type: boolean, default: true}
+      responses:
+        '200': {description: Canonical refreshed subscription, schema: {$ref: '#/definitions/types.HostsSubscription'}}
+        '400': {description: Invalid source text}
+        '404': {description: Subscription not found}
+        '409': {description: Subscription changed or sync already pending}
+        '413': {description: Source or address limits exceeded}
+        '500': {description: 'Persistence failure with applied true and the complete subscriptions collection, or allocation failure'}
+        '502': {description: Download failed}
   /api/v1/groups:
     get:
       description: Возвращает список групп

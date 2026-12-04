@@ -1,6 +1,8 @@
 /* See app.h. Port of the group/interface/config-save slice of app.go. */
 #include "magitrickle/app.h"
 #include "magitrickle/profiles.h"
+#include "magitrickle/hosts_app.h"
+#include "magitrickle/hosts_json.h"
 
 #include <errno.h>
 #ifdef MT_ENTWARE_KN
@@ -50,6 +52,9 @@ struct mt_app {
     bool running;
     uint64_t next_sub_revision;
     size_t next_due_index;
+    mt_hosts_snapshot_t *hosts_snapshot;
+    uint64_t next_hosts_revision;
+    size_t next_hosts_due_index;
 
     mt_ruleset_t **rulesets;
     size_t n_rulesets;
@@ -321,6 +326,14 @@ mt_app_t *mt_app_create(const mt_app_deps_t *deps) {
     mt_app_t *app = calloc(1, sizeof(*app));
     if (!app) { return NULL; }
     app->cfg = deps->cfg;
+    if ((app->cfg->app.dns_proxy.mode == MT_DNS_MODE_NFQUEUE && mt_hosts_config_active(&app->cfg->hosts)) ||
+        mt_hosts_snapshot_build(&app->cfg->hosts, &app->hosts_snapshot) != MT_OK) {
+        mt_app_destroy(app); return NULL;
+    }
+    for (size_t i = 0; i < app->cfg->hosts.n_subscriptions; i++) {
+        app->cfg->hosts.subscriptions[i]->revision = ++app->next_hosts_revision;
+        app->cfg->hosts.subscriptions[i]->sync_pending = false;
+    }
     if (mt_profiles_normalize(app->cfg) != MT_OK) { mt_app_destroy(app); return NULL; }
     if (mt_strset(&app->ipset_prefix, deps->cfg->app.netfilter.ipset.table_prefix) != MT_OK ||
         mt_strset(&app->chain_prefix, deps->cfg->app.netfilter.iptables.chain_prefix) != MT_OK) {
@@ -400,6 +413,7 @@ void mt_app_destroy(mt_app_t *app) {
     free(app->sub_synth_groups);
     free(app->ipset_prefix);
     free(app->chain_prefix);
+    mt_hosts_snapshot_free(app->hosts_snapshot);
     free(app);
 }
 
@@ -1418,6 +1432,7 @@ mt_err_t mt_app_reload_config(mt_app_t *app, const char *path) {
     mt_config_t next = {0};
     mt_err_t err = mt_app_config_clone(&next.app, &app->cfg->app);
     if (err == MT_OK) { err = mt_config_clone_profiles(&next, app->cfg); }
+    if (err == MT_OK) { err = mt_hosts_config_clone(&next.hosts, &app->cfg->hosts); }
     if (err == MT_OK) { err = mt_config_load_file(&next, path); }
     if (err != MT_OK) { mt_config_clear(&next); return err; }
     if (!next.groups_present) {
@@ -1446,6 +1461,13 @@ mt_err_t mt_app_apply_config(mt_app_t *app, mt_config_t *candidate,
      * loaded subscription might collide with one of those preserved groups. */
     if (err == MT_OK) { err = mt_config_check_route_id_collisions(&next); }
     if (err == MT_OK) { err = mt_profiles_normalize(&next); }
+    if (err == MT_OK && next.app.dns_proxy.mode == MT_DNS_MODE_NFQUEUE && mt_hosts_config_active(&next.hosts)) {
+        err = MT_ERR_STATE;
+    }
+    if (err != MT_OK) { mt_config_clear(&next); return err; }
+
+    mt_hosts_snapshot_t *hosts_snapshot = NULL;
+    err = mt_hosts_snapshot_build(&next.hosts, &hosts_snapshot);
     if (err != MT_OK) { mt_config_clear(&next); return err; }
 
     size_t ng = next.n_groups, ns = next.n_subscriptions;
@@ -1542,6 +1564,12 @@ mt_err_t mt_app_apply_config(mt_app_t *app, mt_config_t *candidate,
         app->cfg->subscriptions[i]->revision = ++app->next_sub_revision;
         app->cfg->subscriptions[i]->sync_pending = false;
     }
+    for (size_t i = 0; i < app->cfg->hosts.n_subscriptions; i++) {
+        app->cfg->hosts.subscriptions[i]->revision = ++app->next_hosts_revision;
+        app->cfg->hosts.subscriptions[i]->sync_pending = false;
+    }
+    mt_hosts_snapshot_free(app->hosts_snapshot);
+    app->hosts_snapshot = hosts_snapshot; hosts_snapshot = NULL;
     if (app->pipeline) {
         uint32_t ttl = (uint32_t)(app->cfg->app.netfilter.ipset.additional_ttl / MT_DURATION_SEC);
         mt_dns_pipeline_set_additional_ttl(app->pipeline, ttl);
@@ -1587,6 +1615,7 @@ done:
 #endif
     free(groups); free(subs); free(synth); free(old_groups_enabled); free(old_subs_enabled);
     mt_ruleset_snapshot_free(snapshot); mt_config_clear(&next);
+    mt_hosts_snapshot_free(hosts_snapshot);
     app_nf_leave(app);
     return err;
 }
@@ -1598,6 +1627,8 @@ mt_err_t mt_app_save_config(mt_app_t *app, const char *path, const char *version
 mt_err_t mt_app_config_snapshot_json(mt_app_t *app, const char *version, cJSON **out) {
     return mt_config_save_json(app->cfg, version, out);
 }
+
+#include "hosts_app.inc"
 
 void mt_app_set_port_remap(mt_app_t *app, mt_port_remap_t *remap) {
     app->port_remap = remap;

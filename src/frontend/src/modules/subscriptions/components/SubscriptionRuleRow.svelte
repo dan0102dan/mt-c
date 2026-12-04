@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { getContext, tick } from "svelte";
+  import { getContext, tick, type Snippet } from "svelte";
 
   import Select from "../../../components/ui/Select.svelte";
   import Switch from "../../../components/ui/Switch.svelte";
@@ -11,13 +11,22 @@
   import { subscriptionRulePattern } from "../../../utils/subscription-pattern";
 
   type Props = {
+    ruleTypeCell?: Snippet<[SubscriptionRule]>;
+    typeColumnLabel?: string;
     rule: SubscriptionRule;
     rule_index: number;
     subscription_index: number;
     [key: string]: any;
   };
 
-  let { rule = $bindable(), rule_index, subscription_index, ...rest }: Props = $props();
+  let {
+    rule = $bindable(),
+    rule_index,
+    subscription_index,
+    ruleTypeCell,
+    typeColumnLabel,
+    ...rest
+  }: Props = $props();
   const store = getContext<SubscriptionsStore>(SUBSCRIPTIONS_STORE_CONTEXT);
   if (!store) {
     throw new Error("SubscriptionsStore context is missing");
@@ -51,13 +60,17 @@
       </div>
     </div>
     <div class="subscription-rule-type">
-      <div class="label">{t("Type")}</div>
-      <Select
-        options={RULE_TYPES}
-        bind:selected={rule.type}
-        onValueChange={handleTypeChange}
-        invalid={patternInvalid}
-      />
+      <div class="label">{typeColumnLabel ?? t("Type")}</div>
+      {#if ruleTypeCell}
+        {@render ruleTypeCell(rule)}
+      {:else}
+        <Select
+          options={RULE_TYPES}
+          bind:selected={rule.type}
+          onValueChange={handleTypeChange}
+          invalid={patternInvalid}
+        />
+      {/if}
     </div>
     <div class="subscription-rule-actions">
       <Tooltip value={t(rule.enable ? "Disable Rule" : "Enable Rule")}>

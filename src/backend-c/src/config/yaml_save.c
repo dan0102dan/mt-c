@@ -1,4 +1,5 @@
 #include "magitrickle/profiles.h"
+#include "magitrickle/hosts_json.h"
 /* Config serializer: byte-identical to Go SaveConfig (yaml.v2 emitter).
  * Key order = Go struct order; scalar styles per encode.go stringv
  * (plain / double-quoted for would-be-non-strings / literal for \n) with
@@ -329,6 +330,24 @@ static void emit_subscription(emitter_ctx_t *ctx, const mt_config_t *cfg, const 
     map_end(ctx);
 }
 
+static void emit_hosts_value(emitter_ctx_t *ctx, const cJSON *value)
+{
+    if (cJSON_IsObject(value)) {
+        map_start(ctx);
+        for (const cJSON *item = value->child; item; item = item->next) {
+            emit_plain(ctx, item->string); emit_hosts_value(ctx, item);
+        }
+        map_end(ctx);
+    } else if (cJSON_IsArray(value)) {
+        seq_start(ctx, value->child == NULL);
+        for (const cJSON *item = value->child; item; item = item->next) { emit_hosts_value(ctx, item); }
+        seq_end(ctx);
+    } else if (cJSON_IsString(value)) { emit_string(ctx, value->valuestring); }
+    else if (cJSON_IsBool(value)) { emit_bool(ctx, cJSON_IsTrue(value)); }
+    else if (cJSON_IsNumber(value)) { emit_u64(ctx, (uint64_t)value->valuedouble); }
+    else { ctx->failed = true; }
+}
+
 static void emit_config(emitter_ctx_t *ctx, const mt_config_t *cfg, const char *version)
 {
     const mt_app_config_t *a = &cfg->app;
@@ -476,6 +495,13 @@ static void emit_config(emitter_ctx_t *ctx, const mt_config_t *cfg, const char *
         emit_subscription(ctx, cfg, cfg->subscriptions[i]);
     }
     seq_end(ctx);
+
+    if (cfg->hosts.present || cfg->hosts.n_groups || cfg->hosts.n_subscriptions) {
+        cJSON *hosts = mt_hosts_config_json(&cfg->hosts, true);
+        if (!hosts) { ctx->failed = true; }
+        else { emit_plain(ctx, "hosts"); emit_hosts_value(ctx, hosts); }
+        cJSON_Delete(hosts);
+    }
 
     map_end(ctx);
 

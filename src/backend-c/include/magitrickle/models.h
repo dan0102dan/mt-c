@@ -22,6 +22,7 @@
 #include "magitrickle/err.h"
 #include "magitrickle/id.h"
 #include "magitrickle/lookup.h"
+#include "magitrickle/hosts.h"
 #ifdef MT_ENTWARE_KN
 #include "magitrickle/keenetic_policy.h"
 #endif
@@ -175,6 +176,7 @@ typedef struct mt_app_config {
 /* Whole-application state produced by config load (defaults + overlay). */
 typedef struct mt_config {
     mt_app_config_t app;
+    mt_hosts_config_t hosts;
     mt_group_t **groups;
     size_t n_groups;
     bool groups_present; /* was the `groups` key present in YAML */

@@ -4,6 +4,7 @@
   import { getContext, onMount, setContext } from "svelte";
 
   import PageControls from "../../components/layout/PageControls.svelte";
+  import SectionTabs from "../../components/ui/SectionTabs.svelte";
   import Tooltip from "../../components/ui/Tooltip.svelte";
   import { t } from "../../data/locale.svelte";
   import { hide } from "../../lib/tooltip/tooltip.svelte";
@@ -174,12 +175,14 @@
     >
       {#snippet search()}
         <div class="settings-navigation">
-          <Tabs.List class="settings-tabs" aria-label={t("Settings")}>
-            {#each tabSections as section (section.element.id)}
-              <Tabs.Trigger value={section.element.id}>{tabLabels[section.element.id]}</Tabs.Trigger
-              >
-            {/each}
-          </Tabs.List>
+          <SectionTabs
+            class="settings-tabs"
+            label={t("Settings")}
+            items={tabSections.map((section) => ({
+              value: section.element.id,
+              label: tabLabels[section.element.id],
+            }))}
+          />
           <div class="settings-feedback-slot">
             <Popover.Root bind:open={feedbackOpen}>
               <Tooltip value={t("Settings need attention")}>
@@ -349,40 +352,7 @@
     clip-path: inset(50%);
     border: 0;
   }
-  :global(.settings-tabs) {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.5rem;
-  }
-  :global(.settings-tabs [data-tabs-trigger]) {
-    border: 0;
-    border-bottom: 2px solid transparent;
-    border-radius: 0;
-    padding: 0.5rem;
-    background: transparent;
-    color: var(--text-2);
-    font: 400 1.1rem / 1.4 var(--font);
-    cursor: pointer;
-  }
-  :global(.settings-tabs [data-tabs-trigger][data-state="active"]) {
-    color: var(--blue-light-extra);
-    border-bottom-color: var(--blue-light-extra);
-  }
-  :global(.settings-tabs [data-tabs-trigger]:hover) {
-    color: var(--text);
-  }
-  :global(.settings-tabs [data-tabs-trigger]:focus-visible) {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
-  }
   @media (max-width: 700px) {
-    :global(.settings-tabs) {
-      gap: var(--space-1);
-    }
-    :global(.settings-tabs [data-tabs-trigger]) {
-      padding-inline: 0.35rem;
-      font-size: var(--text-small);
-    }
     .settings-toolbar :global(.page-controls-search) {
       width: 100%;
     }

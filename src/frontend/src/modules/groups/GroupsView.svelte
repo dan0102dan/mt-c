@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { getContext, onDestroy, onMount, setContext, tick } from "svelte";
+  import { getContext, onDestroy, onMount, setContext, tick, type Snippet } from "svelte";
 
   import BulkActions from "../../components/bulk/BulkActions.svelte";
   import SelectionFrame from "../../components/bulk/SelectionFrame.svelte";
+  import CollectionNavigation from "../../components/layout/CollectionNavigation.svelte";
   import PageControls from "../../components/layout/PageControls.svelte";
   import Placeholder from "../../components/ui/Placeholder.svelte";
   import VirtualList from "../../components/ui/VirtualList.svelte";
@@ -30,11 +31,12 @@
   } from "../rules/save-validation";
 
   type Props = {
+    navigation?: Snippet;
     active?: boolean;
     onRenderComplete?: () => void;
   };
 
-  let { active = true, onRenderComplete }: Props = $props();
+  let { active = true, onRenderComplete, navigation }: Props = $props();
 
   const store = new GroupsStore({
     onRenderComplete: () => onRenderComplete?.(),
@@ -209,7 +211,7 @@
   <PageControls
     {active}
     actionsClass="group-controls-actions"
-    controlsClass="group-controls"
+    controlsClass={navigation ? "group-controls collection-controls" : "group-controls"}
     addLabel={t("Add Group")}
     hasUnsavedChanges={store.hasUnsavedChanges}
     saveBusy={store.saving ||
@@ -230,7 +232,9 @@
     saveLabel={t("Save Changes")}
   >
     {#snippet search()}
-      <Search />
+      <CollectionNavigation {navigation}>
+        {#snippet search()}<Search />{/snippet}
+      </CollectionNavigation>
     {/snippet}
   </PageControls>
 

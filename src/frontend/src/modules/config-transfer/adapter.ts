@@ -9,6 +9,15 @@ import {
 } from "../../types";
 import { randomId } from "../../utils/defaults";
 import { groupForSave } from "../groups/group-payload";
+import {
+  buildHostGroups,
+  buildHostSubscriptions,
+  decodeHostsConfig,
+  hostGroupToEditor,
+  hostSubscriptionToEditor,
+  type HostsConfig,
+  type HostSubscription,
+} from "../hosts/hosts-data";
 import { cleanProfiles } from "../settings/profiles-data";
 import {
   comparableItem,
@@ -44,6 +53,13 @@ export type ServerConfig = {
   groups: Group[];
   profiles?: ProfileDefinition[];
   subscriptions: SavedSubscription[];
+  hosts?: {
+    groups: HostsConfig["groups"];
+    subscriptions: (Omit<HostSubscription, "lastUpdate"> & {
+      last_update?: number;
+      lastUpdate?: number;
+    })[];
+  };
 };
 export type ServerSnapshot = { revision: string; config: ServerConfig };
 export type TransferPolicy = { enabled: boolean; policy_id: string; mode: "include" | "exclude" };
@@ -181,12 +197,13 @@ export function decodePortable(text: string): PortableConfig {
         "groups",
         "subscriptions",
         "profiles",
+        "hosts",
         "settings",
       ].includes(key)
     )
       throw new Error("Unsupported configuration field: " + key);
   }
-  if (!["groups", "subscriptions", "profiles", "settings"].some((key) => key in value))
+  if (!["groups", "subscriptions", "profiles", "hosts", "settings"].some((key) => key in value))
     throw new Error("Configuration has no sections");
   // Schema fallbacks are for editor defaults, not portable object identity:
   // their default ID is shared by every parse of that schema. Legacy files
@@ -252,6 +269,7 @@ export function decodePortable(text: string): PortableConfig {
       ids.add(profile.id);
     }
   }
+  if (value.hosts !== undefined) result.hosts = decodeHostsConfig(value.hosts);
   if (value.settings !== undefined) {
     if (!object(value.settings)) throw new Error("Invalid settings");
     checkJson(value.settings);
@@ -350,6 +368,7 @@ export function snapshotFromServer(
     subscriptionRuleBaseline?: readonly Subscription[];
     profiles?: readonly Profile[];
     policy?: TransferPolicy;
+    hosts?: Partial<HostsConfig>;
   } = {},
 ): Snapshot {
   const app = copy(server.app);
@@ -397,6 +416,20 @@ export function snapshotFromServer(
       }),
     ),
     settings: app,
+    ...(drafts.hosts || server.hosts
+      ? {
+          hosts: decodeHostsConfig({
+            groups: drafts.hosts?.groups ?? server.hosts?.groups ?? [],
+            subscriptions:
+              drafts.hosts?.subscriptions ??
+              server.hosts?.subscriptions.map((item) => ({
+                ...item,
+                lastUpdate: item.last_update ?? item.lastUpdate ?? 0,
+              })) ??
+              [],
+          }),
+        }
+      : {}),
   };
 }
 
@@ -406,6 +439,24 @@ export function configForApply(server: ServerConfig, target: Snapshot): ServerCo
   const previous = new Map(server.subscriptions.map((s) => [s.id, s]));
   return {
     configVersion: server.configVersion,
+    ...(target.hosts || server.hosts
+      ? {
+          hosts: target.hosts
+            ? {
+                groups: buildHostGroups(target.hosts.groups.map(hostGroupToEditor)),
+                subscriptions: buildHostSubscriptions(
+                  target.hosts.subscriptions.map(hostSubscriptionToEditor),
+                ).map(({ lastUpdate, ...item }) => ({
+                  ...item,
+                  last_update:
+                    server.hosts?.subscriptions.find(
+                      (old) => old.id === item.id && old.url === item.url,
+                    )?.last_update ?? lastUpdate,
+                })),
+              }
+            : copy(server.hosts!),
+        }
+      : {}),
     app: copy(applyWebSettings(server.app, target.settings)),
     groups: copy(target.groups.map(groupForSave)),
     profiles: copy(target.profiles),
@@ -438,7 +489,22 @@ export function configForApply(server: ServerConfig, target: Snapshot): ServerCo
  * A 200/ok acknowledgement alone must not be presented as an applied import. */
 export function assertImportApplied(expected: Snapshot, actual: ServerConfig): void {
   function comparable(snapshot: Snapshot) {
-    const portable = exportSnapshot(snapshot, { application: "mt-c" }, "");
+    // inet_ntop and browser URL formatting differ for IPv4-mapped IPv6.
+    // Normalize both sides before comparing equivalent configured addresses.
+    const normalized = {
+      ...snapshot,
+      ...(snapshot.hosts
+        ? {
+            hosts: {
+              groups: buildHostGroups(snapshot.hosts.groups.map(hostGroupToEditor)),
+              subscriptions: buildHostSubscriptions(
+                snapshot.hosts.subscriptions.map(hostSubscriptionToEditor),
+              ),
+            },
+          }
+        : {}),
+    };
+    const portable = exportSnapshot(normalized, { application: "mt-c" }, "");
     return {
       ...portable,
       profiles: cleanProfiles(snapshot.profiles),
@@ -446,9 +512,45 @@ export function assertImportApplied(expected: Snapshot, actual: ServerConfig): v
       subscriptions: portable.subscriptions?.map((subscription) =>
         comparableItem("subscriptions", subscription),
       ),
+      ...(portable.hosts
+        ? {
+            hosts: {
+              ...portable.hosts,
+              subscriptions: portable.hosts.subscriptions.map((subscription) => {
+                // The backend stores disabled pairs as exceptions, including those
+                // absent from the source. Enabled rows remove prior exceptions.
+                const overrides = new Map<
+                  string,
+                  NonNullable<HostSubscription["overrides"]>[number]
+                >(
+                  (subscription.overrides ?? []).map(
+                    (entry) => [`${entry.rule}\n${entry.address}`, entry] as const,
+                  ),
+                );
+                for (const rule of subscription.rules) {
+                  const key = `${rule.rule}\n${rule.address}`;
+                  if (rule.enable) overrides.delete(key);
+                  else
+                    overrides.set(key, { rule: rule.rule, address: rule.address, enable: false });
+                }
+                return {
+                  ...subscription,
+                  overrides: [...overrides.values()]
+                    .filter((entry) => !entry.enable)
+                    .sort((a, b) =>
+                      `${a.rule}\n${a.address}`.localeCompare(`${b.rule}\n${b.address}`),
+                    ),
+                };
+              }),
+            },
+          }
+        : {}),
     };
   }
-  const submitted = { ...expected, groups: expected.groups.map(groupForSave) };
+  const submitted = {
+    ...expected,
+    groups: expected.groups.map(groupForSave),
+  };
   if (fingerprint(comparable(submitted)) !== fingerprint(comparable(snapshotFromServer(actual))))
     throw new Error("Imported configuration was not confirmed by the server");
 }

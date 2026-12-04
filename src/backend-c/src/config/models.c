@@ -425,6 +425,7 @@ mt_err_t mt_config_init_defaults(mt_config_t *c)
 void mt_config_clear(mt_config_t *c)
 {
     mt_app_config_clear(&c->app);
+    mt_hosts_config_clear(&c->hosts);
     mt_config_clear_profiles(c);
     for (size_t i = 0; i < c->n_groups; i++) {
         mt_group_free(c->groups[i]);

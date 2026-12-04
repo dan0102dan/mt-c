@@ -147,6 +147,7 @@ async function unlink(page: Page, kind: "group" | "subscription" = "group") {
   const header = kind === "group" ? ".group-header" : ".subscription-actions";
   const save = kind === "group" ? "#save-changes" : "#save-subscriptions";
   const path = kind === "group" ? "/groups" : "/subscriptions";
+  await page.getByRole("tab", { name: "Routing", exact: true }).click();
   await page.getByRole("tab", { name: tab, exact: true }).click();
   await page.locator(header).locator('[data-select-trigger][aria-label="Route"]').click();
   await page.getByRole("option", { name: /^tun0(\s|$)/ }).click();
@@ -211,6 +212,7 @@ for (const failure of ["reject", "disk"] as const) {
       expect(state.groups[0].profile).toBeUndefined();
       await expect(deleteProfile(page)).toBeEnabled();
     }
+    await page.getByRole("tab", { name: "Routing", exact: true }).click();
     await page.getByRole("tab", { name: "Groups", exact: true }).click();
     await expect(page.locator("#save-changes")).toBeEnabled();
   });
@@ -219,6 +221,7 @@ for (const failure of ["reject", "disk"] as const) {
 test("an old in-flight response cannot satisfy a new usage refresh", async ({ page }) => {
   const state = await backend(page);
   await settings(page);
+  await page.getByRole("tab", { name: "Routing", exact: true }).click();
   await page.getByRole("tab", { name: "Groups", exact: true }).click();
   state.holdNextRead = true;
   await page.getByRole("tab", { name: "Settings", exact: true }).click();
@@ -240,6 +243,7 @@ test("failed refresh cannot enable deletion using a stale zero count", async ({ 
   await unlink(page);
   await settings(page);
   await expect(deleteProfile(page)).toBeEnabled();
+  await page.getByRole("tab", { name: "Routing", exact: true }).click();
   await page.getByRole("tab", { name: "Groups", exact: true }).click();
   // Another client has attached a consumer since our last successful read.
   state.groups[0].profile = "shared";

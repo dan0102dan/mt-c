@@ -42,7 +42,8 @@ export function stageImportDraft(
   }
   // A caller that already validated the plan baseline can reuse its worker diff.
   for (const change of changes) {
-    if (change.section === "settings" || change.kind === "unchanged") continue;
+    if (change.section === "settings" || change.section === "hosts" || change.kind === "unchanged")
+      continue;
     if (next.sections.includes(change.section)) continue;
     const fields = change.fields
       .map((field) => field.field)
@@ -111,6 +112,8 @@ export function projectImportDraft(
   result.profiles = selected.has("profiles")
     ? copy(currentEditor.profiles)
     : projectCollection(result.profiles, currentEditor.profiles, pending.implicit.profiles);
+  if (selected.has("hosts"))
+    result.hosts = copy(currentEditor.hosts ?? { groups: [], subscriptions: [] });
   if (selected.has("settings")) result.settings = copy(currentEditor.settings);
 
   // A dependency can be edited after import. Consumers must follow the final
@@ -230,6 +233,20 @@ export function rebaseImportDraft(
       );
     else
       result.profiles = rebaseCollection(submitted.profiles, editor.profiles, confirmed.profiles);
+  }
+  if (submitted.hosts || currentEditor.hosts || confirmed.hosts) {
+    result.hosts = {
+      groups: rebaseCollection(
+        submitted.hosts?.groups ?? [],
+        currentEditor.hosts?.groups ?? [],
+        confirmed.hosts?.groups ?? [],
+      ),
+      subscriptions: rebaseCollection(
+        submitted.hosts?.subscriptions ?? [],
+        currentEditor.hosts?.subscriptions ?? [],
+        confirmed.hosts?.subscriptions ?? [],
+      ),
+    };
   }
   rebaseFields(submitted.settings, currentEditor.settings, result.settings);
   return result;

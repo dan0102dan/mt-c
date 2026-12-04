@@ -151,6 +151,13 @@ async function showPage(page: Page, name: string) {
   await expect(menu).toBeAttached();
   if ((await menu.isVisible()) && (await menu.getAttribute("aria-expanded")) !== "true")
     await menu.click();
+  if (["Groups", "Subscriptions", "Группы", "Подписки"].includes(name))
+    await page
+      .getByRole("tab", {
+        name: name === "Группы" || name === "Подписки" ? "Маршрутизация" : "Routing",
+        exact: true,
+      })
+      .click();
   await page.getByRole("tab", { name, exact: true }).click();
 }
 async function upload(page: Page, input: unknown, filename = "config.mtrickle") {

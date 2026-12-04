@@ -4,6 +4,76 @@ Format: ID, status (proposed/accepted/superseded), context, decision,
 consequences. Phase 0 entries are **proposed** unless marked otherwise —
 final acceptance happens when the implementing phase starts.
 
+### Exact domain addresses (Hosts) alongside routing (2026-12-04)
+
+**Status: accepted, explicitly requested feature.** Hosts is a separate
+configuration collection, not an interface name or a new routing rule type.
+Existing routing groups, subscriptions and their HTTP/YAML contracts retain
+their meaning. `hosts: {groups: [], subscriptions: []}` stores manual address
+groups and HTTP(S) hosts-file sources. An absent `hosts` key preserves an
+existing collection on overlay/reload and old-client config import; an explicit
+empty collection clears it.
+Legacy configurations which never used Hosts do not gain a serialized key.
+
+Manual groups contain one optional IPv4 and one optional IPv6 literal (at
+least one is required) and exact-domain rules. Subscription rows retain one
+domain/address pair, so several addresses of either family are represented
+without losing values. Names are normalized to lowercase without the final
+DNS dot; addresses use `inet_pton`/`inet_ntop`. Hostnames are ASCII/punycode,
+without wildcard/subnet/regex matching. A hosts file accepts comments, blank
+lines and aliases after the address. Malformed content fails the whole update.
+Downloaded bodies share the existing 8 MiB limit and 15-second HTTP deadline;
+parsing runs on the existing bounded subscription workers. For Hosts only,
+`github.com/{owner}/{repo}/blob/{ref-and-path}` fetches the corresponding
+`/raw/` URL while retaining the stored URL and complete ref/path suffix.
+Other routing subscription fetch behavior is unchanged. Stored rules are
+limited to 100,000 across the new collection and 1,024 effective addresses for
+one name. No new dependency or network worker pool is introduced.
+
+An enabled manual match takes precedence over every subscription for the
+whole domain. Within each kind, higher priority wins (defaults 300/100, range
+1–999, identical to routing); ties retain collection order. The winning
+subscription contributes all its enabled addresses. A and AAAA queries are
+answered locally with TTL 60; a missing family returns NOERROR/NODATA and
+does not fall back to upstream. Other names and query types retain the old
+upstream path. Explicit Hosts AAAA records are not subject to the upstream
+AAAA filter. Synthetic answers clear AD and pass through the existing DNS
+pipeline, so routing observes the addresses returned to clients. UDP obeys
+the advertised DNS size and TC; TCP can retrieve the complete answer.
+
+The passive NFQUEUE backend cannot synthesize these answers. Config load,
+Hosts mutation and settings changes reject active Hosts with NFQUEUE instead
+of changing DNS mode silently. Even an enabled empty source is active, since
+its later refresh could introduce addresses.
+
+Models and a complete immutable lookup index are prepared before publication
+on the DNS/event-loop thread. Validation, download, parse and index errors
+leave previous working addresses intact. A replaced subscription invalidates
+old in-flight completions. Row identities and enable exceptions are matched
+by the normalized domain/address pair; exceptions survive a row's temporary
+absence from its source. Root and row IDs are unique across each editor
+collection; refresh reserves every existing subscription/root ID before
+assigning identities to new rows. Stale PUT requests after a completed source
+refresh fail with 409 instead of replacing the newer cache; cached ID/domain/
+address sets are checked as well as timestamps, including same-second
+refreshes, while order and enable edits remain allowed. Full source-cache
+replacement is available through configuration import. An interval of
+zero disables scheduled updates while allowing manual refresh. Updates do
+not recreate routing rules or the proxy.
+HTTP PUT and sync return canonical data; a subsequent disk failure reports
+HTTP 500 with `code: PERSISTENCE_FAILED`, `applied: true` and the complete
+canonical collection, so callers can retain a save-retry state. A successful
+single-source sync returns the raw canonical subscription object.
+
+Coverage: `test_hosts_parser`, `test_hosts_dns`, `test_hosts_config`,
+`test_hosts_api`, and `test_hosts_async` exercise parse/normalization, multi-address selection,
+A/AAAA/NODATA wire output, UDP/TCP local delivery, old config compatibility,
+persistence, invalid replacement, NFQUEUE conflicts, async preview/sync and
+preserved row identity/enable state after refresh failures. The API harness
+also verifies real loopback HTTP edits followed by UDP A, TCP AAAA and UDP
+NODATA replies without a kernel netfilter dependency; asynchronous tests
+cover stale completion, duplicate jobs and interval scheduling.
+
 ### Atomic ipset content refresh (2026-12-03)
 
 **Status: accepted; scoped follow-up to D-89 and D-93.** Rule reconciliation now

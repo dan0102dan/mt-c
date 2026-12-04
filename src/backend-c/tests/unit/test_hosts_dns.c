@@ -1,0 +1,344 @@
+/* Exercise the production local-response path, including UDP/TCP framing.
+ * Only UDP sendmsg is captured; parsing, lookup, packing and loop are real. */
+#include "../../src/dns/proxy.c"
+#include "greatest.h"
+#include "magitrickle/hosts.h"
+
+ssize_t __wrap_sendmsg(int fd, const struct msghdr *msg, int flags);
+static uint8_t sent[MT_DNS_MAX_MSG];
+static size_t sent_len, observed_answers;
+static uint16_t observed_type;
+static unsigned observations;
+
+ssize_t __wrap_sendmsg(int fd, const struct msghdr *msg, int flags)
+{
+    (void)fd; (void)flags;
+    if (msg->msg_iovlen != 1 || msg->msg_iov[0].iov_len > sizeof(sent)) { abort(); }
+    sent_len = msg->msg_iov[0].iov_len;
+    memcpy(sent, msg->msg_iov[0].iov_base, sent_len);
+    return (ssize_t)sent_len;
+}
+
+static void observe(const mt_dns_msg_t *message, const char *client,
+                     const char *network, void *ud)
+{
+    (void)client; (void)network; (void)ud;
+    observations++;
+    observed_answers = message->n_answers;
+    observed_type = message->n_answers ? message->answers[0].rtype : 0;
+}
+
+static mt_err_t resolve(const mt_dns_msg_t *request, mt_dns_msg_t **reply, void *ud)
+{
+    return mt_hosts_answer(ud, request, reply);
+}
+
+static mt_dns_msg_t query(const char *domain, uint16_t type)
+{
+    mt_dns_question_t *q = calloc(1, sizeof(*q));
+    if (!q) { abort(); }
+    const char *label = domain;
+    while (*label) {
+        const char *end = strchr(label, '.');
+        size_t length = end ? (size_t)(end - label) : strlen(label);
+        if (!length || length > 63 || q->name_len + length + 2 > sizeof(q->name)) { abort(); }
+        q->name[q->name_len++] = (uint8_t)length;
+        memcpy(q->name + q->name_len, label, length); q->name_len += length;
+        if (!end) { break; }
+        label = end + 1;
+    }
+    q->name[q->name_len++] = 0;
+    q->qtype = type;
+    q->qclass = 1;
+    return (mt_dns_msg_t){.id = 0x1234, .flags = 0x0130, .questions = q, .n_questions = 1};
+}
+
+static void release_query(mt_dns_msg_t *q)
+{
+    free(q->questions);
+    free(q->additional);
+}
+
+static mt_err_t answer_name(mt_hosts_snapshot_t *snapshot, const char *name,
+                             uint16_t type, mt_dns_msg_t **answer)
+{
+    mt_dns_msg_t q = query(name, type);
+    mt_err_t err = mt_hosts_answer(snapshot, &q, answer);
+    release_query(&q);
+    return err;
+}
+
+TEST manual_priority_wins_whole_domain_and_preserves_dns_header(void)
+{
+    mt_hosts_rule_t r = {.rule = "example.test", .enable = true};
+    mt_hosts_rule_t *rules[] = {&r};
+    mt_hosts_group_t g1 = {.enable = true, .priority = 100, .ipv4 = "192.0.2.1", .rules = rules, .n_rules = 1};
+    mt_hosts_group_t g2 = {.enable = true, .priority = 300, .ipv4 = "192.0.2.2", .rules = rules, .n_rules = 1};
+    mt_hosts_group_t *groups[] = {&g1, &g2};
+    mt_hosts_record_t sr = {.rule = "example.test", .address = "2001:db8::1", .enable = true};
+    mt_hosts_record_t *records[] = {&sr};
+    mt_hosts_subscription_t sub = {.enable = true, .priority = 999, .rules = records, .n_rules = 1};
+    mt_hosts_subscription_t *subs[] = {&sub};
+    mt_hosts_config_t config = {.groups = groups, .n_groups = 2, .subscriptions = subs, .n_subscriptions = 1};
+    mt_hosts_snapshot_t *snapshot = NULL;
+    ASSERT_EQ(MT_OK, mt_hosts_snapshot_build(&config, &snapshot));
+    mt_dns_msg_t *answer = NULL;
+    ASSERT_EQ(MT_OK, answer_name(snapshot, "EXAMPLE.TEST.", MT_DNS_TYPE_A, &answer));
+    ASSERT_EQ(1u, answer->n_answers);
+    const uint8_t wanted[] = {192, 0, 2, 2};
+    ASSERT_EQ(0, memcmp(answer->answers[0].rdata, wanted, sizeof(wanted)));
+    ASSERT_EQ(60u, answer->answers[0].ttl);
+    ASSERT_EQ(0x1234, answer->id);
+    ASSERT_EQ(0u, answer->flags & 0x0020u); /* never authenticate configured data */
+    ASSERT_EQ(0x0110u, answer->flags & 0x0110u); /* RD/CD retained */
+    uint8_t *packed = NULL; size_t length = 0;
+    ASSERT_EQ(MT_OK, mt_dns_msg_pack(answer, &packed, &length));
+    mt_dns_msg_t *roundtrip = NULL;
+    ASSERT_EQ(MT_OK, mt_dns_msg_parse(packed, length, &roundtrip));
+    ASSERT_EQ(1u, roundtrip->n_answers);
+    ASSERT_EQ(0, memcmp(roundtrip->answers[0].rdata, wanted, sizeof(wanted)));
+    free(packed); mt_dns_msg_free(roundtrip); mt_dns_msg_free(answer);
+    answer = NULL;
+    ASSERT_EQ(MT_OK, answer_name(snapshot, "example.test", MT_DNS_TYPE_AAAA, &answer));
+    ASSERT_EQ(0u, answer->n_answers);
+    ASSERT_EQ(0u, answer->flags & 0x0fu); /* NODATA, not NXDOMAIN or upstream */
+    mt_dns_msg_free(answer); answer = NULL;
+    ASSERT_EQ(MT_ERR_NOENT, answer_name(snapshot, "sub.example.test", MT_DNS_TYPE_A, &answer));
+    ASSERT(answer == NULL);
+    ASSERT_EQ(MT_ERR_NOENT, answer_name(snapshot, "example.test", MT_DNS_TYPE_MX, &answer));
+    mt_hosts_snapshot_free(snapshot);
+    PASS();
+}
+
+TEST subscription_priority_selects_one_source_with_all_enabled_addresses(void)
+{
+    mt_hosts_record_t a = {.rule = "example.test", .address = "192.0.2.1", .enable = true};
+    mt_hosts_record_t b = {.rule = "example.test", .address = "192.0.2.2", .enable = true};
+    mt_hosts_record_t c = {.rule = "example.test", .address = "192.0.2.3", .enable = false};
+    mt_hosts_record_t d = {.rule = "example.test", .address = "2001:db8::2", .enable = true};
+    mt_hosts_record_t *first[] = {&a};
+    mt_hosts_record_t *second[] = {&b, &b, &c, &d};
+    mt_hosts_subscription_t s1 = {.enable = true, .priority = 100, .rules = first, .n_rules = 1};
+    mt_hosts_subscription_t s2 = {.enable = true, .priority = 200, .rules = second, .n_rules = 4};
+    mt_hosts_subscription_t *subs[] = {&s1, &s2};
+    mt_hosts_config_t config = {.subscriptions = subs, .n_subscriptions = 2};
+    mt_hosts_snapshot_t *snapshot = NULL;
+    mt_dns_msg_t *answer = NULL;
+    ASSERT_EQ(MT_OK, mt_hosts_snapshot_build(&config, &snapshot));
+    ASSERT_EQ(MT_OK, answer_name(snapshot, "example.test", MT_DNS_TYPE_A, &answer));
+    ASSERT_EQ(1u, answer->n_answers);
+    ASSERT_EQ(2u, answer->answers[0].rdata[3]);
+    mt_dns_msg_free(answer); answer = NULL;
+    ASSERT_EQ(MT_OK, answer_name(snapshot, "example.test", MT_DNS_TYPE_AAAA, &answer));
+    ASSERT_EQ(1u, answer->n_answers);
+    ASSERT_EQ(16u, answer->answers[0].rdata_len);
+    ASSERT_EQ(2u, answer->answers[0].rdata[15]);
+    mt_dns_msg_free(answer); mt_hosts_snapshot_free(snapshot);
+    s2.priority = 100;
+    ASSERT_EQ(MT_OK, mt_hosts_snapshot_build(&config, &snapshot));
+    ASSERT_EQ(MT_OK, answer_name(snapshot, "example.test", MT_DNS_TYPE_A, &answer));
+    ASSERT_EQ(1u, answer->answers[0].rdata[3]);
+    mt_dns_msg_free(answer); mt_hosts_snapshot_free(snapshot);
+    s1.enable = false;
+    ASSERT_EQ(MT_OK, mt_hosts_snapshot_build(&config, &snapshot));
+    ASSERT_EQ(MT_OK, answer_name(snapshot, "example.test", MT_DNS_TYPE_A, &answer));
+    ASSERT_EQ(2u, answer->answers[0].rdata[3]);
+    mt_dns_msg_free(answer); mt_hosts_snapshot_free(snapshot);
+    PASS();
+}
+
+TEST disabled_manual_rules_fall_back_and_snapshot_owns_its_data(void)
+{
+    mt_hosts_rule_t r = {.rule = "example.test", .enable = false};
+    mt_hosts_rule_t *rules[] = {&r};
+    mt_hosts_group_t group = {.enable = true, .priority = 300, .ipv4 = "192.0.2.9", .rules = rules, .n_rules = 1};
+    mt_hosts_group_t *groups[] = {&group};
+    mt_hosts_record_t rec = {.rule = "example.test", .address = "192.0.2.1", .enable = true};
+    mt_hosts_record_t *records[] = {&rec};
+    mt_hosts_subscription_t sub = {.enable = true, .priority = 100, .rules = records, .n_rules = 1};
+    mt_hosts_subscription_t *subs[] = {&sub};
+    mt_hosts_config_t config = {.groups = groups, .n_groups = 1, .subscriptions = subs, .n_subscriptions = 1};
+    mt_hosts_snapshot_t *snapshot = NULL;
+    ASSERT_EQ(MT_OK, mt_hosts_snapshot_build(&config, &snapshot));
+    rec.address = "192.0.2.2";
+    rec.rule = "changed.test";
+    mt_dns_msg_t *answer = NULL;
+    ASSERT_EQ(MT_OK, answer_name(snapshot, "example.test", MT_DNS_TYPE_A, &answer));
+    ASSERT_EQ(1u, answer->answers[0].rdata[3]);
+    mt_dns_msg_free(answer); mt_hosts_snapshot_free(snapshot);
+    ASSERT(mt_hosts_config_active(&config));
+    group.enable = false; sub.enable = false;
+    ASSERT_FALSE(mt_hosts_config_active(&config));
+    PASS();
+}
+
+static void unused_fd_callback(mt_loop_t *loop, int fd, uint32_t events, void *ud)
+{
+    (void)loop; (void)fd; (void)events; (void)ud;
+}
+
+static greatest_test_res transport_answer(mt_hosts_snapshot_t *snapshot,
+                                           uint16_t type, bool tcp,
+                                           uint16_t edns_size, bool truncated,
+                                           size_t answer_count)
+{
+    mt_loop_t *loop = NULL;
+    ASSERT_EQ(MT_OK, mt_loop_create(&loop));
+    mt_dnsproxy_t proxy = {.loop = loop, .cb = observe, .udp_fd = -1};
+    /* The default upstream-AAAA filter must not erase local IPv6 answers. */
+    proxy.cfg.disable_drop_aaaa = false;
+    mt_dnsproxy_set_local_resolver(&proxy, resolve, snapshot);
+    exchange_t *ex = calloc(1, sizeof(*ex)); ASSERT(ex);
+    ex->p = &proxy; ex->is_tcp = tcp;
+    ex->client_fd = ex->upstream_fd = -1;
+    proxy.exchanges = ex; atomic_store(&proxy.inflight, 1);
+    int pair[2] = {-1, -1};
+    if (tcp) {
+        ASSERT_EQ(0, socketpair(AF_UNIX, SOCK_STREAM, 0, pair));
+        ex->client_fd = pair[0];
+        ASSERT_EQ(MT_OK, mt_loop_add_fd(loop, pair[0], 0, unused_fd_callback, NULL));
+    }
+    mt_dns_msg_t request = query("example.test", type);
+    if (edns_size) {
+        request.additional = calloc(1, sizeof(*request.additional)); ASSERT(request.additional);
+        request.n_additional = 1;
+        request.additional[0].name_len = 1;
+        request.additional[0].rtype = MT_DNS_TYPE_OPT;
+        request.additional[0].rclass = edns_size;
+    }
+    uint8_t *wire = NULL;
+    ASSERT_EQ(MT_OK, mt_dns_msg_pack(&request, &wire, &ex->req_len));
+    ex->req = wire;
+    release_query(&request);
+    sent_len = observed_answers = observations = 0;
+    observed_type = 0;
+    request_disp_t disposition = handle_request_common(&proxy, ex);
+    ASSERT_EQ(tcp ? REQ_REPLIED_ASYNC : REQ_DROP, disposition);
+    ASSERT_EQ(-1, ex->upstream_fd);
+    ASSERT_EQ(1u, observations);
+    ASSERT_EQ(answer_count, observed_answers);
+    if (answer_count) { ASSERT_EQ(type, observed_type); }
+    if (tcp) {
+        ASSERT(ex->out_len >= 2);
+        sent_len = ex->out_len - 2;
+        ASSERT_EQ(sent_len, ((size_t)ex->out[0] << 8) | ex->out[1]);
+        memcpy(sent, ex->out + 2, sent_len);
+    }
+    ASSERT(sent_len >= MT_DNS_HEADER_LEN);
+    if (!tcp) { ASSERT(sent_len <= (edns_size ? edns_size : 512)); }
+    mt_dns_msg_t *answer = NULL;
+    ASSERT_EQ(MT_OK, mt_dns_msg_parse(sent, sent_len, &answer));
+    ASSERT_EQ(answer_count, answer->n_answers);
+    ASSERT_EQ(truncated, (answer->flags & MT_DNS_FLAG_TC) != 0);
+    ASSERT_EQ(0x1234u, answer->id);
+    ASSERT_EQ(edns_size ? 1u : 0u, answer->n_additional);
+    mt_dns_msg_free(answer);
+    exchange_finish(ex, false);
+    if (pair[1] >= 0) { close(pair[1]); }
+    mt_loop_destroy(loop);
+    PASS();
+}
+
+TEST local_ipv6_is_delivered_over_both_transports_and_seen_by_routing(void)
+{
+    mt_hosts_rule_t r = {.rule = "example.test", .enable = true};
+    mt_hosts_rule_t *rules[] = {&r};
+    mt_hosts_group_t group = {.enable = true, .priority = 300, .ipv6 = "2001:db8::3", .rules = rules, .n_rules = 1};
+    mt_hosts_group_t *groups[] = {&group};
+    mt_hosts_config_t config = {.groups = groups, .n_groups = 1};
+    mt_hosts_snapshot_t *snapshot = NULL;
+    ASSERT_EQ(MT_OK, mt_hosts_snapshot_build(&config, &snapshot));
+    CHECK_CALL(transport_answer(snapshot, MT_DNS_TYPE_AAAA, false, 0, false, 1));
+    CHECK_CALL(transport_answer(snapshot, MT_DNS_TYPE_AAAA, true, 0, false, 1));
+    CHECK_CALL(transport_answer(snapshot, MT_DNS_TYPE_A, false, 0, false, 0));
+    mt_hosts_snapshot_free(snapshot);
+    PASS();
+}
+
+TEST large_udp_answers_truncate_and_tcp_delivers_the_complete_rrset(void)
+{
+    char text[8192] = {0};
+    size_t used = 0;
+    for (unsigned i = 1; i <= 40; i++) {
+        int length = snprintf(text + used, sizeof(text) - used, "192.0.2.%u example.test\n", i);
+        ASSERT(length > 0 && (size_t)length < sizeof(text) - used);
+        used += (size_t)length;
+    }
+    mt_hosts_subscription_t sub = {.enable = true, .priority = 100};
+    ASSERT_EQ(MT_OK, mt_hosts_parse(text, &sub.rules, &sub.n_rules, NULL));
+    mt_hosts_subscription_t *subs[] = {&sub};
+    mt_hosts_config_t config = {.subscriptions = subs, .n_subscriptions = 1};
+    mt_hosts_snapshot_t *snapshot = NULL;
+    ASSERT_EQ(MT_OK, mt_hosts_snapshot_build(&config, &snapshot));
+    CHECK_CALL(transport_answer(snapshot, MT_DNS_TYPE_A, false, 0, true, 0));
+    CHECK_CALL(transport_answer(snapshot, MT_DNS_TYPE_A, false, 1232, false, 40));
+    CHECK_CALL(transport_answer(snapshot, MT_DNS_TYPE_A, true, 0, false, 40));
+    mt_hosts_snapshot_free(snapshot);
+    mt_hosts_records_free(sub.rules, sub.n_rules);
+    PASS();
+}
+
+static mt_err_t failed_lookup(const mt_dns_msg_t *request, mt_dns_msg_t **reply, void *ud)
+{
+    (void)request; (void)ud;
+    *reply = NULL;
+    return MT_ERR_NOMEM;
+}
+
+TEST absent_and_unmatched_resolvers_keep_forwarding_but_failures_do_not_bypass(void)
+{
+    mt_dnsproxy_t proxy = {0};
+    exchange_t ex = {.p = &proxy, .upstream_fd = -1, .client_fd = -1};
+    mt_dns_msg_t request = query("unmatched.test", MT_DNS_TYPE_A);
+    ASSERT_EQ(MT_OK, mt_dns_msg_pack(&request, &ex.req, &ex.req_len));
+    release_query(&request);
+    ASSERT_EQ(REQ_FORWARD, handle_request_common(&proxy, &ex));
+    mt_hosts_config_t config = {0};
+    mt_hosts_snapshot_t *snapshot = NULL;
+    ASSERT_EQ(MT_OK, mt_hosts_snapshot_build(&config, &snapshot));
+    mt_dnsproxy_set_local_resolver(&proxy, resolve, snapshot);
+    ASSERT_EQ(REQ_FORWARD, handle_request_common(&proxy, &ex));
+    mt_dnsproxy_set_local_resolver(&proxy, failed_lookup, NULL);
+    ASSERT_EQ(REQ_DROP, handle_request_common(&proxy, &ex));
+    mt_dnsproxy_set_local_resolver(&proxy, NULL, NULL);
+    ASSERT_EQ(REQ_FORWARD, handle_request_common(&proxy, &ex));
+    mt_hosts_snapshot_free(snapshot);
+    free(ex.req);
+    PASS();
+}
+
+TEST oversized_single_domain_snapshot_is_rejected_atomically(void)
+{
+    const size_t capacity = 65536;
+    char *text = calloc(1, capacity); ASSERT(text);
+    size_t used = 0;
+    for (unsigned i = 0; i < 1025; i++) {
+        int length = snprintf(text + used, capacity - used, "198.18.%u.%u example.test\n", i / 256, i % 256);
+        ASSERT(length > 0 && (size_t)length < capacity - used);
+        used += (size_t)length;
+    }
+    mt_hosts_subscription_t sub = {.enable = true, .priority = 100};
+    ASSERT_EQ(MT_OK, mt_hosts_parse(text, &sub.rules, &sub.n_rules, NULL));
+    free(text);
+    mt_hosts_subscription_t *subs[] = {&sub};
+    mt_hosts_config_t config = {.subscriptions = subs, .n_subscriptions = 1};
+    mt_hosts_snapshot_t *snapshot = NULL;
+    ASSERT_EQ(MT_ERR_LIMIT, mt_hosts_snapshot_build(&config, &snapshot));
+    ASSERT(snapshot == NULL);
+    mt_hosts_records_free(sub.rules, sub.n_rules);
+    PASS();
+}
+
+GREATEST_MAIN_DEFS();
+int main(int argc, char **argv)
+{
+    GREATEST_MAIN_BEGIN();
+    RUN_TEST(manual_priority_wins_whole_domain_and_preserves_dns_header);
+    RUN_TEST(subscription_priority_selects_one_source_with_all_enabled_addresses);
+    RUN_TEST(disabled_manual_rules_fall_back_and_snapshot_owns_its_data);
+    RUN_TEST(local_ipv6_is_delivered_over_both_transports_and_seen_by_routing);
+    RUN_TEST(large_udp_answers_truncate_and_tcp_delivers_the_complete_rrset);
+    RUN_TEST(absent_and_unmatched_resolvers_keep_forwarding_but_failures_do_not_bypass);
+    RUN_TEST(oversized_single_domain_snapshot_is_rejected_atomically);
+    GREATEST_MAIN_END();
+}
