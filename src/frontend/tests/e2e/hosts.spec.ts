@@ -248,8 +248,15 @@ const writesToRouting = (state: Awaited<ReturnType<typeof backend>>) =>
     ({ method, path }) => method !== "GET" && /^\/(groups|subscriptions)(\/|$)/.test(path),
   );
 
+async function openMainTab(page: Page, name: string) {
+  const menu = page.locator(".mobile-dropdown-btn");
+  if ((await menu.isVisible()) && (await menu.getAttribute("aria-expanded")) !== "true")
+    await menu.click();
+  await mainTabs(page).getByRole("tab", { name, exact: true }).click();
+}
+
 async function openHosts(page: Page, section: "groups" | "subscriptions" = "groups") {
-  await mainTabs(page).getByRole("tab", { name: "Domain addresses", exact: true }).click();
+  await openMainTab(page, "Domain addresses");
   const navigation = page.getByRole("tablist", { name: "Domain address sources", exact: true });
   await navigation
     .getByRole("tab", { name: section === "groups" ? "Groups" : "Subscriptions", exact: true })
@@ -544,7 +551,7 @@ test("hosts subscription types stay separate from complete addresses on desktop 
     .toBeLessThanOrEqual(1);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 
-  await mainTabs(page).getByRole("tab", { name: "Routing", exact: true }).click();
+  await openMainTab(page, "Routing");
   await page
     .getByRole("tablist", { name: "Routing", exact: true })
     .getByRole("tab", { name: "Subscriptions", exact: true })
