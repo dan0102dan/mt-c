@@ -889,7 +889,7 @@ mt_err_t mt_config_load_buffer(mt_config_t *cfg, const char *buf, size_t len)
     }
 
     node_t *hosts_node = NULL;
-    if (root && !map_get_unique(&doc, root, "hosts", &hosts_node)) { err = MT_ERR_INVAL; goto out; }
+    if (!map_get_unique(&doc, root, "hosts", &hosts_node)) { err = MT_ERR_INVAL; goto out; }
     if (hosts_node) {
         size_t budget = 2000000;
         cJSON *json = hosts_yaml_json(&doc, hosts_node, NULL, 0, &budget);

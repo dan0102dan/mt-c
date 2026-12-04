@@ -137,7 +137,9 @@
     border-radius: 0.5rem;
     background: var(--bg-light);
     color: var(--text);
-    font: 400 1rem / 1.5 var(--font-mono);
+    font: inherit;
+    font-size: 0.95rem;
+    line-height: 1.5;
   }
   textarea:focus-visible {
     outline: 1px solid var(--accent);
