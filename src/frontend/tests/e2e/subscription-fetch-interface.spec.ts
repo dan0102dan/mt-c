@@ -138,7 +138,7 @@ test("create uses the chosen download interface in preview and metadata, indepen
   await page.goto("/");
   await openSubscriptions(page);
   await page.getByRole("button", { name: "Добавить подписку", exact: true }).click();
-  await expect(downloadSelect(page)).toContainText("Системная маршрутизация");
+  await expect(downloadSelect(page)).toContainText("системный маршрут");
   await downloadSelect(page).click();
   await expect(page.getByRole("option", { name: "blackhole", exact: true })).toHaveCount(0);
   await expect(page.getByRole("option", { name: "VPN с резервом", exact: true })).toHaveCount(0);
@@ -249,7 +249,7 @@ test("mobile can clear the download interface to system routing for sync and sav
   ]);
   await page.goto("/");
   await openSubscriptions(page);
-  await selectDownload(page, "Системная маршрутизация");
+  await selectDownload(page, "системный маршрут");
   await page.locator(".action.delete [data-dropdown-menu-trigger]").click();
   await page.getByRole("button", { name: "Синхронизировать", exact: true }).click();
   await expect(page.getByText("Синхронизировано", { exact: true })).toBeVisible();
@@ -262,7 +262,7 @@ test("mobile can clear the download interface to system routing for sync and sav
   expect(state.saves[0][0]).toMatchObject({ fetchInterface: "", interface: "eth0" });
   await page.reload();
   await openSubscriptions(page);
-  await expect(downloadSelect(page)).toContainText("Системная маршрутизация");
+  await expect(downloadSelect(page)).toContainText("системный маршрут");
   await expect(page.getByRole("button", { name: "Маршрут", exact: true })).toContainText("eth0");
   await expect(page.locator("#save-subscriptions")).toHaveClass(/inactive/);
 });

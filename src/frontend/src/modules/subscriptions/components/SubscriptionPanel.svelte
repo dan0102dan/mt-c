@@ -242,7 +242,7 @@
               </span>
               <span class="download-line">
                 <span class="icon-wrap"><Network size={14} /></span>
-                <span>{t("Download via")}</span>
+                <span class="download-label">{t("Download via")}</span>
                 <FetchInterfaceSelect bind:value={subscription.fetchInterface} />
               </span>
             </div>
@@ -491,7 +491,7 @@
   .download-line {
     display: flex;
     align-items: center;
-    gap: 0.3rem;
+    gap: 0;
     min-width: 0;
     max-width: 100%;
   }
@@ -500,14 +500,35 @@
     flex-shrink: 0;
   }
 
-  .download-line :global([data-select-trigger]) {
-    padding: 0.1rem 0.3rem;
-    font-size: 0.85rem;
-    color: var(--text-2);
+  .download-line > .icon-wrap {
+    margin-right: 0.3rem;
   }
 
-  .download-line :global(.selected-value) {
+  .download-label {
+    margin-right: 0.25em;
+  }
+
+  .download-line :global([data-select-trigger]),
+  .update-interval :global([data-select-trigger]) {
+    padding: 0;
+    font: inherit;
+    color: inherit;
+  }
+
+  .download-line :global(.selected),
+  .update-interval :global(.selected) {
+    gap: 0.25em;
+  }
+
+  .download-line :global(.selected-text),
+  .update-interval :global(.selected-text) {
+    height: auto;
+  }
+
+  .download-line :global(.selected-value),
+  .update-interval :global(.selected-value) {
     padding-left: 0;
+    line-height: inherit;
   }
 
   .icon-wrap {
@@ -563,20 +584,11 @@
   .update-interval {
     display: inline-flex;
     align-items: center;
-  }
-
-  .update-interval :global([data-select-trigger]) {
-    padding: 0.1rem 0.3rem;
-    font-size: 0.85rem;
-    color: var(--text-2);
+    gap: 0.25em;
   }
 
   .update-interval :global([data-select-content]) {
     z-index: 1;
-  }
-
-  .update-interval :global(.selected-value) {
-    padding-left: 0;
   }
 
   .subscription-rules-header {
