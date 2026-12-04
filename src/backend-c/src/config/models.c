@@ -4,6 +4,21 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <net/if.h>
+
+bool mt_subscription_fetch_interface_valid(const char *name)
+{
+    if (!name || !*name) { return true; }
+    if (strlen(name) >= IF_NAMESIZE || strcmp(name, ".") == 0 ||
+        strcmp(name, "..") == 0 || strcmp(name, "blackhole") == 0) { return false; }
+    for (const unsigned char *p = (const unsigned char *)name; *p; p++) {
+        if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
+              (*p >= '0' && *p <= '9') || *p == '_' || *p == '-' || *p == '.')) {
+            return false;
+        }
+    }
+    return true;
+}
 
 mt_err_t mt_strset(char **dst, const char *src)
 {
@@ -140,6 +155,7 @@ void mt_subscription_free(mt_subscription_t *s)
     free(s->name);
     free(s->iface);
     free(s->profile);
+    free(s->fetch_iface);
     free(s->url);
     free(s);
 }

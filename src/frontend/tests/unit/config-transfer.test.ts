@@ -675,6 +675,28 @@ Deno.test("interface mapping preserves order and rejects duplicate results", () 
   const invalid = planImport(state, input, options);
   assert(invalid.problems.some((p) => p.includes("duplicate interfaces")));
 });
+
+Deno.test("import maps download devices independently from profile routing", () => {
+  const state = snapshot();
+  const incoming = {
+    subscriptions: [{ ...state.subscriptions[0], fetchInterface: "eth0" }],
+  };
+  const mapped = planImport(
+    state,
+    incoming,
+    opts({
+      mode: "replace",
+      selected: new Set(["subscriptions"]),
+      interfaceMap: new Map([["eth0", "wan0"]]),
+    }),
+  );
+  assert.deepEqual(mapped.problems, []);
+  assert.equal(mapped.next.subscriptions[0].fetchInterface, "wan0");
+  assert.equal(mapped.next.subscriptions[0].profile, "vpn");
+  assert.equal(mapped.next.subscriptions[0].interface, "wg0");
+  assert.deepEqual(mapped.next.profiles, state.profiles);
+  assert.equal(incoming.subscriptions[0].fetchInterface, "eth0");
+});
 Deno.test("duplicate IDs and cross-section route collisions are reported", () => {
   const state = snapshot();
   const duplicateInput = { groups: [state.groups[0], state.groups[0]] };

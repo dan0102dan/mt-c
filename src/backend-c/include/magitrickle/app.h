@@ -227,12 +227,15 @@ mt_err_t mt_app_replace_subscriptions(mt_app_t *app, mt_subscription_t **subs, s
 mt_err_t mt_app_remove_subscription_by_id(mt_app_t *app, mt_id_t id, bool *out_found);
 
 /* Production asynchronous entry points: model mutation and done callbacks
- * stay on the loop owner. Only immutable URL copies cross to I/O workers.
- * MT_ERR_STATE rejects duplicate/stale syncs, MT_ERR_LIMIT bounds the queue.
+ * stay on the loop owner. Only owned URL/interface copies cross to I/O workers.
+ * A NULL fetch_iface_override uses the saved download interface; an empty
+ * string selects ordinary routing for this request only. Overrides are never
+ * persisted. MT_ERR_STATE rejects duplicate/stale syncs, MT_ERR_LIMIT bounds the queue.
  * Destroy the fetcher before app and callback contexts. */
 typedef void (*mt_app_sync_done_fn)(void *ud, mt_id_t id, mt_err_t err, bool changed);
 mt_err_t mt_app_sync_subscription_async(mt_app_t *app, mt_sub_fetcher_t *fetcher,
                                          mt_id_t id, int64_t now, const char *url_override,
+                                         const char *fetch_iface_override,
                                          mt_app_sync_done_fn done, void *ud);
 mt_err_t mt_app_sync_due_subscriptions_async(mt_app_t *app, mt_sub_fetcher_t *fetcher,
                                              int64_t now, mt_app_sync_done_fn done, void *ud);
@@ -262,6 +265,8 @@ mt_err_t mt_app_sync_due_subscriptions_async(mt_app_t *app, mt_sub_fetcher_t *fe
  * read its post-sync url/rules/last_update (no separate copy is handed
  * back -- safe because nothing else can run between this call returning
  * and the caller's next statement in this single-threaded model).
+ * fetch_iface_override has the same nonpersisting NULL/empty semantics as
+ * the asynchronous entry point above.
  *
  * Errors: MT_ERR_NOENT (no such subscription id), MT_ERR_INVAL (no URL
  * available -- empty override and empty subscription URL), MT_ERR_UPSTREAM
@@ -273,7 +278,8 @@ mt_err_t mt_app_sync_due_subscriptions_async(mt_app_t *app, mt_sub_fetcher_t *fe
  * (matches Go's literal `true` return in that branch -- "a change was
  * attempted", even though it was rolled back). */
 mt_err_t mt_app_sync_subscription_by_id(mt_app_t *app, mt_id_t id, int64_t now_unix,
-                                        const char *url_override, bool *out_changed);
+                                        const char *url_override, const char *fetch_iface_override,
+                                        bool *out_changed);
 
 /* Fetches every subscription for which mt_sub_is_due() is true (matches
  * IsDue's own semantics), applies PlanRefresh to each, and -- if at least

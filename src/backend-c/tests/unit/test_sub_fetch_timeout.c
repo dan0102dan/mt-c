@@ -38,7 +38,7 @@ TEST redirect_chain_shares_one_timeout(void) {
     pthread_t thread; ASSERT_EQ(0, pthread_create(&thread, NULL, serve_slow_chain, &f));
     char url[128]; snprintf(url, sizeof(url), "http://127.0.0.1:%u/start", f.port);
     char *body = NULL; size_t len = 0;
-    mt_err_t err = mt_sub_fetch_list(url, &body, &len);
+    mt_err_t err = mt_sub_fetch_list(url, NULL, &body, &len);
     pthread_join(thread, NULL); close(f.listener);
     ASSERT_EQ(MT_ERR_IO, err); ASSERT(body == NULL); ASSERT_EQ(0u, len); ASSERT_EQ(2u, f.handled);
     PASS();

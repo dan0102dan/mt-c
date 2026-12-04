@@ -4238,6 +4238,60 @@ client disconnect/shutdown, proxy/redirect/body-limit failures and parser fuzzin
 Hardware-specific inventory formats and the old Entware SDK still require their
 normal on-device/cross-build validation; host tests are not a substitute.
 
+## Subscription fetch interface
+
+Subscriptions now have a separate optional download interface, following
+upstream MagiTrickle's `fetch_interface` configuration / `fetchInterface` API
+addition. The existing `interface` and `profile` continue to select the route
+for traffic matched by downloaded rules. Neither is used to choose how a list
+is downloaded: routing profiles and `blackhole` are not download devices.
+
+- YAML and canonical configuration snapshots use `fetch_interface`; the
+  subscriptions API and portable WebUI configuration use `fetchInterface`.
+  Empty or absent means ordinary system routing and is omitted when saving or
+  returning subscription metadata, preserving the legacy default shape.
+- Create accepts the new field. Bulk PUT preserves an existing value when the
+  field is absent or null, while an explicit empty string clears it. Syntactically
+  valid device names can be saved while unavailable, for example before a VPN
+  starts. Names must be 1–15 ASCII letters, digits, `_`, `-`, or `.`, excluding
+  `.`, `..`, and the routing sentinel `blackhole`; the empty value is also valid.
+  Subscription JSON and YAML device values reject embedded NUL. The shared HTTP
+  parser rejects NUL in decoded query names/values, so a malformed preview
+  selector cannot become an absent or empty default-route selection.
+- Preview accepts `fetchInterface` in the query string. Creation with
+  `fetch=true`, manual sync, and scheduled sync use the chosen download device.
+  A sync body may override `fetchInterface` for that request only; absent/null
+  uses the saved value and explicit `""` selects ordinary routing. Sync does not
+  persist this override. The existing URL-override behavior is unchanged.
+- A nonempty name must resolve to a kernel interface at fetch time. libcurl's
+  `CURLOPT_INTERFACE` receives `if!<name>` to prevent an address or hostname
+  interpretation. One handle keeps that option across all redirects, alongside
+  D-85's HTTP/HTTPS-only, five-redirect, 15-second, body-size and TLS limits.
+  Missing devices and transport failures report a fetch failure (HTTP 502);
+  there is no retry through the default route. This controls HTTP(S) connections,
+  not resolver sockets: DNS continues to use the system resolver and its routes.
+- Each worker owns copies of both URL and interface. Fetch completion still
+  checks the subscription revision, so a save or configuration reload changing
+  the device invalidates in-flight results. Deletion, cancellation, bounded
+  queues, and initial-create rollback keep their existing semantics.
+
+The existing WebUI adds a download selector to the subscription update row and
+preview/add flow; it offers real interfaces and the default route, independently
+of the rule-target selector. Changing the selector uses the existing save flow.
+A manual sync can use the current unsaved selection without marking it saved.
+Portable import/export keeps the field and remaps it as an interface rather than
+a routing profile.
+
+Regression coverage uses real loopback HTTP servers for device selection,
+relative and chained redirects, preview/create/manual/scheduled sync, unavailable
+devices and address-looking names, save/reload and empty/null semantics. Async
+tests release caller-owned override memory while a job is queued and reject a
+completion after the saved device changes. Default-interface fixtures retain
+their existing bytes; no golden snapshot update is required.
+
+References: [upstream addition](https://github.com/MagiTrickle/MagiTrickle/commit/b5b0b7460a08f697c59f02f892b33ca5d769677a),
+[libcurl interface option](https://curl.se/libcurl/c/CURLOPT_INTERFACE.html).
+
 ## D-86 — Preserve unchanged DNS wire bytes and share the alias BFS queue (2026-10-31)
 
 The response hook still parses every upstream message and populates the cache

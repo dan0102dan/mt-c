@@ -28,6 +28,7 @@ function editorSubscription(subscription: Subscription): Subscription {
   // Keep empty exceptions explicit: absence in older snapshots can mean retain
   // saved overrides, whereas [] also represents the user's deliberate reset.
   normalized.overrides ??= [];
+  normalized.fetchInterface ??= "";
   return normalized;
 }
 
@@ -69,6 +70,7 @@ type AddSubscriptionPayload = {
   name: string;
   interface: string;
   profile?: string;
+  fetchInterface?: string;
   interval: number;
 };
 
@@ -553,7 +555,7 @@ export class SubscriptionsStore {
       const applied = appliedSubscriptions(error);
       if (applied) {
         this.#savedRules = new Map(applied.map((sub) => [sub.id, snapshotRules(sub.rules)]));
-        this.tracker.reset(applied);
+        this.tracker.reset(applied.map(editorSubscription));
         this.persistencePending = true;
         this.markDataRevision();
       }
@@ -618,7 +620,10 @@ export class SubscriptionsStore {
         rules: SubscriptionRule[];
         lastUpdate: number;
         url?: string;
-      }>(`/subscriptions/${subscription.id}/sync`, { url: normalizedUrl });
+      }>(`/subscriptions/${subscription.id}/sync`, {
+        url: normalizedUrl,
+        fetchInterface: subscription.fetchInterface ?? "",
+      });
 
       this.#savedRules.set(subscription.id, snapshotRules(updated.rules));
       this.tracker.acknowledgeUpdate(subscription, {
@@ -701,7 +706,7 @@ export class SubscriptionsStore {
           priority: DEFAULT_SUBSCRIPTION_PRIORITY,
         },
       );
-      const nextSubscription = withPriorityDefault(subscription, DEFAULT_SUBSCRIPTION_PRIORITY);
+      const nextSubscription = editorSubscription(subscription);
       this.#savedRules.set(nextSubscription.id, snapshotRules(nextSubscription.rules));
       this.data.unshift(nextSubscription);
       this.tracker.acknowledgeNewItem(this.data, nextSubscription, "start");

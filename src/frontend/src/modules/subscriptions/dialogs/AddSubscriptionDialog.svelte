@@ -7,6 +7,7 @@
   import Select from "../../../components/ui/Select.svelte";
   import { interfaces } from "../../../data/interfaces.svelte";
   import { t } from "../../../data/locale.svelte";
+  import FetchInterfaceSelect from "../components/FetchInterfaceSelect.svelte";
   import { handleIntervalChange, intervals } from "../components/SubscriptionPanel.svelte";
   import { normalizeSubscriptionUrl, validateSubscriptionUrl } from "../subscriptions.svelte";
 
@@ -28,6 +29,7 @@
   let name = $state("");
   let selectedInterface = $state("");
   let selectedProfile = $state<string | undefined>();
+  let fetchInterface = $state("");
   let selectedInterval = $state(86400);
   let summary = $state<{ count: number; types: Record<string, number> }>({ count: 0, types: {} });
   let isLoading = $state(false);
@@ -47,6 +49,7 @@
     name = "";
     selectedInterface = interfaces.list[0]?.id || "";
     selectedProfile = undefined;
+    fetchInterface = "";
     selectedInterval = 86400;
     summary = { count: 0, types: {} };
     isLoading = false;
@@ -84,7 +87,7 @@
     try {
       url = normalizedUrl;
       const res = await fetcher.get<{ count: number; types: Record<string, number> }>(
-        `/subscriptions/rules?url=${encodeURIComponent(normalizedUrl)}&summary=true`,
+        `/subscriptions/rules?url=${encodeURIComponent(normalizedUrl)}&summary=true&fetchInterface=${encodeURIComponent(fetchInterface)}`,
       );
       summary = res;
       step = 2;
@@ -109,6 +112,7 @@
       name,
       interface: selectedInterface,
       profile: selectedProfile,
+      fetchInterface,
       interval: selectedInterval,
     });
     handleClose();
@@ -153,6 +157,17 @@
               error = null;
               fetchError = false;
             }}
+          />
+        </div>
+      </div>
+      <div class="field">
+        <span class="field-label">{t("Download via")}</span>
+        <div class="subscription-input-wrapper">
+          <span class="icon"><Network size={18} /></span>
+          <FetchInterfaceSelect
+            bind:value={fetchInterface}
+            disabled={isLoading}
+            class="interface-select"
           />
         </div>
       </div>
@@ -288,7 +303,8 @@
     width: 100%;
   }
 
-  label {
+  label,
+  .field-label {
     color: var(--text-2);
     font-size: 0.9rem;
   }

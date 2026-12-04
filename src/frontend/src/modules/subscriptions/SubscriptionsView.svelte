@@ -37,6 +37,7 @@
     name: string;
     interface: string;
     profile?: string;
+    fetchInterface?: string;
     interval: number;
   };
 

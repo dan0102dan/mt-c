@@ -7,7 +7,15 @@ export type Settings = { [key: string]: Json };
 export type RuleOverride = { rule: string; enable?: boolean; type?: string };
 export type SubscriptionDefinition = Pick<
   Subscription,
-  "id" | "name" | "url" | "interface" | "profile" | "enable" | "priority" | "interval"
+  | "id"
+  | "name"
+  | "url"
+  | "fetchInterface"
+  | "interface"
+  | "profile"
+  | "enable"
+  | "priority"
+  | "interval"
 > & { overrides?: RuleOverride[] };
 export type ProfileDefinition = Omit<Profile, "usage">;
 export type Section = "groups" | "subscriptions" | "profiles" | "settings";
@@ -53,6 +61,7 @@ export function exportSnapshot(
       id: s.id,
       name: s.name,
       url: s.url,
+      ...(s.fetchInterface !== undefined ? { fetchInterface: s.fetchInterface } : {}),
       interface: s.interface,
       ...(s.profile !== undefined ? { profile: s.profile } : {}),
       enable: s.enable,
@@ -257,6 +266,7 @@ export function comparableItem(section: keyof Collections, item: object): object
     return {
       ...subscription,
       profile: subscription.profile || undefined,
+      fetchInterface: subscription.fetchInterface || undefined,
       overrides: [...(subscription.overrides ?? [])].sort((a, b) => a.rule.localeCompare(b.rule)),
     };
   }
@@ -428,6 +438,9 @@ export function planImport(
     const imported = (incoming[section] ?? []).map((raw) => {
       const item = copy(raw);
       item.interface = remap(item.interface);
+      if ("fetchInterface" in item && item.fetchInterface) {
+        item.fetchInterface = remap(item.fetchInterface);
+      }
       if (item.profile) {
         item.profile = profileIds.get(item.profile) ?? item.profile;
         const profile = profilesById.get(item.profile);

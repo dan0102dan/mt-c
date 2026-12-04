@@ -49,7 +49,7 @@ TEST direct_json_has_the_same_schema_and_scalar_types_as_canonical_yaml(void) {
         "groups: [{id: '12345678', name: 'true', color: '#aabbcc', profile: primary, priority: 90, "
         "rules: [{id: '11223344', type: domain, name: '01', rule: example.org}]}]\n"
         "subscriptions: [{id: aabbccdd, name: 'null', url: https://example.org/list, interval: 10, "
-        "profile: primary, last_update: 1234567890, overrides: [{rule: example.net, enable: false}], "
+        "profile: primary, fetch_interface: tun1, last_update: 1234567890, overrides: [{rule: example.net, enable: false}], "
         "rules: [{id: abcdef01, rule: example.net, type: domain, enable: false}]}]\n",
         "configVersion: 0.8\napp: {dnsProxy: {timeout: 1m30s, maxConcurrent: 65535}, "
         "netfilter: {ipset: {additionalTTL: 2h}}}\n"

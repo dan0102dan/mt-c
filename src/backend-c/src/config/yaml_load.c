@@ -661,6 +661,12 @@ static mt_err_t load_subscription(yaml_document_t *doc, node_t *n,
     GET_OR_FAIL(get_string(map_get(doc, n, "name"), &s->name, &err));
     GET_OR_FAIL(get_string(map_get(doc, n, "interface"), &s->iface, &err));
     GET_OR_FAIL(get_string(map_get(doc, n, "profile"), &s->profile, &err));
+    node_t *fetch_iface = map_get(doc, n, "fetch_interface");
+    GET_OR_FAIL(get_string(fetch_iface, &s->fetch_iface, &err));
+    /* A decoded NUL must not turn an explicit device into an empty default. */
+    if (fetch_iface && fetch_iface->type == YAML_SCALAR_NODE &&
+        strlen(scalar_text(fetch_iface)) != fetch_iface->data.scalar.length) { return MT_ERR_INVAL; }
+    if (!mt_subscription_fetch_interface_valid(s->fetch_iface)) { return MT_ERR_INVAL; }
     GET_OR_FAIL(get_bool(map_get(doc, n, "enable"), &s->enable, &err));
     err = load_priority(doc, n, &s->priority);
     if (err != MT_OK) {

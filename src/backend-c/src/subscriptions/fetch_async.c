@@ -19,6 +19,7 @@
 typedef struct fetch_job {
     struct fetch_job *next;
     char *url;
+    char *iface;
     char *body;
     size_t len;
     mt_err_t err;
@@ -65,7 +66,7 @@ static void finish_job(fetch_job_t *j, bool is_canceled) {
         if (err != MT_OK) { mt_sub_rules_free(j->rules, j->n_rules); j->rules = NULL; j->n_rules = 0; }
         j->rules_done(j->ud, err, j->rules, j->n_rules);
     } else { j->done(j->ud, err, j->body, j->len); }
-    free(j->body); free(j->url); free(j);
+    free(j->body); free(j->url); free(j->iface); free(j);
 }
 
 static double monotonic_ms(void) {
@@ -85,7 +86,7 @@ static void *fetch_worker(void *ud) {
         fetch_job_t *j = pop_job(&f->queue_head, &f->queue_tail);
         pthread_mutex_unlock(&f->mu);
         double start = monotonic_ms();
-        j->err = mt_sub_fetch_list_cancel(j->url, &j->body, &j->len, &f->stopping);
+        j->err = mt_sub_fetch_list_cancel(j->url, j->iface, &j->body, &j->len, &f->stopping);
         double fetched = monotonic_ms();
         if (j->rules_done) {
             if (j->err == MT_OK) {
@@ -163,13 +164,15 @@ fail:
     return err;
 }
 
-static mt_err_t submit(mt_sub_fetcher_t *f, const char *url,
+static mt_err_t submit(mt_sub_fetcher_t *f, const char *url, const char *iface,
                         mt_sub_fetch_done_fn done, mt_sub_rules_done_fn rules_done, void *ud) {
     if (!f || !url || (!done && !rules_done)) { return MT_ERR_INVAL; }
+    if (!mt_subscription_fetch_interface_valid(iface)) { return MT_ERR_INVAL; }
     fetch_job_t *j = calloc(1, sizeof(*j));
     if (!j) { return MT_ERR_NOMEM; }
     j->url = strdup(url);
-    if (!j->url) { free(j); return MT_ERR_NOMEM; }
+    j->iface = strdup(iface ? iface : "");
+    if (!j->url || !j->iface) { free(j->url); free(j->iface); free(j); return MT_ERR_NOMEM; }
     j->done = done; j->rules_done = rules_done; j->ud = ud;
     pthread_mutex_lock(&f->mu);
     mt_err_t err = atomic_load(&f->stopping) ? MT_ERR_STATE :
@@ -182,18 +185,20 @@ static mt_err_t submit(mt_sub_fetcher_t *f, const char *url,
         pthread_cond_signal(&f->cv);
     }
     pthread_mutex_unlock(&f->mu);
-    if (err != MT_OK) { free(j->url); free(j); }
+    if (err != MT_OK) { free(j->url); free(j->iface); free(j); }
     return err;
 }
 
 mt_err_t mt_sub_fetcher_submit(mt_sub_fetcher_t *f, const char *url,
+                               const char *iface,
                                mt_sub_fetch_done_fn done, void *ud) {
-    return submit(f, url, done, NULL, ud);
+    return submit(f, url, iface, done, NULL, ud);
 }
 
 mt_err_t mt_sub_fetcher_submit_rules(mt_sub_fetcher_t *f, const char *url,
+                                     const char *iface,
                                      mt_sub_rules_done_fn done, void *ud) {
-    return submit(f, url, NULL, done, ud);
+    return submit(f, url, iface, NULL, done, ud);
 }
 
 void mt_sub_fetcher_destroy(mt_sub_fetcher_t *f) {

@@ -1,4 +1,5 @@
 import type { Group, Rule, Subscription, SubscriptionRule } from "../types";
+import { isFetchInterface } from "./fetch-interface";
 import { HttpError } from "./http-error";
 import {
   DEFAULT_GROUP_PRIORITY,
@@ -51,6 +52,7 @@ const isSubscription = (value: unknown): value is Subscription =>
   typeof value.enable === "boolean" &&
   (value.priority === undefined || isValidPriority(value.priority)) &&
   typeof value.url === "string" &&
+  (value.fetchInterface === undefined || isFetchInterface(value.fetchInterface)) &&
   typeof value.interval === "number" &&
   Number.isFinite(value.interval) &&
   typeof value.lastUpdate === "number" &&

@@ -32,6 +32,30 @@ const failure = (extra: object = {}, status = 500) =>
     }),
   );
 
+Deno.test("applied subscription state preserves download binding and rejects invalid names", () => {
+  for (const fetchInterface of ["", "wg0", "br-lan.42", "x".repeat(15)]) {
+    const accepted = { ...sub, fetchInterface, profile: "vpn" };
+    assert.deepEqual(appliedSubscriptions(failure({ subscriptions: [accepted] })), [accepted]);
+  }
+  for (const fetchInterface of [
+    null,
+    false,
+    5,
+    "x".repeat(16),
+    "bad iface",
+    ".",
+    "..",
+    "blackhole",
+    "if!wg0",
+    "wg0\n",
+  ]) {
+    assert.equal(
+      appliedSubscriptions(failure({ subscriptions: [{ ...sub, fetchInterface }] })),
+      undefined,
+    );
+  }
+});
+
 Deno.test(
   "explicit applied persistence failure exposes canonical group and subscription state",
   () => {

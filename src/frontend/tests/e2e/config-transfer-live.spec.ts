@@ -665,7 +665,7 @@ test("a clean stale editor exports fresh server profiles and a no-op import refr
   expect((await backend.snapshot()).config.profiles).toEqual([profile("Created on server")]);
 });
 
-test("subscription rule overrides survive save, export, import and reload", async ({
+test("subscription rule overrides and download interface survive save, export, import and reload", async ({
   page,
   backend,
 }) => {
@@ -674,6 +674,7 @@ test("subscription rule overrides survive save, export, import and reload", asyn
     id: "55667788",
     name: "Rule export",
     interface: "wg0",
+    fetch_interface: "nwg0",
     url: "https://example.org/list",
     enable: true,
     priority: 100,
@@ -685,11 +686,15 @@ test("subscription rule overrides survive save, export, import and reload", asyn
   await backend.save({ ...current, subscriptions: [subscription] });
   await page.goto("/");
   await showPage(page, "Subscriptions");
+  await expect(page.getByRole("button", { name: "Download via", exact: true })).toContainText(
+    "nwg0",
+  );
   await page.locator(".subscription-panel [data-collapsible-trigger]").click();
   await page.locator(".subscription-rule").getByRole("switch").click();
   await page.locator("#save-subscriptions").click();
   await expect(page.locator("#save-subscriptions")).toBeDisabled();
   const exported = await download(page);
+  expect(exported.subscriptions?.[0].fetchInterface).toBe("nwg0");
   expect(exported.subscriptions?.[0].overrides).toEqual([{ rule: "example.org", enable: false }]);
   expect(exported.subscriptions?.[0]).not.toHaveProperty("rules");
   expect((await backend.snapshot()).config.subscriptions[0].overrides).toEqual(
@@ -704,9 +709,15 @@ test("subscription rule overrides survive save, export, import and reload", asyn
   expect((await backend.snapshot()).config.subscriptions).toEqual([]);
   await saveImported(page);
   const restored = (await backend.snapshot()).config.subscriptions[0];
+  expect(restored.fetch_interface).toBe("nwg0");
+  expect(restored.interface).toBe("wg0");
   expect(restored.overrides).toEqual([{ rule: "example.org", enable: false }]);
   expect(restored.rules).toEqual([]); // Download cache is not a portable rule list.
   await page.reload();
+  await expect(page.getByRole("button", { name: "Download via", exact: true })).toContainText(
+    "nwg0",
+  );
+  expect((await download(page)).subscriptions?.[0].fetchInterface).toBe("nwg0");
   expect((await download(page)).subscriptions?.[0].overrides).toEqual(
     exported.subscriptions?.[0].overrides,
   );

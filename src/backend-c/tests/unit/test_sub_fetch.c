@@ -137,7 +137,7 @@ TEST fetches_plain_200(void) {
     ASSERT(h != NULL);
     char *body = NULL;
     size_t len = 0;
-    ASSERT_EQ(MT_OK, mt_sub_fetch_list(url_for("/list"), &body, &len));
+    ASSERT_EQ(MT_OK, mt_sub_fetch_list(url_for("/list"), NULL, &body, &len));
     ASSERT_STR_EQ("example.com\nexample.org", body);
     ASSERT_EQ(strlen(body), len);
     free(body);
@@ -150,7 +150,7 @@ TEST fetches_empty_body(void) {
     ASSERT(h != NULL);
     char *body = NULL;
     size_t len = (size_t)-1;
-    ASSERT_EQ(MT_OK, mt_sub_fetch_list(url_for("/empty"), &body, &len));
+    ASSERT_EQ(MT_OK, mt_sub_fetch_list(url_for("/empty"), NULL, &body, &len));
     ASSERT(body != NULL);
     ASSERT_EQ(0u, len);
     ASSERT_STR_EQ("", body);
@@ -164,11 +164,11 @@ TEST follows_301_and_302(void) {
     ASSERT(h != NULL);
     char *body = NULL;
     size_t len = 0;
-    ASSERT_EQ(MT_OK, mt_sub_fetch_list(url_for("/redirect301"), &body, &len));
+    ASSERT_EQ(MT_OK, mt_sub_fetch_list(url_for("/redirect301"), NULL, &body, &len));
     ASSERT_STR_EQ("example.com\nexample.org", body);
     free(body);
 
-    ASSERT_EQ(MT_OK, mt_sub_fetch_list(url_for("/redirect302"), &body, &len));
+    ASSERT_EQ(MT_OK, mt_sub_fetch_list(url_for("/redirect302"), NULL, &body, &len));
     ASSERT_STR_EQ("example.com\nexample.org", body);
     free(body);
     harness_stop(h);
@@ -180,7 +180,7 @@ TEST detects_redirect_loop(void) {
     ASSERT(h != NULL);
     char *body = NULL;
     size_t len = 0;
-    ASSERT_EQ(MT_ERR_LIMIT, mt_sub_fetch_list(url_for("/loopA"), &body, &len));
+    ASSERT_EQ(MT_ERR_LIMIT, mt_sub_fetch_list(url_for("/loopA"), NULL, &body, &len));
     ASSERT(body == NULL);
     harness_stop(h);
     PASS();
@@ -191,7 +191,7 @@ TEST allows_exactly_five_redirects(void) {
     ASSERT(h != NULL);
     char *body = NULL;
     size_t len = 0;
-    ASSERT_EQ(MT_OK, mt_sub_fetch_list(url_for("/chain_ok0"), &body, &len));
+    ASSERT_EQ(MT_OK, mt_sub_fetch_list(url_for("/chain_ok0"), NULL, &body, &len));
     ASSERT_STR_EQ("example.com\nexample.org", body);
     free(body);
     harness_stop(h);
@@ -203,7 +203,7 @@ TEST rejects_six_redirects(void) {
     ASSERT(h != NULL);
     char *body = NULL;
     size_t len = 0;
-    ASSERT_EQ(MT_ERR_LIMIT, mt_sub_fetch_list(url_for("/chain_over0"), &body, &len));
+    ASSERT_EQ(MT_ERR_LIMIT, mt_sub_fetch_list(url_for("/chain_over0"), NULL, &body, &len));
     ASSERT(body == NULL);
     harness_stop(h);
     PASS();
@@ -214,7 +214,7 @@ TEST non_2xx_is_proto_error(void) {
     ASSERT(h != NULL);
     char *body = NULL;
     size_t len = 0;
-    ASSERT_EQ(MT_ERR_PROTO, mt_sub_fetch_list(url_for("/notfound"), &body, &len));
+    ASSERT_EQ(MT_ERR_PROTO, mt_sub_fetch_list(url_for("/notfound"), NULL, &body, &len));
     ASSERT(body == NULL);
     harness_stop(h);
     PASS();
@@ -225,7 +225,7 @@ TEST oversized_body_is_limit_error(void) {
     ASSERT(h != NULL);
     char *body = NULL;
     size_t len = 0;
-    ASSERT_EQ(MT_ERR_LIMIT, mt_sub_fetch_list(url_for("/big"), &body, &len));
+    ASSERT_EQ(MT_ERR_LIMIT, mt_sub_fetch_list(url_for("/big"), NULL, &body, &len));
     ASSERT(body == NULL);
     harness_stop(h);
     PASS();
@@ -234,7 +234,7 @@ TEST oversized_body_is_limit_error(void) {
 TEST unsupported_scheme_is_inval(void) {
     char *body = NULL;
     size_t len = 0;
-    ASSERT_EQ(MT_ERR_INVAL, mt_sub_fetch_list("ftp://example.com/list.txt", &body, &len));
+    ASSERT_EQ(MT_ERR_INVAL, mt_sub_fetch_list("ftp://example.com/list.txt", NULL, &body, &len));
     ASSERT(body == NULL);
     PASS();
 }
@@ -242,7 +242,7 @@ TEST unsupported_scheme_is_inval(void) {
 TEST malformed_url_is_inval(void) {
     char *body = NULL;
     size_t len = 0;
-    ASSERT_EQ(MT_ERR_INVAL, mt_sub_fetch_list("not a url at all", &body, &len));
+    ASSERT_EQ(MT_ERR_INVAL, mt_sub_fetch_list("not a url at all", NULL, &body, &len));
     ASSERT(body == NULL);
     PASS();
 }
@@ -252,7 +252,7 @@ TEST connection_refused_is_io_error(void) {
      * distinctly from the protocol/limit/inval paths above. */
     char *body = NULL;
     size_t len = 0;
-    ASSERT_EQ(MT_ERR_IO, mt_sub_fetch_list("http://127.0.0.1:1/list", &body, &len));
+    ASSERT_EQ(MT_ERR_IO, mt_sub_fetch_list("http://127.0.0.1:1/list", NULL, &body, &len));
     ASSERT(body == NULL);
     PASS();
 }
@@ -262,12 +262,48 @@ TEST native_redirects_and_protocol_restrictions(void) {
     const char *paths[] = {"/redirect303", "/redirect307", "/redirect308", "/relative", "/file", "/ftp"};
     for (size_t i = 0; i < sizeof(paths)/sizeof(*paths); i++) {
         char *body = NULL; size_t len = 0;
-        ASSERT_EQ(i < 4 ? MT_OK : MT_ERR_INVAL, mt_sub_fetch_list(url_for(paths[i]), &body, &len));
+        ASSERT_EQ(i < 4 ? MT_OK : MT_ERR_INVAL, mt_sub_fetch_list(url_for(paths[i]), NULL, &body, &len));
         if (i < 4) { ASSERT_STR_EQ("example.com\nexample.org", body); }
         else { ASSERT(body == NULL); ASSERT_EQ(0u, len); }
         free(body);
     }
     harness_stop(h); PASS();
+}
+
+TEST explicit_interface_survives_redirects_and_hostname_resolution(void) {
+    harness_t *h = harness_start(); ASSERT(h);
+    const char *paths[] = {"/list", "/relative", "/chain_ok0"};
+    for (size_t i = 0; i < sizeof(paths) / sizeof(*paths); i++) {
+        char url[128]; snprintf(url, sizeof(url), "http://localhost:%d%s", TEST_PORT, paths[i]);
+        char *body = NULL; size_t len = 0;
+        ASSERT_EQ(MT_OK, mt_sub_fetch_list(url, "lo", &body, &len));
+        ASSERT_STR_EQ("example.com\nexample.org", body); free(body);
+    }
+    harness_stop(h); PASS();
+}
+
+TEST unavailable_device_never_falls_back_or_becomes_a_source_address(void) {
+    harness_t *h = harness_start(); ASSERT(h);
+    const char *names[] = {"mt-missing0", "127.0.0.1"};
+    for (size_t i = 0; i < sizeof(names) / sizeof(*names); i++) {
+        char *body = NULL; size_t len = 99;
+        ASSERT_EQ(MT_ERR_IO, mt_sub_fetch_list(url_for("/list"), names[i], &body, &len));
+        ASSERT(body == NULL); ASSERT_EQ(0u, len);
+    }
+    char *body = NULL; size_t len = 0;
+    ASSERT_EQ(MT_OK, mt_sub_fetch_list(url_for("/list"), "", &body, &len));
+    ASSERT_STR_EQ("example.com\nexample.org", body); free(body);
+    harness_stop(h); PASS();
+}
+
+TEST invalid_download_interface_is_rejected(void) {
+    const char *names[] = {"blackhole", ".", "..", "abcdefghijklmnop", "lo:1", "host!lo", "lo eth0", "../lo"};
+    for (size_t i = 0; i < sizeof(names) / sizeof(*names); i++) {
+        char *body = NULL; size_t len = 99;
+        ASSERT_EQ(MT_ERR_INVAL, mt_sub_fetch_list(url_for("/list"), names[i], &body, &len));
+        ASSERT(body == NULL); ASSERT_EQ(0u, len);
+    }
+    PASS();
 }
 
 GREATEST_MAIN_DEFS();
@@ -276,6 +312,9 @@ int main(int argc, char **argv) {
     mt_sub_fetch_global_init();
     GREATEST_MAIN_BEGIN();
     RUN_TEST(fetches_plain_200);
+    RUN_TEST(explicit_interface_survives_redirects_and_hostname_resolution);
+    RUN_TEST(unavailable_device_never_falls_back_or_becomes_a_source_address);
+    RUN_TEST(invalid_download_interface_is_rejected);
     RUN_TEST(native_redirects_and_protocol_restrictions);
     RUN_TEST(fetches_empty_body);
     RUN_TEST(follows_301_and_302);

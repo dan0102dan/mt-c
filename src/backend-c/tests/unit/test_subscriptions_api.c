@@ -801,11 +801,138 @@ TEST sparse_rule_edits_merge_only_changed_fields(void) {
     mt_config_clear(&loaded); harness_stop(h); PASS();
 }
 
+TEST download_interface_preview_and_creation_use_the_selected_device(void) {
+    harness_t *h = harness_start_mode(1); ASSERT(h);
+    char path[256], body[512];
+    cJSON *out = NULL;
+    snprintf(path, sizeof(path), "/api/v1/subscriptions/rules?url=%s&fetchInterface=lo&summary=true", stub_url("/list"));
+    ASSERT_EQ(200, do_request("GET", path, NULL, &out));
+    ASSERT_EQ(2, cJSON_GetObjectItemCaseSensitive(out, "count")->valueint);
+    cJSON_Delete(out);
+    snprintf(path, sizeof(path), "/api/v1/subscriptions/rules?url=%s&fetchInterface=mt-missing0", stub_url("/list"));
+    ASSERT_EQ(502, do_request("GET", path, NULL, NULL));
+    snprintf(path, sizeof(path), "/api/v1/subscriptions/rules?url=%s&fetchInterface=blackhole", stub_url("/list"));
+    ASSERT_EQ(400, do_request("GET", path, NULL, NULL));
+    snprintf(path, sizeof(path), "/api/v1/subscriptions/rules?url=%s&fetchInterface=%%00lo", stub_url("/list"));
+    ASSERT_EQ(400, do_request("GET", path, NULL, NULL));
+    snprintf(path, sizeof(path), "/api/v1/subscriptions/rules?url=%s&fetchInterface%%00=lo", stub_url("/list"));
+    ASSERT_EQ(400, do_request("GET", path, NULL, NULL));
+
+    snprintf(body, sizeof(body), "{\"id\":\"aabbccdd\",\"url\":\"%s\",\"fetchInterface\":\"mt-missing0\"}", stub_url("/list"));
+    ASSERT_EQ(502, do_request("POST", "/api/v1/subscriptions?fetch=true", body, NULL));
+    ASSERT_EQ(0u, mt_app_subscription_count(h->app));
+    /* The rule target is deliberately a pseudo-interface, independent of
+     * the real kernel device selected for the list download. */
+    snprintf(body, sizeof(body), "{\"id\":\"aabbccdd\",\"url\":\"%s\","
+        "\"interface\":\"blackhole\",\"fetchInterface\":\"lo\"}", stub_url("/list"));
+    ASSERT_EQ(200, do_request("POST", "/api/v1/subscriptions?fetch=true", body, &out));
+    cJSON *sub = cJSON_GetObjectItemCaseSensitive(out, "subscription");
+    ASSERT_STR_EQ("lo", jstr(sub, "fetchInterface"));
+    ASSERT_STR_EQ("blackhole", jstr(sub, "interface"));
+    ASSERT_EQ(2, cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(sub, "rules")));
+    cJSON_Delete(out);
+    ASSERT_EQ(200, do_request("GET", "/api/v1/system/config/snapshot", NULL, &out));
+    sub = cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(out, "config"), "subscriptions"), 0);
+    ASSERT_STR_EQ("lo", jstr(sub, "fetch_interface"));
+    ASSERT(!cJSON_HasObjectItem(sub, "fetchInterface"));
+    cJSON_Delete(out);
+    mt_config_t loaded; ASSERT_EQ(MT_OK, mt_config_init_defaults(&loaded));
+    ASSERT_EQ(MT_OK, mt_config_load_file(&loaded, h->save_path));
+    ASSERT_STR_EQ("lo", loaded.subscriptions[0]->fetch_iface);
+    ASSERT_STR_EQ("blackhole", loaded.subscriptions[0]->iface);
+    mt_config_clear(&loaded); harness_stop(h); PASS();
+}
+
+TEST saved_download_interface_retains_or_clears_explicitly(void) {
+    harness_t *h = harness_start_mode(1); ASSERT(h);
+    ASSERT_EQ(200, do_request("POST", "/api/v1/subscriptions",
+        "{\"id\":\"aabbccdd\",\"url\":\"https://example.com/list\",\"fetchInterface\":\"mt-missing0\"}", NULL));
+    /* Unavailable devices may be saved before a VPN is brought up. Older
+     * clients can save settings without accidentally clearing this field. */
+    const char *updates[] = {"", ",\"fetchInterface\":null", ",\"fetchInterface\":\"\""};
+    for (size_t i = 0; i < sizeof(updates) / sizeof(*updates); i++) {
+        char body[512];
+        snprintf(body, sizeof(body), "{\"subscriptions\":[{\"id\":\"aabbccdd\","
+            "\"url\":\"https://example.com/list\"%s,\"ruleChanges\":[]}]}", updates[i]);
+        ASSERT_EQ(200, do_request("PUT", "/api/v1/subscriptions", body, NULL));
+        cJSON *out = NULL;
+        ASSERT_EQ(200, do_request("GET", "/api/v1/subscriptions", NULL, &out));
+        cJSON *sub = cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(out, "subscriptions"), 0);
+        if (i < 2) { ASSERT_STR_EQ("mt-missing0", jstr(sub, "fetchInterface")); }
+        else { ASSERT(!cJSON_HasObjectItem(sub, "fetchInterface")); }
+        cJSON_Delete(out);
+        mt_config_t loaded; ASSERT_EQ(MT_OK, mt_config_init_defaults(&loaded));
+        ASSERT_EQ(MT_OK, mt_config_load_file(&loaded, h->save_path));
+        if (i < 2) { ASSERT_STR_EQ("mt-missing0", loaded.subscriptions[0]->fetch_iface); }
+        else { ASSERT(loaded.subscriptions[0]->fetch_iface == NULL); }
+        mt_config_clear(&loaded);
+    }
+    harness_stop(h); PASS();
+}
+
+TEST sync_download_interface_override_is_one_request_only(void) {
+    harness_t *h = harness_start_mode(1); ASSERT(h);
+    char body[512];
+    snprintf(body, sizeof(body), "{\"id\":\"aabbccdd\",\"url\":\"%s\",\"fetchInterface\":\"mt-missing0\"}", stub_url("/list"));
+    ASSERT_EQ(200, do_request("POST", "/api/v1/subscriptions", body, NULL));
+    ASSERT_EQ(502, do_request("POST", "/api/v1/subscriptions/aabbccdd/sync", NULL, NULL));
+    ASSERT_EQ(502, do_request("POST", "/api/v1/subscriptions/aabbccdd/sync", "{\"fetchInterface\":null}", NULL));
+    const char *overrides[] = {"lo", ""};
+    for (size_t i = 0; i < sizeof(overrides) / sizeof(*overrides); i++) {
+        snprintf(body, sizeof(body), "{\"fetchInterface\":\"%s\"}", overrides[i]);
+        cJSON *out = NULL;
+        ASSERT_EQ(200, do_request("POST", "/api/v1/subscriptions/aabbccdd/sync", body, &out));
+        ASSERT_EQ(2, cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(out, "rules")));
+        cJSON_Delete(out);
+        ASSERT_EQ(200, do_request("GET", "/api/v1/subscriptions", NULL, &out));
+        cJSON *sub = cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(out, "subscriptions"), 0);
+        ASSERT_STR_EQ("mt-missing0", jstr(sub, "fetchInterface"));
+        cJSON_Delete(out);
+        ASSERT_EQ(502, do_request("POST", "/api/v1/subscriptions/aabbccdd/sync", "{}", NULL));
+    }
+    mt_config_t loaded; ASSERT_EQ(MT_OK, mt_config_init_defaults(&loaded));
+    ASSERT_EQ(MT_OK, mt_config_load_file(&loaded, h->save_path));
+    ASSERT_STR_EQ("mt-missing0", loaded.subscriptions[0]->fetch_iface);
+    ASSERT_EQ(2u, loaded.subscriptions[0]->n_rules);
+    mt_config_clear(&loaded); harness_stop(h); PASS();
+}
+
+TEST invalid_download_interfaces_reject_before_mutation_or_fetch(void) {
+    harness_t *h = harness_start_mode(1); ASSERT(h);
+    ASSERT_EQ(200, do_request("POST", "/api/v1/subscriptions",
+        "{\"id\":\"aabbccdd\",\"url\":\"https://example.com/list\",\"fetchInterface\":\"lo\"}", NULL));
+    const char *invalid[] = {"123", "true", "{}", "[]", "\"blackhole\"", "\"host!lo\"", "\"lo eth0\"", "\"abcdefghijklmnop\"", "\"..\"", "\"\\u0000lo\"", "\"lo\\u0000bad\""};
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(*invalid); i++) {
+        char body[512];
+        snprintf(body, sizeof(body), "{\"url\":\"https://example.com/list\",\"fetchInterface\":%s}", invalid[i]);
+        ASSERT_EQ(400, do_request("POST", "/api/v1/subscriptions", body, NULL));
+        ASSERT_EQ(400, do_request("POST", "/api/v1/subscriptions?fetch=true", body, NULL));
+        ASSERT_EQ(400, do_request("POST", "/api/v1/subscriptions/aabbccdd/sync", body, NULL));
+        snprintf(body, sizeof(body), "{\"subscriptions\":[{\"id\":\"aabbccdd\","
+            "\"url\":\"https://example.com/list\",\"fetchInterface\":%s}]}", invalid[i]);
+        ASSERT_EQ(400, do_request("PUT", "/api/v1/subscriptions", body, NULL));
+    }
+    cJSON *out = NULL;
+    ASSERT_EQ(200, do_request("GET", "/api/v1/subscriptions", NULL, &out));
+    cJSON *subs = cJSON_GetObjectItemCaseSensitive(out, "subscriptions");
+    ASSERT_EQ(1, cJSON_GetArraySize(subs));
+    ASSERT_STR_EQ("lo", jstr(cJSON_GetArrayItem(subs, 0), "fetchInterface"));
+    cJSON_Delete(out);
+    mt_config_t loaded; ASSERT_EQ(MT_OK, mt_config_init_defaults(&loaded));
+    ASSERT_EQ(MT_OK, mt_config_load_file(&loaded, h->save_path));
+    ASSERT_STR_EQ("lo", loaded.subscriptions[0]->fetch_iface);
+    mt_config_clear(&loaded); harness_stop(h); PASS();
+}
+
 GREATEST_MAIN_DEFS();
 
 int main(int argc, char **argv) {
     mt_sub_fetch_global_init();
     GREATEST_MAIN_BEGIN();
+    RUN_TEST(download_interface_preview_and_creation_use_the_selected_device);
+    RUN_TEST(saved_download_interface_retains_or_clears_explicitly);
+    RUN_TEST(sync_download_interface_override_is_one_request_only);
+    RUN_TEST(invalid_download_interfaces_reject_before_mutation_or_fetch);
     RUN_TEST(persistence_failure_returns_applied_baseline_for_retry);
     RUN_TEST(subscription_priority_survives_fetch_sync_compact_save_and_reload);
     RUN_TEST(invalid_subscription_priorities_do_not_change_live_or_persisted_state);
