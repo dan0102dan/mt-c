@@ -2484,6 +2484,15 @@ Currently produces only `.ipk` (OpenWrt ≤24.10, opkg); `.apk` (OpenWrt
 expansion to the remaining package archs and Entware's non-Keenetic
 targets.
 
+**2026-12-04 source-download follow-up:** OpenWrt 25.12.5
+`aarch64_cortex-a53` job [145319632418](https://github.com/dan0102dan/mt-c/actions/runs/47409459119/job/145319632418)
+failed before the daemon build: the generated `libcjson-1.7.18.tar.zst`
+was absent from OpenWrt mirrors, then the upstream git clone returned
+HTTP 403. The SDK recipe now downloads the same `v1.7.18` release from
+GitHub codeload with a fixed SHA-256, using the archive's `cJSON-1.7.18`
+build directory. Its `cJSON.c`, `cJSON.h` and `LICENSE` match the original
+tag's git blobs. The cJSON version and private static library are unchanged.
+
 ## D-51: Expand CI to the remaining Entware and OpenWrt package archs
 
 **Status: accepted, expect substantial iteration.** With D-50's three
