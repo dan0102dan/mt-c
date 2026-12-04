@@ -737,11 +737,17 @@
 
   nav {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
+    gap: 0.5rem;
     width: 100%;
     max-width: 1000px;
     position: relative;
+  }
+
+  .header-settings {
+    margin-left: auto;
   }
 
   .nav-left {

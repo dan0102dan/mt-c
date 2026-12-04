@@ -346,7 +346,14 @@ test("one hosts address field detects IPv4 and replaces it with IPv6 only on exp
   await address.fill("fd12:3456:789a:");
   await expect(address).toHaveValue("fd12:3456:789a:");
   await expect(address).toHaveAttribute("aria-invalid", "true");
-  await expect(save).toBeDisabled();
+  // Invalid dirty forms keep Save clickable so it can reveal the error;
+  // data-save-blocked distinguishes that action from a permitted write.
+  await expect(save).toHaveAttribute("data-save-blocked", "true");
+  await expect(save).toBeEnabled();
+  await save.click();
+  await expect(address).toBeFocused();
+  await expect(address).toHaveValue("fd12:3456:789a:");
+  expect(state.groupWrites).toHaveLength(1);
   await address.press("Home");
   await address.press("Delete");
   await expect(address).toHaveValue("d12:3456:789a:");
@@ -355,6 +362,7 @@ test("one hosts address field detects IPv4 and replaces it with IPv6 only on exp
   expect(state.groups[0].ipv4).toBe("192.168.1.10");
   await address.fill("fd12:3456:789a::10");
   await expect(address).toHaveAttribute("aria-invalid", "false");
+  await expect(save).not.toHaveAttribute("data-save-blocked", "true");
   await expect(save).toBeEnabled();
   await save.click();
   await expect.poll(() => state.groupWrites.length).toBe(2);

@@ -878,7 +878,7 @@ mt_err_t mt_config_load_buffer(mt_config_t *cfg, const char *buf, size_t len)
             version = version_owned;
         }
     }
-    if (strncmp(version, "0.", 2) != 0) {
+    if (root == NULL || strncmp(version, "0.", 2) != 0) {
         err = MT_ERR_STATE; /* ErrConfigUnsupportedVersion */
         goto out;
     }
