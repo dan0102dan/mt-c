@@ -62,7 +62,9 @@ Existing aliases from other text dialects (`HOST`, `HOST-SUFFIX`,
 `HOST-KEYWORD`, `IP6-CIDR`) still import. Previously reserved `FINAL` and
 `INCLUDE` are skipped; they are not counted as Mihomo rule names.
 
-An unknown name inside an already identified typed source is skipped whole.
+An unknown comma-prefixed record inside an already identified typed source
+is skipped whole. Bare domain, wildcard and IP rules on their own lines are
+imported alongside typed records using legacy type inference.
 Auto-detection cannot unambiguously distinguish a future, unlisted rule name
 from a valid legacy single-label hostname. Therefore no claim is made about
 all future upstream names. When Mihomo adds a new parser case, update both

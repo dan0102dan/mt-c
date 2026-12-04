@@ -1,6 +1,7 @@
 /* Ports the corpus from src/backend/subscriptions/{parse,validate}_test.go */
 #include "greatest.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #include "magitrickle/subparse.h"
@@ -47,6 +48,101 @@ TEST parse_dedup_and_comments(void)
         mt_sub_rule_free(rules[i]);
     }
     free(rules);
+    PASS();
+}
+
+TEST mixed_subscription_refresh_keeps_bare_domains(void)
+{
+    const char list[] =
+        "cluster.wtf\n"
+        "#\n"
+        "elevenmusic.io\n"
+        "#\n"
+        "xda-developers.com\n"
+        "xdaimages.com\n"
+        "#\n"
+        "notion.so\n"
+        "notion.com\n"
+        "notionusercontent.com\n"
+        "#\n"
+        "linuxiac.com\n"
+        "linuxiac.b-cdn.net\n"
+        "#cdn.shortpixel.ai\n"
+        "#\n"
+        "devart.com";
+    const char *expected[] = {
+        "cluster.wtf", "elevenmusic.io", "xda-developers.com", "xdaimages.com",
+        "notion.so", "notion.com", "notionusercontent.com", "linuxiac.com",
+        "linuxiac.b-cdn.net", "devart.com",
+    };
+    mt_sub_rule_t **old = NULL, **fresh = NULL;
+    size_t n_old = 0, n_fresh = 0;
+    ASSERT_EQ(MT_OK, mt_sub_parse_rules(list, &old, &n_old));
+    ASSERT_EQ(10u, (unsigned)n_old);
+    for (size_t i = 0; i < n_old; i++) {
+        ASSERT_STR_EQ(expected[i], old[i]->rule);
+        ASSERT_STR_EQ(MT_RULE_NAMESPACE, old[i]->type);
+    }
+
+    /* Refreshing a formerly untyped source must preserve user overrides. */
+    old[0]->enable = false;
+    ASSERT_EQ(MT_OK, mt_strset(&old[0]->type, MT_RULE_DOMAIN));
+    char mixed[sizeof(list) + sizeof("\nDOMAIN, flathub.org")];
+    snprintf(mixed, sizeof(mixed), "%s\nDOMAIN, flathub.org", list);
+    ASSERT_EQ(MT_OK, mt_sub_refresh_rules(mixed, old, n_old, &fresh, &n_fresh));
+    ASSERT_EQ(11u, (unsigned)n_fresh);
+    for (size_t i = 0; i < n_old; i++) {
+        ASSERT_STR_EQ(expected[i], fresh[i]->rule);
+        ASSERT_STR_EQ(old[i]->type, fresh[i]->type);
+        ASSERT(mt_id_equal(old[i]->id, fresh[i]->id));
+        ASSERT_EQ(old[i]->enable, fresh[i]->enable);
+    }
+    ASSERT_STR_EQ("DOMAIN,flathub.org", fresh[10]->rule);
+    ASSERT_STR_EQ("flathub.org", mt_sub_rule_pattern(fresh[10]->rule));
+    ASSERT_STR_EQ(MT_RULE_DOMAIN, fresh[10]->type);
+    ASSERT(fresh[10]->enable);
+    mt_sub_rules_free(fresh, n_fresh);
+    mt_sub_rules_free(old, n_old);
+    PASS();
+}
+
+TEST mixed_subscription_preserves_record_boundaries(void)
+{
+    const char *list =
+        "\xef\xbb\xbf# comment\r\n"
+        "DOMAIN,Example.com\r\n"
+        "  example.com  \r\n"
+        "GEOIP,CN\r\n"
+        "UNKNOWN-TYPE,8.8.8.8/24\r\n"
+        "DOMAIN,invalid..com\r\n"
+        "AND,((DOMAIN,ignored.com),(NETWORK,UDP))\r\n"
+        "DOMAIN\r\n"
+        "rules:\r\n"
+        "; ignored.com\r\n"
+        "// ignored.com\r\n"
+        "*.wild.example.net\r\n"
+        "192.0.2.0/24\r\n"
+        "2001:db8::/32\r\n"
+        "DOMAIN-REGEX,^a[0-9]{1,3}\\.example\\.com$\r\n"
+        "example.com\r\n"
+        "after.example";
+    const char *expected[] = {
+        "DOMAIN,example.com", "example.com", "*.wild.example.net", "192.0.2.0/24",
+        "2001:db8::/32", "DOMAIN-REGEX,^a[0-9]{1,3}\\.example\\.com$", "after.example",
+    };
+    const char *types[] = {
+        MT_RULE_DOMAIN, MT_RULE_NAMESPACE, MT_RULE_WILDCARD, MT_RULE_SUBNET,
+        MT_RULE_SUBNET6, MT_RULE_REGEX, MT_RULE_NAMESPACE,
+    };
+    mt_sub_rule_t **rules = NULL;
+    size_t n = 0;
+    ASSERT_EQ(MT_OK, mt_sub_parse_rules(list, &rules, &n));
+    ASSERT_EQ(sizeof(expected) / sizeof(expected[0]), n);
+    for (size_t i = 0; i < n; i++) {
+        ASSERT_STR_EQ(expected[i], rules[i]->rule);
+        ASSERT_STR_EQ(types[i], rules[i]->type);
+    }
+    mt_sub_rules_free(rules, n);
     PASS();
 }
 
@@ -153,6 +249,8 @@ int main(int argc, char **argv)
     GREATEST_MAIN_BEGIN();
     RUN_TEST(type_detection);
     RUN_TEST(parse_dedup_and_comments);
+    RUN_TEST(mixed_subscription_refresh_keeps_bare_domains);
+    RUN_TEST(mixed_subscription_preserves_record_boundaries);
     RUN_TEST(refresh_preserves_existing_overrides);
     RUN_TEST(same_rules_ignores_order);
     RUN_TEST(is_due_logic);

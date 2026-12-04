@@ -312,7 +312,8 @@ static bool canceled(const atomic_bool *cancel) {
 
 /* Reserve explicit rule records, not comma-separated legacy host lists.
  * Unsupported records must never become e.g. a namespace named PROCESS-NAME.
- * A recognized typed record selects whole-line parsing for the entire source. */
+ * A recognized typed record selects whole-line parsing for comma-containing
+ * lines. Unambiguous bare rules can coexist with typed records. */
 static bool looks_typed(const char *s, size_t len)
 {
     if (typed_rule(s, len)) { return true; }
@@ -546,16 +547,25 @@ mt_err_t mt_sub_parse_rules_cancel(const char *list, mt_sub_rule_t ***out_rules,
             char *text = trim(line);
             if (*text && !line_comment(text)) {
                 if (strlen(text) > MT_SUB_MAX_LINE_BYTES) { err = MT_ERR_LIMIT; break; }
-                const char *type = NULL;
-                err = canonical_typed_record(text, canonical, sizeof(canonical), &type);
-                if (err == MT_ERR_INVAL) {
-                    /* Unsupported or malformed record: silently skip the WHOLE
-                     * line, never reinterpret its payload through legacy parsing.
-                     * Resource limits, allocation failure and cancellation still
-                     * abort without publishing an incomplete working result. */
-                    err = MT_OK;
-                } else if (err == MT_OK) {
-                    err = append_parsed_rule(&state, canonical, type);
+                if (!strchr(text, ',') &&
+                    !looks_typed(text, strlen(text)) &&
+                    (is_valid_wildcard(text) || is_valid_subnet(text) || is_valid_subnet6(text))) {
+                    /* Preserve bare domain, wildcard and IP rule identities and
+                     * legacy type inference in mixed lists. Do not treat arbitrary
+                     * non-record text as a regex just because PCRE2 accepts it. */
+                    err = append_parsed_rule(&state, text, NULL);
+                } else {
+                    const char *type = NULL;
+                    err = canonical_typed_record(text, canonical, sizeof(canonical), &type);
+                    if (err == MT_ERR_INVAL) {
+                        /* Unsupported or malformed record: silently skip the WHOLE
+                         * line, never reinterpret its payload through legacy parsing.
+                         * Resource limits, allocation failure and cancellation still
+                         * abort without publishing an incomplete working result. */
+                        err = MT_OK;
+                    } else if (err == MT_OK) {
+                        err = append_parsed_rule(&state, canonical, type);
+                    }
                 }
                 if (err != MT_OK) { break; }
             }

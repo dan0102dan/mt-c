@@ -64,7 +64,11 @@ the interface/profile/priority from the mt-c subscription take precedence.
 recognized typed source, malformed records (including empty wildcard/keyword
 patterns), unsupported flags and non-record lines are skipped **as whole
 lines**. Their payloads and nested conditions never fall back to legacy
-comma tokenization. Compatible records before and after them are imported;
+comma tokenization. Mixed sources can also contain bare domains, wildcards
+and IP addresses/subnets on separate lines, with unchanged legacy type
+inference and source identities. Use `DOMAIN-REGEX` for regex expressions in
+mixed sources; comma-separated legacy lists remain supported in legacy-only
+sources. Compatible records before and after skipped lines are imported;
 there are no per-record warnings, UI notices, counters or error responses.
 
 A source containing only skipped records successfully produces an empty list.
