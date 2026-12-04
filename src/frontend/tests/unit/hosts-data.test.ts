@@ -10,6 +10,7 @@ import {
   hostGroupsSnapshot,
   hostGroupToEditor,
   hostGroupValidationError,
+  hostRuleKey,
   HostsDataError,
   hostSubscriptionsSnapshot,
   hostSubscriptionToEditor,
@@ -17,6 +18,7 @@ import {
   isHostSubscriptionConflict,
   normalizeHostAddress,
   normalizeHostDomain,
+  normalizeHostPattern,
   parseHostGroupImport,
   parseHostsText,
   readHostGroups,
@@ -24,6 +26,7 @@ import {
   validHostDomain,
   validHostIPv4,
   validHostIPv6,
+  validHostRulePattern,
   validHostsUrl,
   type HostGroup,
   type HostSubscription,
@@ -162,12 +165,64 @@ Deno.test("hosts names are exact normalized ASCII names with DNS label limits", 
     "-bad.example",
     "bad-.example",
     "пример.рф",
+    "K.example",
     "https://example.com",
     "example.com/path",
     `${"a".repeat(64)}.org`,
     `${"a".repeat(63)}.${"a".repeat(63)}.${"a".repeat(63)}.${"a".repeat(63)}`,
   ])
     assert(!validHostDomain(name), name);
+});
+
+Deno.test("manual hosts patterns use four DNS types and preserve PCRE syntax", () => {
+  assert.equal(normalizeHostPattern(" Example.ORG. ", "namespace"), "example.org");
+  assert.equal(normalizeHostPattern(" API?.EXAMPLE.* ", "wildcard"), "api?.example.*");
+  assert.equal(normalizeHostPattern("*.Example.org.", "wildcard"), "*.example.org.");
+  const expression = "(?i)\\AAPI\\D{1,3}#Example\\.\\z";
+  assert.equal(normalizeHostPattern(` \t${expression}\r\n`, "regex"), expression);
+  assert.equal(normalizeHostPattern("^Example.", "regex"), "^Example.");
+  assert.equal(normalizeHostPattern("\u00a0Example\u00a0", "regex"), "\u00a0Example\u00a0");
+  for (const type of ["domain", "namespace"]) {
+    assert(validHostRulePattern(" Example.ORG. ", type));
+    assert(!validHostRulePattern("example.org..", type));
+  }
+  assert(validHostRulePattern("*.Example.ORG", "wildcard"));
+  assert(validHostRulePattern(expression, "regex"));
+  assert(validHostRulePattern("a*+", "regex"));
+  // PCRE compilation belongs to the backend, including rejection of bad syntax.
+  assert(validHostRulePattern("[", "regex"));
+  for (const pattern of [".example.org", "*.example.org", "bad-.example"])
+    assert(!validHostRulePattern(pattern, "namespace"), pattern);
+  for (const pattern of [".example.org", "*.example.org.", "**.org", "a..b", "@mtc:test", "K.*"])
+    assert(!validHostRulePattern(pattern, "wildcard"), pattern);
+  for (const type of ["subnet", "subnet6", "other"])
+    assert(!validHostRulePattern("example.org", type));
+  assert(!validHostRulePattern("abc\0def", "regex"));
+});
+
+Deno.test("manual hosts pattern limits count raw UTF-8 bytes before ASCII trimming", () => {
+  const name = ["a".repeat(63), "b".repeat(63), "c".repeat(63), "d".repeat(61)].join(".");
+  assert.equal(name.length, 253);
+  for (const type of ["domain", "namespace"]) {
+    assert(validHostRulePattern(` ${name}.`, type));
+    assert(!validHostRulePattern(`  ${name}.`, type));
+  }
+  assert(validHostRulePattern("a".repeat(4096), "wildcard"));
+  assert(!validHostRulePattern(` ${"a".repeat(4096)}`, "wildcard"));
+  assert(validHostRulePattern("é".repeat(2048), "regex"));
+  assert(!validHostRulePattern(`${"é".repeat(2048)} `, "regex"));
+});
+
+Deno.test("hosts duplicate identities combine type and canonical pattern", () => {
+  const value = group();
+  value.rules.push({ ...value.rules[0], id: "a1000002", type: "namespace" });
+  value.rules.push({ ...value.rules[0], id: "a1000003", type: "regex", rule: "\\D" });
+  value.rules.push({ ...value.rules[0], id: "a1000004", type: "regex", rule: "\\d" });
+  assert.equal(hostGroupValidationError(value), undefined);
+  assert.notEqual(hostRuleKey(value.rules[0]), hostRuleKey(value.rules[1]));
+  assert.notEqual(hostRuleKey(value.rules[2]), hostRuleKey(value.rules[3]));
+  value.rules.push({ ...value.rules[0], id: "a1000005", rule: " MY.TELEGRAM.ORG. " });
+  assert.match(hostGroupValidationError(value)!, /Duplicate hosts rule/);
 });
 
 Deno.test(
@@ -200,7 +255,10 @@ Deno.test("group hosts import preserves each domain's address families", () => {
     {
       ipv4: "149.154.167.220",
       ipv6: "",
-      domains: ["my.telegram.org", "desktop.telegram.org"],
+      rules: [
+        { type: "domain", rule: "my.telegram.org" },
+        { type: "domain", rule: "desktop.telegram.org" },
+      ],
     },
   );
   assert.deepEqual(
@@ -211,7 +269,7 @@ Deno.test("group hosts import preserves each domain's address families", () => {
     {
       ipv4: "192.168.1.10",
       ipv6: "fd12:3456:789a::10",
-      domains: ["nas.home.arpa"],
+      rules: [{ type: "domain", rule: "nas.home.arpa" }],
     },
   );
   assert.throws(
@@ -227,6 +285,41 @@ Deno.test("group hosts import preserves each domain's address families", () => {
     /do not match/,
   );
 });
+
+Deno.test(
+  "manual pattern imports keep the selected type and regex commas, hashes and escapes",
+  () => {
+    const current = { ipv4: "192.0.2.1", ipv6: "" };
+    assert.deepEqual(
+      parseHostGroupImport("Example.org.,EXAMPLE.org\nother.org", current, "namespace"),
+      {
+        ...current,
+        rules: [
+          { type: "namespace", rule: "example.org" },
+          { type: "namespace", rule: "other.org" },
+        ],
+      },
+    );
+    assert.deepEqual(
+      parseHostGroupImport("*.EXAMPLE.org\n*.example.org", current, "wildcard").rules,
+      [{ type: "wildcard", rule: "*.example.org" }],
+    );
+    const expressions = ["(?-i)^API\\D{1,3}#Example\\.$", "(?#comment)Foo\\S+", "^Example."];
+    assert.deepEqual(parseHostGroupImport(expressions.join("\n"), current, "regex"), {
+      ...current,
+      rules: expressions.map((rule) => ({ rule, type: "regex" })),
+    });
+    assert.deepEqual(parseHostGroupImport("192.0.2.1 Example.org # hosts", current, "regex"), {
+      ...current,
+      rules: [{ type: "domain", rule: "example.org" }],
+    });
+    assert.throws(
+      () => parseHostGroupImport("good.org\n.bad.org", current, "namespace"),
+      (error: unknown) => error instanceof HostsDataError && error.line === 2,
+    );
+    assert.throws(() => parseHostGroupImport("*.example.org.", current, "wildcard"), /valid hosts/);
+  },
+);
 
 Deno.test(
   "hosts payloads isolate routing fields, normalize values and leave drafts untouched",
@@ -249,7 +342,47 @@ Deno.test(
     assert(!("interface" in payload));
     assert(!("profile" in payload));
     editor.rules[0].type = "namespace";
-    assert.throws(() => buildHostGroups([editor]), /exact domain/);
+    assert.equal(buildHostGroups([editor])[0].rules[0].type, "namespace");
+    editor.rules[0].type = "subnet";
+    assert.throws(() => buildHostGroups([editor]), /Unsupported hosts rule type/);
+  },
+);
+
+Deno.test(
+  "typed hosts drafts and payloads round-trip without lowering regex or downgrading types",
+  () => {
+    const value = group();
+    value.rules = [
+      { ...value.rules[0], type: "namespace", rule: " Example.ORG. " },
+      { id: "a1000002", name: "", type: "wildcard", rule: " *.EXAMPLE.ORG ", enable: true },
+      { id: "a1000003", name: "", type: "regex", rule: " (?i)\\AAPI\\D{1,3}\\. ", enable: false },
+    ];
+    const editor = hostGroupToEditor(value);
+    assert.deepEqual(hostGroupsSnapshot([editor]), [value]);
+    assert.deepEqual(decodeHostsConfig({ groups: [value], subscriptions: [] }).groups, [value]);
+    const expected = [
+      { ...value.rules[0], rule: "example.org" },
+      { ...value.rules[1], rule: "*.example.org" },
+      { ...value.rules[2], rule: "(?i)\\AAPI\\D{1,3}\\." },
+    ];
+    const payload = buildHostGroups([editor]);
+    assert.deepEqual(payload[0].rules, expected);
+    assert.deepEqual(readHostGroups(payload)[0].rules, expected);
+    assert.deepEqual(editor.rules, value.rules);
+
+    const legacy = group();
+    const { type: _type, ...oldRule } = legacy.rules[0];
+    assert.equal(
+      decodeHostsConfig({ groups: [{ ...legacy, rules: [oldRule] }], subscriptions: [] }).groups[0]
+        .rules[0].type,
+      "domain",
+    );
+    assert.throws(() =>
+      decodeHostsConfig({
+        groups: [{ ...legacy, rules: [{ ...oldRule, type: "subnet" }] }],
+        subscriptions: [],
+      }),
+    );
   },
 );
 

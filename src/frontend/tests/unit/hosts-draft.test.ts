@@ -74,6 +74,23 @@ Deno.test(
   },
 );
 
+Deno.test("late hosts type and regex edits survive a canonical group save", () => {
+  const submitted = [
+    {
+      id: "10000001",
+      rules: [{ id: "20000001", type: "domain", rule: "EXAMPLE.ORG.", enable: true }],
+    },
+  ];
+  const current = structuredClone(submitted);
+  current[0].rules[0].type = "regex";
+  current[0].rules[0].rule = "(?-i)API\\D{1,3}#Example\\.";
+  const confirmed = structuredClone(submitted);
+  confirmed[0].rules[0].rule = "example.org";
+  assert.deepEqual(retainHostsDraft(submitted, current, confirmed), current);
+  assert.equal(confirmed[0].rules[0].type, "domain");
+  assert.equal(confirmed[0].rules[0].rule, "example.org");
+});
+
 Deno.test(
   "a late edit to a blank group row survives the server dropping the submitted blank row",
   () => {

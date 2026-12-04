@@ -12,7 +12,7 @@
 
 void mt_hosts_rule_free(mt_hosts_rule_t *r) {
     if (!r) { return; }
-    free(r->name); free(r->rule); free(r);
+    free(r->name); free(r->type); free(r->rule); free(r);
 }
 void mt_hosts_group_free(mt_hosts_group_t *g) {
     if (!g) { return; }
@@ -143,16 +143,22 @@ static mt_err_t parse_group(const cJSON *j, mt_hosts_group_t **out, mt_lookup_t 
         mt_hosts_rule_t *r = calloc(1, sizeof(*r));
         if (!r) { err = MT_ERR_NOMEM; break; }
         g->rules[g->n_rules++] = r;
-        const cJSON *type = field(item, "type");
-        if (!object_valid(item) || (type && (!cJSON_IsString(type) || strcmp(type->valuestring, MT_RULE_DOMAIN)))) { err = MT_ERR_INVAL; break; }
+        if (!object_valid(item)) { err = MT_ERR_INVAL; break; }
         err = id_value(item, &r->id, ids);
         if (err == MT_OK) { err = string_value(item, "name", &r->name, "", 255, false); }
-        if (err == MT_OK) { err = string_value(item, "rule", &r->rule, NULL, 255, true); }
-        if (err == MT_OK) { err = mt_hosts_normalize_domain(&r->rule); }
+        if (err == MT_OK) { err = string_value(item, "type", &r->type, MT_RULE_DOMAIN, 9, true); }
+        if (err == MT_OK) { err = string_value(item, "rule", &r->rule, NULL, MT_HOSTS_MAX_PATTERN_BYTES, true); }
+        if (err == MT_OK) { err = mt_hosts_normalize_rule(r->type, &r->rule); }
         if (err == MT_OK) { err = boolean_value(item, "enable", &r->enable, false); }
         if (err == MT_OK) {
             bool inserted = false;
-            err = mt_lookup_put(&domains, r->rule, strlen(r->rule), 0, &inserted);
+            /* A pattern's type is part of its identity: domain and namespace
+             * with the same spelling have different matching semantics. */
+            char key[MT_HOSTS_MAX_PATTERN_BYTES + sizeof(MT_RULE_NAMESPACE)];
+            size_t type_len = strlen(r->type) + 1, rule_len = strlen(r->rule);
+            memcpy(key, r->type, type_len);
+            memcpy(key + type_len, r->rule, rule_len);
+            err = mt_lookup_put(&domains, key, type_len + rule_len, 0, &inserted);
             if (err == MT_OK && !inserted) { err = MT_ERR_EXIST; }
         }
     }
@@ -257,7 +263,7 @@ mt_err_t mt_hosts_config_parse_json(const cJSON *j, mt_hosts_config_t *out,
     mt_lookup_clear(&ids);
     if (err == MT_OK) { err = mt_hosts_config_check_limits(out); }
     if (err != MT_OK) {
-        if (message && size) { snprintf(message, size, "Invalid domain addresses: check IDs, names, exact domains, IPv4/IPv6 addresses and duplicate records"); }
+        if (message && size) { snprintf(message, size, "Invalid domain addresses: check IDs, names, rule types/patterns, IPv4/IPv6 addresses and duplicate records"); }
         mt_hosts_config_clear(out); return err;
     }
     out->present = true; return MT_OK;
@@ -277,7 +283,7 @@ static cJSON *group_json(const mt_hosts_group_t *g) {
         const mt_hosts_rule_t *r = g->rules[i]; cJSON *row = cJSON_CreateObject();
         if (!row || !cJSON_AddItemToArray(rules, row)) { cJSON_Delete(row); goto fail; }
         if (!add_id(row, r->id) || !cJSON_AddStringToObject(row, "name", r->name ? r->name : "") ||
-            !cJSON_AddStringToObject(row, "type", "domain") || !cJSON_AddStringToObject(row, "rule", r->rule) ||
+            !cJSON_AddStringToObject(row, "type", r->type ? r->type : MT_RULE_DOMAIN) || !cJSON_AddStringToObject(row, "rule", r->rule) ||
             !cJSON_AddBoolToObject(row, "enable", r->enable)) { goto fail; }
     }
     return j;

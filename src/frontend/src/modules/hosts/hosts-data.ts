@@ -1,11 +1,11 @@
 import {
   array,
   boolean,
-  literal,
   number,
   object,
   optional,
   parse,
+  picklist,
   pipe,
   regex,
   string,
@@ -19,12 +19,21 @@ import {
   DEFAULT_SUBSCRIPTION_PRIORITY,
   isValidPriority,
 } from "../../utils/priority";
+import { isValidWildcard } from "../../utils/rule-validators";
+
+export const HOST_RULE_TYPES = ["domain", "namespace", "wildcard", "regex"] as const;
+export type HostRuleType = (typeof HOST_RULE_TYPES)[number];
+export const HOST_RULE_PATTERN_MAX_BYTES = 4096;
+
+export function isHostRuleType(value: string): value is HostRuleType {
+  return HOST_RULE_TYPES.some((type) => type === value);
+}
 
 const IdSchema = pipe(string(), regex(/^[0-9a-f]{8}$/));
 const HostRuleSchema = object({
   id: IdSchema,
   name: optional(string(), ""),
-  type: literal("domain"),
+  type: optional(picklist(HOST_RULE_TYPES), "domain"),
   rule: string(),
   enable: boolean(),
 });
@@ -114,9 +123,11 @@ export function decodeHostsConfig(value: unknown): HostsConfig {
 }
 
 const byteLength = (value: string) => new TextEncoder().encode(value).length;
+const asciiLower = (value: string) => value.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+const trimPattern = (value: string) => value.replace(/^[\t-\r ]+|[\t-\r ]+$/g, "");
 
 export function normalizeHostDomain(value: string) {
-  return value.trim().toLowerCase().replace(/\.$/, "");
+  return asciiLower(trimPattern(value)).replace(/\.$/, "");
 }
 
 export function validHostDomain(value: string) {
@@ -131,6 +142,29 @@ export function validHostDomain(value: string) {
           label.length > 0 && label.length <= 63 && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label),
       )
   );
+}
+
+export function normalizeHostPattern(value: string, type: string) {
+  if (type === "domain" || type === "namespace") return normalizeHostDomain(value);
+  const pattern = trimPattern(value);
+  return type === "wildcard" ? asciiLower(pattern) : pattern;
+}
+
+export function hostRuleKey(rule: Pick<Rule, "type" | "rule">) {
+  return `${rule.type}\n${normalizeHostPattern(rule.rule, rule.type)}`;
+}
+
+export function validHostRulePattern(value: string, type: string) {
+  if (!isHostRuleType(type)) return false;
+  const maxBytes = type === "domain" || type === "namespace" ? 255 : HOST_RULE_PATTERN_MAX_BYTES;
+  if (byteLength(value) > maxBytes) return false;
+  if (type === "domain" || type === "namespace") return validHostDomain(value);
+  const pattern = normalizeHostPattern(value, type);
+  if (!pattern || pattern.includes("\0")) return false;
+  if (type === "wildcard") return isValidWildcard(pattern);
+  // The backend compiles PCRE2. JavaScript RegExp rejects valid PCRE patterns
+  // such as (?i), possessive quantifiers and \A, so it cannot validate this type.
+  return true;
 }
 
 export function validHostIPv4(value: string) {
@@ -194,6 +228,13 @@ function nameError(name: string, required: boolean) {
   return (required && !name.trim()) || byteLength(name.trim()) > 255;
 }
 
+export function hostRuleValidationError(rule: Pick<Rule, "name" | "type" | "rule">) {
+  if (!isHostRuleType(rule.type)) return "Unsupported hosts rule type";
+  if (!rule.name.trim() && !normalizeHostPattern(rule.rule, rule.type)) return;
+  if (nameError(rule.name, false)) return "Rule name is longer than 255 bytes";
+  if (!validHostRulePattern(rule.rule, rule.type)) return "Enter a valid hosts rule pattern";
+}
+
 export function hostGroupValidationError(group: HostGroup | HostGroupEditor): string | undefined {
   if (nameError(group.name, true)) return "Enter a group name of up to 255 bytes";
   if (!isValidPriority(group.priority)) return "Invalid priority";
@@ -201,14 +242,14 @@ export function hostGroupValidationError(group: HostGroup | HostGroupEditor): st
   if (!group.ipv4.trim() && !group.ipv6.trim()) return "Enter at least one IPv4 or IPv6 address";
   if (group.ipv4.trim() && !validHostIPv4(group.ipv4)) return "Enter a valid IPv4 address";
   if (group.ipv6.trim() && !validHostIPv6(group.ipv6)) return "Enter a valid IPv6 address";
-  const domains = new Set<string>();
+  const patterns = new Set<string>();
   for (const rule of group.rules) {
-    if (!rule.name.trim() && !rule.rule.trim()) continue;
-    if (nameError(rule.name, false)) return "Rule name is longer than 255 bytes";
-    if (rule.type !== "domain" || !validHostDomain(rule.rule)) return "Enter an exact domain name";
-    const domain = normalizeHostDomain(rule.rule);
-    if (domains.has(domain)) return "Duplicate domain in a group";
-    domains.add(domain);
+    const error = hostRuleValidationError(rule);
+    if (error) return error;
+    if (!rule.name.trim() && !normalizeHostPattern(rule.rule, rule.type)) continue;
+    const key = hostRuleKey(rule);
+    if (patterns.has(key)) return "Duplicate hosts rule in a group";
+    patterns.add(key);
   }
 }
 
@@ -283,7 +324,10 @@ export function hostGroupsSnapshot(groups: readonly HostGroupEditor[]): HostGrou
     priority: priority ?? DEFAULT_GROUP_PRIORITY,
     ipv4,
     ipv6,
-    rules: rules.map(({ id, name, rule, enable }) => ({ id, name, rule, enable, type: "domain" })),
+    rules: rules.map(({ id, name, rule, enable, type }) => {
+      if (!isHostRuleType(type)) throw new HostsDataError("Unsupported hosts rule type");
+      return { id, name, rule, enable, type };
+    }),
   }));
 }
 
@@ -308,12 +352,6 @@ export function hostSubscriptionsSnapshot(
 }
 
 export function buildHostGroups(groups: readonly HostGroupEditor[]): HostGroup[] {
-  if (
-    groups.some((group) =>
-      group.rules.some((rule) => (rule.name.trim() || rule.rule.trim()) && rule.type !== "domain"),
-    )
-  )
-    throw new HostsDataError("Enter an exact domain name");
   const snapshot = hostGroupsSnapshot(groups);
   const error = hostsValidationError({ groups: snapshot, subscriptions: [] });
   if (error) throw new HostsDataError(error);
@@ -324,11 +362,11 @@ export function buildHostGroups(groups: readonly HostGroupEditor[]): HostGroup[]
     ipv4: group.ipv4.trim() ? normalizeHostAddress(group.ipv4) : "",
     ipv6: group.ipv6.trim() ? normalizeHostAddress(group.ipv6) : "",
     rules: group.rules
-      .filter((rule) => rule.name.trim() || rule.rule.trim())
+      .filter((rule) => rule.name.trim() || normalizeHostPattern(rule.rule, rule.type))
       .map((rule) => ({
         ...rule,
         name: rule.name.trim(),
-        rule: normalizeHostDomain(rule.rule),
+        rule: normalizeHostPattern(rule.rule, rule.type),
       })),
   }));
 }
@@ -450,20 +488,44 @@ export function parseHostsText(text: string): HostsTextEntry[] {
   return result;
 }
 
-export function parseHostGroupImport(text: string, current: { ipv4: string; ipv6: string }) {
-  const lines = text
-    .replace(/^\uFEFF/, "")
-    .split(/\r?\n/)
-    .map((line) => line.split("#", 1)[0].trim())
-    .filter(Boolean);
-  if (!lines.length) throw new HostsDataError("Enter at least one domain");
-  // A plain domain list inherits this group's addresses, just like its manual rows.
-  if (lines.every((line) => !/\s/.test(line) && validHostDomain(line))) {
-    return {
-      ipv4: current.ipv4,
-      ipv6: current.ipv6,
-      domains: [...new Set(lines.map(normalizeHostDomain))],
-    };
+export type HostGroupImport = {
+  ipv4: string;
+  ipv6: string;
+  rules: Pick<HostRule, "type" | "rule">[];
+};
+
+export function parseHostGroupImport(
+  text: string,
+  current: { ipv4: string; ipv6: string },
+  type: HostRuleType = "domain",
+): HostGroupImport {
+  if (!isHostRuleType(type)) throw new HostsDataError("Unsupported hosts rule type");
+  const lines = text.replace(/^\uFEFF/, "").split(/\r?\n/);
+  // An actual hosts file always creates exact-domain records, irrespective of
+  // the type used for a plain pattern list. Regex commas and # remain literal.
+  const hostsFile = lines.some((line) => {
+    const fields = line.split("#", 1)[0].trim().split(/\s+/);
+    return fields.length > 1 && (validHostIPv4(fields[0]) || validHostIPv6(fields[0]));
+  });
+  if (!hostsFile) {
+    const rules: HostGroupImport["rules"] = [];
+    const seen = new Set<string>();
+    for (let index = 0; index < lines.length; index++) {
+      const line = type === "regex" ? lines[index] : lines[index].split("#", 1)[0];
+      for (const value of type === "regex" ? [line] : line.split(",")) {
+        const pattern = normalizeHostPattern(value, type);
+        if (!pattern) continue;
+        if (!validHostRulePattern(value, type))
+          throw new HostsDataError("Enter a valid hosts rule pattern", index + 1);
+        const rule = { type, rule: pattern };
+        const key = hostRuleKey(rule);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        rules.push(rule);
+      }
+    }
+    if (!rules.length) throw new HostsDataError("Enter at least one rule");
+    return { ...current, rules };
   }
   const byDomain = new Map<string, { ipv4: string; ipv6: string }>();
   for (const entry of parseHostsText(text)) {
@@ -483,9 +545,12 @@ export function parseHostGroupImport(text: string, current: { ipv4: string; ipv6
     if (current[family].trim() && normalizeHostAddress(current[family]) !== first[family])
       throw new HostsDataError("Imported addresses do not match this group");
   }
-  return { ...first, domains: [...byDomain.keys()] };
+  return {
+    ...first,
+    rules: [...byDomain.keys()].map((rule) => ({ rule, type: "domain" })),
+  };
 }
 
-export function makeHostRule(domain: string, id: string): Rule {
-  return { id, name: "", rule: normalizeHostDomain(domain), type: "domain", enable: true };
+export function makeHostRule(pattern: string, id: string, type: HostRuleType = "domain"): Rule {
+  return { id, name: "", rule: normalizeHostPattern(pattern, type), type, enable: true };
 }

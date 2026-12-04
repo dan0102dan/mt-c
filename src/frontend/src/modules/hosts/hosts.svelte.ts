@@ -15,10 +15,12 @@ import {
   hostGroupsSnapshot,
   hostGroupToEditor,
   hostGroupValidationError,
+  hostRuleValidationError,
   HostsDataError,
   hostSubscriptionsSnapshot,
   hostSubscriptionToEditor,
   isHostSubscriptionConflict,
+  normalizeHostPattern,
   readHostGroups,
   readHostSubscriptions,
   validHostDomain,
@@ -62,17 +64,13 @@ export class HostGroupsStore extends GroupsStore {
   validationError = $derived(
     this.hostGroups
       .map((group) => hostGroupValidationError({ ...group, rules: [] }))
-      .find(Boolean) ?? (!this.valid_rules ? "Enter an exact domain name" : undefined),
+      .find(Boolean) ?? (!this.valid_rules ? "Enter a valid hosts rule pattern" : undefined),
   );
   canSaveHosts = $derived(
     this.hasUnsavedChanges && !this.saving && !this.validationPending && !this.validationError,
   );
 
-  override isRuleValid = (_groupId: string, rule: Rule) =>
-    (!rule.name.trim() && !rule.rule.trim()) ||
-    (rule.type === "domain" &&
-      validHostDomain(rule.rule) &&
-      new TextEncoder().encode(rule.name.trim()).length <= 255);
+  override isRuleValid = (_groupId: string, rule: Rule) => !hostRuleValidationError(rule);
 
   stageHosts(baseline: HostGroup[], draft: HostGroup[]) {
     ++this.generation;
@@ -153,7 +151,14 @@ export class HostGroupsStore extends GroupsStore {
   override async addRuleToGroup(index: number, rule: Rule, focus = false) {
     await super.addRuleToGroup(
       index,
-      { ...rule, type: "domain", id: freshId(this.hostGroups) },
+      {
+        ...rule,
+        // Keep the existing default for an empty Add row; imported or supplied
+        // patterns retain their explicit type.
+        type:
+          !rule.name.trim() && !normalizeHostPattern(rule.rule, rule.type) ? "domain" : rule.type,
+        id: freshId(this.hostGroups),
+      },
       focus,
     );
   }

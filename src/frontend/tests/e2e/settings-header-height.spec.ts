@@ -258,6 +258,17 @@ for (const width of [390, 1280]) {
       await page.setViewportSize({ width, height: 844 });
       await page.emulateMedia({ reducedMotion: "no-preference" });
       await setup(page, dnsUrl, "en");
+      // Remember the target collection before measuring one main-tab change.
+      // Settings -> Routing (Groups) -> Subscriptions is two transitions:
+      // the intermediate Groups toolbar already changes the shared icon mode
+      // to Add, so the following Add -> Add switch has no morph to measure.
+      for (const name of ["Routing", section, "Settings"]) {
+        if (name !== section) {
+          const menu = page.getByRole("button", { name: "Open menu", exact: true });
+          if (await menu.isVisible()) await menu.click();
+        }
+        await page.getByRole("tab", { name, exact: true }).click();
+      }
       await page.getByRole("tab", { name: "DNS queries", exact: true }).click();
       const activeRow = page.locator(
         '.app-tab-content[data-state="active"] .page-controls-actions:visible',
@@ -301,11 +312,9 @@ for (const width of [390, 1280]) {
             }
             return frames;
           }),
-          (async () => {
-            if (name === "Groups" || name === "Subscriptions")
-              await page.getByRole("tab", { name: "Routing", exact: true }).click();
-            await page.getByRole("tab", { name, exact: true }).click();
-          })(),
+          page
+            .getByRole("tab", { name: name === "Settings" ? "Settings" : "Routing", exact: true })
+            .click(),
         ]);
         for (const frame of frames) {
           expect(frame.count).toBe(4);
@@ -317,6 +326,10 @@ for (const width of [390, 1280]) {
         // The same pair of rounded bars changes width, instead of swapping a path and a dot.
         expect(frames.some((frame) => frame.barWidth > 4.1 && frame.barWidth < 9.9)).toBe(true);
         expect(frames.at(-1)!.barWidth).toBeCloseTo(name === "Settings" ? 4 : 10, 1);
+        await expect(page.getByRole("tab", { name, exact: true })).toHaveAttribute(
+          "aria-selected",
+          "true",
+        );
       }
 
       await switchSection(section);

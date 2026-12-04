@@ -3,9 +3,17 @@
 
   import Button from "../../components/ui/Button.svelte";
   import GenericDialog from "../../components/ui/GenericDialog.svelte";
+  import Select from "../../components/ui/Select.svelte";
   import { t } from "../../data/locale.svelte";
 
-  import { HostsDataError, type HostGroupEditor } from "./hosts-data";
+  import { RULE_TYPES } from "../../types";
+  import {
+    HostsDataError,
+    isHostRuleType,
+    type HostGroupEditor,
+    type HostGroupImport,
+    type HostRuleType,
+  } from "./hosts-data";
   import type { HostImportRequest, HostImportResponse } from "./hosts-import.worker";
 
   let {
@@ -19,12 +27,18 @@
     group: HostGroupEditor;
     revision: number;
     onclose: () => void;
-    onimport: (
-      value: { ipv4: string; ipv6: string; domains: string[] },
-      signal: AbortSignal,
-    ) => Promise<void>;
+    onimport: (value: HostGroupImport, signal: AbortSignal) => Promise<void>;
   } = $props();
+  const ruleTypes = RULE_TYPES.filter(({ value }) => isHostRuleType(value));
+  const placeholders: Record<HostRuleType, string> = {
+    domain: "149.154.167.220 my.telegram.org\n149.154.167.220 desktop.telegram.org",
+    namespace: "example.com\nexample.org",
+    wildcard: "*.example.com\napi?.example.org",
+    regex: "^api[0-9]+\\.example\\.com$",
+  };
+  let ruleType = $state<HostRuleType>("domain");
   let text = $state("");
+  const hasText = $derived(/[^\t-\r ]/.test(text));
   let error = $state("");
   let busy = $state(false);
   let input: HTMLTextAreaElement;
@@ -39,7 +53,7 @@
   }
 
   function parse(text: string, signal: AbortSignal) {
-    return new Promise<{ ipv4: string; ipv6: string; domains: string[] }>((resolve, reject) => {
+    return new Promise<HostGroupImport>((resolve, reject) => {
       const worker = new Worker(new URL("./hosts-import.worker.ts", import.meta.url), {
         type: "module",
       });
@@ -65,12 +79,17 @@
         finish();
         reject(new HostsDataError("Failed to import rules"));
       };
-      worker.postMessage({ text, ipv4: group.ipv4, ipv6: group.ipv6 } satisfies HostImportRequest);
+      worker.postMessage({
+        text,
+        ipv4: group.ipv4,
+        ipv6: group.ipv6,
+        ruleType,
+      } satisfies HostImportRequest);
     });
   }
 
   async function submit() {
-    if (busy || !text.trim()) return;
+    if (busy || !hasText) return;
     const current = ++generation;
     const initialRevision = revision;
     const groupId = group.id;
@@ -108,10 +127,10 @@
     <textarea
       bind:this={input}
       bind:value={text}
-      aria-label={t("Domain list or hosts text")}
+      aria-label={t("Rule list or hosts text")}
       aria-invalid={Boolean(error)}
       aria-describedby={error ? "hosts-import-error" : undefined}
-      placeholder={"149.154.167.220 my.telegram.org\n149.154.167.220 desktop.telegram.org"}
+      placeholder={placeholders[ruleType]}
       spellcheck={false}
       autocapitalize="off"
       disabled={busy}
@@ -120,8 +139,17 @@
     {#if error}<p id="hosts-import-error" class="error" role="alert">{error}</p>{/if}
   </div>
   <div slot="actions" class="actions">
-    <Button type="button" onclick={close}>{t("Cancel")}</Button>
-    <Button type="submit" disabled={busy || !text.trim()}>{t("Import")}</Button>
+    <Select
+      options={ruleTypes}
+      bind:selected={ruleType}
+      disabled={busy}
+      ariaLabel={t("Type")}
+      onValueChange={() => (error = "")}
+    />
+    <div class="buttons">
+      <Button type="button" onclick={close}>{t("Cancel")}</Button>
+      <Button type="submit" disabled={busy || !hasText}>{t("Import")}</Button>
+    </div>
   </div>
 </GenericDialog>
 
@@ -154,8 +182,25 @@
   }
   .actions {
     display: flex;
-    justify-content: flex-end;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
     gap: 0.5rem;
     width: 100%;
+  }
+  .actions :global([data-select-content]) {
+    z-index: 20;
+  }
+  .actions :global([data-select-trigger]) {
+    height: 2.5rem;
+    font-size: 0.95rem;
+    border: 1px solid var(--bg-light-extra);
+    border-radius: 0.5rem;
+    background-color: var(--bg-light);
+  }
+  .buttons {
+    display: flex;
+    gap: 0.5rem;
+    margin-left: auto;
   }
 </style>

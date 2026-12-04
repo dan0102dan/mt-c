@@ -9,11 +9,12 @@
 #include "magitrickle/err.h"
 #include "magitrickle/id.h"
 
-/* Owned data, separate from routing rules. Domains and address literals are
- * canonicalized before publication. Rules match exact DNS names only. */
+/* Owned data, separate from routing rules. Manual rules support domain,
+ * namespace, wildcard and regex; subscription records remain exact names. */
 typedef struct mt_hosts_rule {
     mt_id_t id;
     char *name;
+    char *type; /* NULL defaults to domain for legacy in-memory callers. */
     char *rule;
     bool enable;
 } mt_hosts_rule_t;
@@ -71,6 +72,7 @@ typedef struct mt_hosts_config {
 
 #define MT_HOSTS_MAX_RECORDS ((size_t)100000)
 #define MT_HOSTS_MAX_LINE_BYTES ((size_t)4096)
+#define MT_HOSTS_MAX_PATTERN_BYTES ((size_t)4096)
 
 /* Model ownership and cloning, implemented in config/hosts_models.c. */
 void mt_hosts_rule_free(mt_hosts_rule_t *rule);
@@ -84,6 +86,9 @@ mt_err_t mt_hosts_config_clone(mt_hosts_config_t *out, const mt_hosts_config_t *
 /* Core normalization + hosts parser. Both normalize functions replace an owned
  * string only on success. Empty addresses accepted only when allow_empty=true. */
 mt_err_t mt_hosts_normalize_domain(char **domain);
+/* Normalizes and validates a manual pattern, including PCRE compilation.
+ * Regex preserves case/escapes; other types use ASCII case folding. */
+mt_err_t mt_hosts_normalize_rule(const char *type, char **rule);
 mt_err_t mt_hosts_normalize_address(char **address, int family, bool allow_empty);
 /* Atomic on malformed data/resource failure; ignores blank/comment lines.
  * Expands aliases, preserves multiple addresses, removes duplicate pairs. */

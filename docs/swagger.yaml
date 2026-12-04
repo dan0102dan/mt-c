@@ -5,11 +5,23 @@ definitions:
     properties:
       id: {type: string, pattern: '^[0-9a-f]{8}$'}
       name: {type: string, description: 'Optional label, maximum 255 UTF-8 bytes.'}
-      type: {type: string, enum: [domain]}
-      rule: {type: string, description: Exact ASCII or punycode hostname; normalized lowercase without a trailing dot.}
+      type: {type: string, enum: [domain, namespace, wildcard, regex], default: domain}
+      rule:
+        type: string
+        description: >-
+          Domain and namespace use canonical lowercase ASCII or punycode hostnames without a trailing DNS dot.
+          Namespace matches the name and its subdomains. Wildcard uses the existing * and ? matcher with
+          ASCII case folding for Hosts. Regex uses the routing PCRE2 engine; pattern case and escapes are preserved.
+          Input limits are 255 UTF-8 bytes for domain/namespace (253 after hostname normalization)
+          and 4096 UTF-8 bytes for wildcard/regex. Wildcard accepts ASCII letters, digits, hyphens, dots,
+          * and ?, with no leading/trailing dot, adjacent dots or adjacent stars.
+          Omitted type means domain for compatibility with existing Hosts configurations.
       enable: {type: boolean}
   types.HostsGroup:
     type: object
+    description: >-
+      Enabled rules of all four types share the group's IP addresses. Matching manual groups take precedence
+      over subscriptions; higher priority wins, then collection order. A more specific pattern has no extra priority.
     required: [id, name, ipv4, ipv6, rules]
     properties:
       id: {type: string, pattern: '^[0-9a-f]{8}$'}

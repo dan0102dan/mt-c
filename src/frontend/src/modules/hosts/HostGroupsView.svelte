@@ -16,10 +16,17 @@
   import ImportHostsDialog from "./ImportHostsDialog.svelte";
 
   import { droppable } from "../../lib/dnd";
+  import { RULE_TYPES } from "../../types";
   import { randomId } from "../../utils/defaults";
   import { toast } from "../../utils/events";
   import { CONFIG_TRANSFER_CONTEXT, type ConfigTransferControls } from "../config-transfer/context";
-  import { hostGroupValidationError, makeHostRule, normalizeHostDomain } from "./hosts-data";
+  import {
+    hostGroupValidationError,
+    hostRuleKey,
+    isHostRuleType,
+    makeHostRule,
+    type HostGroupImport,
+  } from "./hosts-data";
 
   let {
     active,
@@ -31,7 +38,7 @@
     untrack(() => store),
   );
   const transfer = getContext<ConfigTransferControls>(CONFIG_TRANSFER_CONTEXT);
-  const types = [{ value: "domain", label: "Domain" }];
+  const types = RULE_TYPES.filter(({ value }) => isHostRuleType(value));
   let width = $state(1280);
   let list: VirtualList;
   let root: HTMLDivElement;
@@ -117,25 +124,22 @@
     void save();
   }
 
-  async function importRules(
-    value: { ipv4: string; ipv6: string; domains: string[] },
-    signal: AbortSignal,
-  ) {
+  async function importRules(value: HostGroupImport, signal: AbortSignal) {
     const index = store.hostGroups.findIndex((group) => group.id === importingGroupId);
     if (index < 0) return;
     const group = store.hostGroups[index];
-    const existing = new Set(group.rules.map((rule) => normalizeHostDomain(rule.rule)));
-    const domains = value.domains.filter((domain) => !existing.has(domain));
+    const existing = new Set(group.rules.map(hostRuleKey));
+    const rules = value.rules.filter((rule) => !existing.has(hostRuleKey(rule)));
     await store.addRulesToGroup(
       index,
-      domains.map((domain) => makeHostRule(domain, randomId())),
+      rules.map(({ rule, type }) => makeHostRule(rule, randomId(), type)),
       { signal },
     );
     group.ipv4 = value.ipv4;
     group.ipv6 = value.ipv6;
     store.open_state[group.id] = true;
     store.markDataRevision();
-    toast.success(`${t("Imported rules")}: ${domains.length}`);
+    toast.success(`${t("Imported rules")}: ${rules.length}`);
   }
 </script>
 

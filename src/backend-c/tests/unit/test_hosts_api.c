@@ -206,6 +206,73 @@ TEST http_edits_immediately_answer_real_loopback_udp_and_tcp_dns(void) {
     stop(h); PASS();
 }
 
+TEST typed_patterns_roundtrip_and_replace_real_dns_atomically(void) {
+    const char *initial = "{\"groups\":[{\"id\":\"aabbccdd\",\"name\":\"Patterns\",\"enable\":true,"
+        "\"priority\":300,\"ipv4\":\"192.0.2.7\",\"ipv6\":\"2001:db8::7\",\"rules\":["
+        "{\"id\":\"00000001\",\"type\":\"namespace\",\"rule\":\" Example.TEST. \",\"enable\":true},"
+        "{\"id\":\"00000002\",\"type\":\"wildcard\",\"rule\":\" *.WILD.test \",\"enable\":true},"
+        "{\"id\":\"00000003\",\"type\":\"regex\",\"rule\":\"(?-i)^UP\\\\D\\\\.regex\\\\.test$\",\"enable\":true}]},"
+        "{\"id\":\"11223344\",\"name\":\"Fallback\",\"enable\":true,\"priority\":100,"
+        "\"ipv4\":\"192.0.2.5\",\"ipv6\":\"2001:db8::5\",\"rules\":["
+        "{\"id\":\"00000004\",\"type\":\"namespace\",\"rule\":\"test\",\"enable\":true}]}]}";
+    harness_t *h = start(false, false); ASSERT(h); cJSON *saved = NULL;
+    ASSERT_EQ(200, request(h, "PUT", "/api/v1/hosts/groups", initial, &saved));
+    cJSON *group = cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(saved, "groups"), 0);
+    cJSON *rows = cJSON_GetObjectItemCaseSensitive(group, "rules");
+    ASSERT_STR_EQ("namespace", field(cJSON_GetArrayItem(rows, 0), "type")->valuestring);
+    ASSERT_STR_EQ("example.test", field(cJSON_GetArrayItem(rows, 0), "rule")->valuestring);
+    ASSERT_STR_EQ("wildcard", field(cJSON_GetArrayItem(rows, 1), "type")->valuestring);
+    ASSERT_STR_EQ("*.wild.test", field(cJSON_GetArrayItem(rows, 1), "rule")->valuestring);
+    ASSERT_STR_EQ("regex", field(cJSON_GetArrayItem(rows, 2), "type")->valuestring);
+    ASSERT_STR_EQ("(?-i)^UP\\D\\.regex\\.test$", field(cJSON_GetArrayItem(rows, 2), "rule")->valuestring);
+    cJSON *get = NULL;
+    ASSERT_EQ(200, request(h, "GET", "/api/v1/hosts/groups", NULL, &get));
+    ASSERT(cJSON_Compare(saved, get, true)); cJSON_Delete(get);
+    const struct { const char *name; uint16_t type; bool tcp; unsigned byte; } queries[] = {
+        {"_service.EXAMPLE.test", MT_DNS_TYPE_A, false, 7},
+        {"A.B.wild.test", MT_DNS_TYPE_AAAA, true, 7},
+        {"UPA.regex.test", MT_DNS_TYPE_A, true, 7},
+        {"upA.regex.test", MT_DNS_TYPE_A, false, 5}, /* (?-i) honored */
+    };
+    for (size_t i = 0; i < sizeof(queries) / sizeof(queries[0]); i++) {
+        mt_dns_msg_t *reply = dns_request(h, queries[i].name, queries[i].type, queries[i].tcp); ASSERT(reply);
+        ASSERT_EQ(1u, reply->n_answers);
+        ASSERT_EQ(queries[i].byte, reply->answers[0].rdata[reply->answers[0].rdata_len - 1]);
+        mt_dns_msg_free(reply);
+    }
+    /* A rejected regex (even when disabled) must change neither the active
+     * compiled snapshot nor the persisted, previously working config. */
+    cJSON *bad = cJSON_Duplicate(saved, true); ASSERT(bad);
+    cJSON *bad_group = cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(bad, "groups"), 0);
+    cJSON *bad_rule = cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(bad_group, "rules"), 2);
+    ASSERT(cJSON_ReplaceItemInObjectCaseSensitive(bad_rule, "rule", cJSON_CreateString("[")));
+    ASSERT(cJSON_ReplaceItemInObjectCaseSensitive(bad_rule, "enable", cJSON_CreateFalse()));
+    char *body = cJSON_PrintUnformatted(bad); ASSERT(body);
+    ASSERT_EQ(400, request(h, "PUT", "/api/v1/hosts/groups", body, NULL));
+    free(body); cJSON_Delete(bad);
+    mt_dns_msg_t *reply = dns_request(h, "UPA.regex.test", MT_DNS_TYPE_AAAA, true); ASSERT(reply);
+    ASSERT_EQ(1u, reply->n_answers); ASSERT_EQ(7u, reply->answers[0].rdata[15]); mt_dns_msg_free(reply);
+    mt_config_t disk = {0}; ASSERT_EQ(MT_OK, mt_config_init_defaults(&disk));
+    ASSERT_EQ(MT_OK, mt_config_load_file(&disk, h->path));
+    ASSERT_STR_EQ("regex", disk.hosts.groups[0]->rules[2]->type);
+    ASSERT_STR_EQ("(?-i)^UP\\D\\.regex\\.test$", disk.hosts.groups[0]->rules[2]->rule);
+    mt_config_clear(&disk);
+    /* Change both the matching scope and its addresses. The old name must
+     * immediately use the lower-priority group instead of stale matches. */
+    ASSERT(cJSON_ReplaceItemInObjectCaseSensitive(cJSON_GetArrayItem(rows, 0), "rule", cJSON_CreateString("other.test")));
+    ASSERT(cJSON_ReplaceItemInObjectCaseSensitive(group, "ipv4", cJSON_CreateString("192.0.2.9")));
+    ASSERT(cJSON_ReplaceItemInObjectCaseSensitive(group, "ipv6", cJSON_CreateString("")));
+    body = cJSON_PrintUnformatted(saved); ASSERT(body);
+    ASSERT_EQ(200, request(h, "PUT", "/api/v1/hosts/groups", body, NULL)); free(body);
+    reply = dns_request(h, "api.example.test", MT_DNS_TYPE_A, false); ASSERT(reply);
+    ASSERT_EQ(1u, reply->n_answers); ASSERT_EQ(5u, reply->answers[0].rdata[3]); mt_dns_msg_free(reply);
+    reply = dns_request(h, "api.other.test", MT_DNS_TYPE_A, true); ASSERT(reply);
+    ASSERT_EQ(1u, reply->n_answers); ASSERT_EQ(9u, reply->answers[0].rdata[3]); mt_dns_msg_free(reply);
+    reply = dns_request(h, "a.wild.test", MT_DNS_TYPE_AAAA, false); ASSERT(reply);
+    ASSERT_EQ(0u, reply->n_answers); ASSERT_EQ(0u, reply->flags & 15u); mt_dns_msg_free(reply);
+    cJSON_Delete(saved); stop(h); PASS();
+}
+
 TEST invalid_replace_and_collection_id_collisions_leave_previous_config(void) {
     harness_t *h = start(false, false); ASSERT(h);
     ASSERT_EQ(200, request(h, "PUT", "/api/v1/hosts/groups", group_body, NULL));
@@ -337,6 +404,7 @@ int main(int argc, char **argv) {
     mt_sub_fetch_global_init(); GREATEST_MAIN_BEGIN();
     RUN_TEST(put_hosts_returns_canonical_data_and_persists_without_routing_changes);
     RUN_TEST(http_edits_immediately_answer_real_loopback_udp_and_tcp_dns);
+    RUN_TEST(typed_patterns_roundtrip_and_replace_real_dns_atomically);
     RUN_TEST(invalid_replace_and_collection_id_collisions_leave_previous_config);
     RUN_TEST(hosts_collection_uses_existing_large_rule_request_budget);
     RUN_TEST(persistence_failure_reports_applied_and_complete_collection);

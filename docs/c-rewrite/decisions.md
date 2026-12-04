@@ -4,6 +4,53 @@ Format: ID, status (proposed/accepted/superseded), context, decision,
 consequences. Phase 0 entries are **proposed** unless marked otherwise —
 final acceptance happens when the implementing phase starts.
 
+### Patterns in manual domain address groups (2026-12-05)
+
+**Status: accepted at the user's request.** This extends the manual-group
+portion of **Exact domain addresses (Hosts) alongside routing** below.
+Hosts rules now retain an explicit `type`: `domain`, `namespace`, `wildcard`
+or `regex`. An omitted type still means `domain`, including older API/YAML
+configurations. Hosts-file subscriptions remain exact domain/address pairs.
+The frontend reuses the existing routing rule type selector and limits its
+choices to these four DNS-name types; address/subnet routing types do not
+describe names to be answered by the DNS proxy.
+
+Matching reuses the existing routing implementations rather than introducing
+another glob or regular-expression engine. Exact names keep the existing
+Hosts normalization: surrounding whitespace is trimmed, ASCII case is folded
+and one terminating DNS dot is removed. Namespace patterns use the same
+hostname validation and normalization, and match the name or a dot-boundary
+suffix. A leading dot in a namespace pattern is rejected, not given an
+invented apex/subdomain meaning. Ordinary wildcard patterns use `*` for any
+run (including dots) and `?` for exactly one byte; all other bytes are literal.
+Hosts folds ASCII case in the wildcard pattern and subject. This preparation
+is specific to Hosts and does not change ordinary routing wildcard semantics.
+Public wildcard validation follows the existing frontend validator: ASCII
+letters/digits, hyphens, dots, `*` and `?`, with no leading/trailing dot, `..`
+or `**`. The private imported `@mtc:` dialect is not accepted as a manual
+Hosts pattern. Domain/namespace input is limited to 255 UTF-8 bytes (253
+after hostname normalization); wildcard/regex input is limited to 4096 bytes.
+
+Surrounding ASCII whitespace is trimmed for every pattern type; Unicode
+whitespace is not stripped from regex. Regex pattern case, escapes and a
+final pattern dot are preserved. PCRE2
+uses the existing CASELESS/UTF/UCP flags and match/depth limits from D-07;
+explicit inline flags continue to work. Regex sees the original DNS
+presentation name with only the final root dot removed. Pattern matching is
+not gated by the old exact-hostname validator on queries: valid DNS names
+with underscore labels can be matched. Invalid regex compilation rejects
+the replacement before publication, leaving the active configuration intact.
+The browser does not substitute JavaScript RegExp syntax for PCRE2 validation.
+
+All enabled manual rule types participate in the same group selection:
+higher priority, then original collection order. A lower-priority exact
+match cannot bypass a higher-priority namespace/glob/regex match. Any manual
+match wins over a subscription. The winning group owns both address-family
+decisions, so a missing family still returns NOERROR/NODATA rather than
+falling through to another source. Disabled groups/rules do not participate.
+Duplicate rules are identified by type and normalized pattern, allowing
+`domain example.org` and `namespace example.org` in the same group.
+
 ### Exact domain addresses (Hosts) alongside routing (2026-12-04)
 
 **Status: accepted, explicitly requested feature.** Hosts is a separate

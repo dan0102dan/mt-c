@@ -122,6 +122,36 @@ Deno.test(
   },
 );
 
+Deno.test("hosts typed patterns survive portable transfer and canonical acknowledgement", () => {
+  const current = snapshot();
+  current.hosts!.groups[0].rules = [
+    { id: "22222221", name: "", type: "domain", rule: "example.org", enable: true },
+    { id: "22222222", name: "", type: "namespace", rule: "example.org", enable: true },
+    { id: "22222223", name: "", type: "wildcard", rule: "*.EXAMPLE.ORG", enable: true },
+    { id: "22222224", name: "", type: "regex", rule: "(?-i)API\\D{1,3}#Example\\.", enable: false },
+  ];
+  const original = copy(current.hosts!.groups[0].rules);
+  const imported = decodePortable(JSON.stringify(exportSnapshot(current, { application: "mt-c" })));
+  assert.deepEqual(imported.hosts!.groups[0].rules, original);
+  const empty = { ...snapshot(), hosts: { groups: [], subscriptions: [] } };
+  const plan = planImport(empty, imported, options());
+  assert.deepEqual(plan.problems, []);
+  assert.deepEqual(plan.next.hosts!.groups[0].rules, original);
+  const payload = configForApply(server(), plan.next);
+  assert.deepEqual(
+    payload.hosts!.groups[0].rules.map(({ type }) => type),
+    ["domain", "namespace", "wildcard", "regex"],
+  );
+  assert.equal(payload.hosts!.groups[0].rules[2].rule, "*.example.org");
+  assert.equal(payload.hosts!.groups[0].rules[3].rule, "(?-i)API\\D{1,3}#Example\\.");
+  const canonical = snapshotFromServer(payload);
+  assert.deepEqual(canonical.hosts!.groups, payload.hosts!.groups);
+  assert.doesNotThrow(() => assertImportApplied(plan.next, payload));
+  const downgraded = copy(payload);
+  downgraded.hosts!.groups[0].rules[1].type = "domain";
+  assert.throws(() => assertImportApplied(plan.next, downgraded));
+});
+
 Deno.test("hosts import keeps, replaces and copies sources with separate child identities", () => {
   const current = snapshot();
   const incoming = hosts();

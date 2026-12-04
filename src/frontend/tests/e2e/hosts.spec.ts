@@ -1,10 +1,11 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-import type {
-  HostGroup,
-  HostSubscription,
-  HostSubscriptionOverride,
-  HostSubscriptionRule,
+import {
+  normalizeHostPattern,
+  type HostGroup,
+  type HostSubscription,
+  type HostSubscriptionOverride,
+  type HostSubscriptionRule,
 } from "../../src/modules/hosts/hosts-data";
 import type { Group, Subscription } from "../../src/types";
 import { generalSettings } from "../mocks/general-settings";
@@ -96,7 +97,7 @@ async function backend(
     rules: group.rules.map((rule) => ({
       ...rule,
       name: rule.name.trim(),
-      rule: rule.rule.trim().toLowerCase().replace(/\.$/, ""),
+      rule: normalizeHostPattern(rule.rule, rule.type),
     })),
   });
   const canonicalSubscription = (subscription: HostSubscription): HostSubscription => {
@@ -329,7 +330,7 @@ test("one hosts address field detects IPv4 and replaces it with IPv6 only on exp
   await expect(address).toHaveAttribute("aria-invalid", "false");
   const type = card.locator(".rule .type [data-select-trigger]");
   await type.click();
-  await expect(page.getByRole("option")).toHaveText(["Domain"]);
+  await expect(page.getByRole("option")).toHaveText(["Namespace", "Wildcard", "Regex", "Domain"]);
   await page.keyboard.press("Escape");
   expect(state.groupWrites).toHaveLength(0);
   expect(state.groups).toEqual([]);
@@ -386,6 +387,129 @@ test("one hosts address field detects IPv4 and replaces it with IPv6 only on exp
     page.getByRole("textbox", { name: "IP address: Home network", exact: true }),
   ).toHaveValue("fd12:3456:789a::10");
   await expect(save).toBeDisabled();
+  expect(state.unexpected).toEqual([]);
+});
+
+test("manual hosts rule types survive editing, navigation, save and reload", async ({ page }) => {
+  const state = await backend(page);
+  await page.goto("/");
+  const hosts = await openHosts(page);
+  const card = hosts.locator('.group[data-uuid="b0000001"]');
+  await expand(card);
+  const regex = "(?-i)API\\D{1,3}\\.";
+  for (const [label, pattern] of [
+    ["Namespace", "MY.Telegram.org."],
+    ["Wildcard", "*.EXAMPLE.org"],
+    ["Regex", regex],
+  ]) {
+    await card.locator(".group-actions button:has(.lucide-circle-plus)").click();
+    const row = card.locator(".rule").first();
+    await row.locator(".type [data-select-trigger]").click();
+    await expect(page.getByRole("option")).toHaveText(["Namespace", "Wildcard", "Regex", "Domain"]);
+    await page.getByRole("option", { name: label, exact: true }).click();
+    await row.locator(".pattern-input").fill(pattern);
+  }
+  expect(state.groupWrites).toHaveLength(0);
+  await openMainTab(page, "Settings");
+  await openHosts(page);
+  await expect(card.locator(".rule").first().locator(".pattern-input")).toHaveValue(regex);
+  const save = page.locator("#save-host-groups");
+  await save.click();
+  await expect.poll(() => state.groupWrites.length).toBe(1);
+  await expect(save).toBeDisabled();
+  const sent = state.groupWrites[0].groups[0];
+  expect(sent.rules.map(({ type, rule }) => ({ type, rule }))).toEqual([
+    { type: "regex", rule: regex },
+    { type: "wildcard", rule: "*.example.org" },
+    { type: "namespace", rule: "my.telegram.org" },
+    { type: "domain", rule: "my.telegram.org" },
+  ]);
+  expect(sent.ipv4).toBe("149.154.167.220");
+  expect(sent).not.toHaveProperty("interface");
+  await page.reload();
+  await openHosts(page);
+  await expand(card);
+  for (const rule of sent.rules) {
+    const row = card.locator(`.rule[data-uuid="${rule.id}"]`);
+    await expect(row.locator(".pattern-input")).toHaveValue(rule.rule);
+    await expect(row.locator(".type [data-select-trigger]")).toHaveText(
+      rule.type[0].toUpperCase() + rule.type.slice(1),
+    );
+  }
+  expect(writesToRouting(state)).toEqual([]);
+  expect(state.unexpected).toEqual([]);
+});
+
+test("a PCRE rejection keeps the hosts regex draft available for correction", async ({ page }) => {
+  const group = hostGroup();
+  group.rules[0].type = "regex";
+  group.rules[0].rule = "(?-i)API\\D+\\.";
+  const state = await backend(page, { groups: [group] });
+  let rejected: HostGroup[] | undefined;
+  await page.route("**/api/v1/hosts/groups", (route) => {
+    if (route.request().method() !== "PUT") return route.fallback();
+    rejected = (route.request().postDataJSON() as { groups: HostGroup[] }).groups;
+    return route.fulfill({ status: 400, json: { error: "Invalid regular expression" } });
+  });
+  await page.goto("/");
+  const hosts = await openHosts(page);
+  const card = hosts.locator('.group[data-uuid="b0000001"]');
+  await expand(card);
+  const pattern = card.locator(".pattern-input");
+  await pattern.fill("(");
+  const save = page.locator("#save-host-groups");
+  await expect(save).toBeEnabled();
+  await save.click();
+  await expect.poll(() => rejected?.[0].rules[0].rule).toBe("(");
+  await expect(
+    page.getByText("Request failed: Invalid regular expression", { exact: true }),
+  ).toBeVisible();
+  await expect(pattern).toHaveValue("(");
+  await expect(card.locator(".type [data-select-trigger]")).toHaveText("Regex");
+  await expect(save).toBeEnabled();
+  expect(state.groups[0].rules[0]).toMatchObject({ type: "regex", rule: "(?-i)API\\D+\\." });
+  expect(writesToRouting(state)).toEqual([]);
+  expect(state.unexpected).toEqual([]);
+});
+
+test("hosts list import uses the selected type and keeps hosts-file rows exact", async ({
+  page,
+}) => {
+  const state = await backend(page);
+  await page.goto("/");
+  const hosts = await openHosts(page);
+  const card = hosts.locator('.group[data-uuid="b0000001"]');
+  const expression = "(?-i)API\\D{1,3}#Example\\.";
+  for (const [label, text] of [
+    ["Namespace", "MY.Telegram.org."],
+    ["Wildcard", "*.EXAMPLE.org"],
+    ["Regex", expression],
+    ["Namespace", "149.154.167.220 alias.telegram.org # exact hosts alias"],
+  ]) {
+    await card.locator(".group-actions button:has(.lucide-list-plus)").click();
+    const dialog = page.getByRole("dialog", { name: "Import Rule List", exact: true });
+    await dialog.getByRole("button", { name: "Type", exact: true }).click();
+    await page.getByRole("option", { name: label, exact: true }).click();
+    await dialog.getByRole("textbox", { name: "Rule list or hosts text", exact: true }).fill(text);
+    await dialog.getByRole("button", { name: "Import", exact: true }).click();
+    await expect(dialog).toBeHidden();
+  }
+  await expect(card.locator(".rule")).toHaveCount(5);
+  expect(state.groupWrites).toHaveLength(0);
+  await page.locator("#save-host-groups").click();
+  await expect.poll(() => state.groupWrites.length).toBe(1);
+  const rules = state.groupWrites[0].groups[0].rules.map(({ type, rule }) => ({ type, rule }));
+  expect(rules).toEqual(
+    expect.arrayContaining([
+      { type: "domain", rule: "my.telegram.org" },
+      { type: "namespace", rule: "my.telegram.org" },
+      { type: "wildcard", rule: "*.example.org" },
+      { type: "regex", rule: expression },
+      { type: "domain", rule: "alias.telegram.org" },
+    ]),
+  );
+  expect(rules).toHaveLength(5);
+  expect(writesToRouting(state)).toEqual([]);
   expect(state.unexpected).toEqual([]);
 });
 
