@@ -56,13 +56,21 @@ refresh without mutating the previous state.
 
 Names are compared case-insensitively and by exact token, not by a broad
 prefix or uppercase/hyphen heuristic. `MY-SITE,example.com`,
-`IN-HOUSE,example.com` and `IP-SUFFIX-HOST,example.com` remain legacy lists.
+`IN-HOUSE,example.com` and `IP-SUFFIX-HOST,example.com` remain legacy lists
+when the source contains no recognized typed records.
 
 Existing aliases from other text dialects (`HOST`, `HOST-SUFFIX`,
 `HOST-KEYWORD`, `IP6-CIDR`) still import. Previously reserved `FINAL` and
 `INCLUDE` are skipped; they are not counted as Mihomo rule names.
 
-An unknown name inside an already identified typed source is skipped whole.
+An unknown comma-prefixed record inside an already identified typed source
+is skipped whole. Ordinary comma lists are accepted when their first nonempty
+entry is a valid dotted domain, wildcard or IP address/subnet. Bare domain,
+wildcard, IP and regex rules with explicit regex syntax are imported alongside
+typed records using legacy type inference. See the mixed-list syntax and
+ambiguity rules in [ruleset-import.md](ruleset-import.md#mixed-lists).
+Whole-line comments are discarded before inspecting names or commas, so
+commented records neither select a source format nor import payload fragments.
 Auto-detection cannot unambiguously distinguish a future, unlisted rule name
 from a valid legacy single-label hostname. Therefore no claim is made about
 all future upstream names. When Mihomo adds a new parser case, update both

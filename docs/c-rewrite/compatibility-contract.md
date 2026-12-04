@@ -306,6 +306,11 @@ tests. C-verify: UT port + DIFF (parse corpus) + CT (sync endpoints).
 - Parse/refresh/type-detect/dedup: as described in
   current-architecture.md §9; ID/enable/type preservation on refresh keyed
   by exact rule text.
+- Mixed-text follow-up (2026-12-05): discard whole-line comments before comma
+  tokenization; accept ordinary rules alongside typed records. Known malformed
+  or unsupported records retain whole-line boundaries. Mixed-source ambiguity
+  rules and the intentional legacy comment correction are documented in
+  `decisions.md` and `../ruleset-import.md`; source identities remain unchanged.
 - Validation (`validate.go`): type whitelist and per-type syntax checks
   (incl. regexp2 compile for regex type).
 - Scheduling: 1-min tick; due = enabled && url && interval>0 &&
