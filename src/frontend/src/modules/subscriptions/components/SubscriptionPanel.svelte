@@ -53,6 +53,7 @@
     destination?: Snippet;
     ruleTypeCell?: Snippet<[SubscriptionRule]>;
     typeColumnLabel?: string;
+    ruleAddress?: (rule: SubscriptionRule) => string;
     dragScope?: string;
     intervalOptions?: typeof intervals;
     subscription_index: number;
@@ -69,6 +70,7 @@
     destination,
     ruleTypeCell,
     typeColumnLabel,
+    ruleAddress,
     dragScope = "subscription",
     intervalOptions = intervals,
   }: Props = $props();
@@ -110,6 +112,15 @@
   let is_desktop = $derived(client_width > 668);
 
   let subscription = $derived(store.data[subscription_index]);
+  // Scan addresses only when the source rows change, not on header edits or
+  // toggles. The shared width keeps virtual rows aligned with their header.
+  const addressCharacters = $derived.by(() => {
+    let width = 15;
+    if (ruleAddress && subscription) {
+      for (const rule of subscription.rules) width = Math.max(width, ruleAddress(rule).length);
+    }
+    return width;
+  });
   let searchActive = $derived(store.searchActive);
   let visibleRuleIndices = $derived(store.visibilityMap.get(subscription_index));
   let effectiveOpen = $derived(subscription ? (store.open_state[subscription.id] ?? false) : false);
@@ -336,47 +347,58 @@
       <Collapsible.Content>
         {#snippet child({ props })}
           {#if effectiveOpen}
-            <div {...props}>
-              {#if totalRulesCount > 0}
-                <div class="subscription-rules-header">
-                  <div class="subscription-rules-header-column total">
-                    #{totalRulesCount}
-                  </div>
-                  <div class="subscription-rules-header-column pattern">
-                    {t("Pattern")}
-                  </div>
-                  <div class="subscription-rules-header-column">{typeColumnLabel ?? t("Type")}</div>
-
-                  <div class="subscription-rules-header-column">{t("Enabled")}</div>
-                </div>
-              {/if}
-              <div class="subscription-rules">
+            <div {...props} class:subscription-rules-scroll={!!ruleAddress}>
+              <div
+                class="subscription-rules-table"
+                class:has-address={!!ruleAddress}
+                style:--subscription-address-chars={ruleAddress ? addressCharacters : undefined}
+              >
                 {#if totalRulesCount > 0}
-                  <VirtualList
-                    bind:this={ruleList}
-                    recycle
-                    count={totalRulesCount}
-                    getKey={(index) => subscription.rules[originalRuleIndex(index)].id}
-                    estimateSize={ruleEstimate}
-                    measurementKey={subscription.rules}
-                    onmeasure={onmeasureRules}
-                    active={active && effectiveOpen}
-                    revision={visibleRuleIndices ?? subscription.rules}
-                  >
-                    {#snippet children(index)}
-                      {@const originalIndex = originalRuleIndex(index)}
-                      <SubscriptionRuleRow
-                        {ruleTypeCell}
-                        {typeColumnLabel}
-                        key={subscription.rules[originalIndex].id}
-                        bind:rule={subscription.rules[originalIndex]}
-                        rule_index={originalIndex}
-                        {subscription_index}
-                        style={index % 2 ? "" : "background-color: var(--bg-light)"}
-                      />
-                    {/snippet}
-                  </VirtualList>
+                  <div class="subscription-rules-header">
+                    <div class="subscription-rules-header-column total">
+                      #{totalRulesCount}
+                    </div>
+                    <div class="subscription-rules-header-column pattern">
+                      {t("Pattern")}
+                    </div>
+                    <div class="subscription-rules-header-column">
+                      {typeColumnLabel ?? t("Type")}
+                    </div>
+                    {#if ruleAddress}
+                      <div class="subscription-rules-header-column">{t("IP address")}</div>
+                    {/if}
+                    <div class="subscription-rules-header-column">{t("Enabled")}</div>
+                  </div>
                 {/if}
+                <div class="subscription-rules">
+                  {#if totalRulesCount > 0}
+                    <VirtualList
+                      bind:this={ruleList}
+                      recycle
+                      count={totalRulesCount}
+                      getKey={(index) => subscription.rules[originalRuleIndex(index)].id}
+                      estimateSize={ruleEstimate}
+                      measurementKey={subscription.rules}
+                      onmeasure={onmeasureRules}
+                      active={active && effectiveOpen}
+                      revision={visibleRuleIndices ?? subscription.rules}
+                    >
+                      {#snippet children(index)}
+                        {@const originalIndex = originalRuleIndex(index)}
+                        <SubscriptionRuleRow
+                          {ruleTypeCell}
+                          {typeColumnLabel}
+                          address={ruleAddress?.(subscription.rules[originalIndex])}
+                          key={subscription.rules[originalIndex].id}
+                          bind:rule={subscription.rules[originalIndex]}
+                          rule_index={originalIndex}
+                          {subscription_index}
+                          style={index % 2 ? "" : "background-color: var(--bg-light)"}
+                        />
+                      {/snippet}
+                    </VirtualList>
+                  {/if}
+                </div>
               </div>
             </div>
           {:else}
@@ -574,7 +596,7 @@
 
   .subscription-rules-header {
     display: grid;
-    grid-template-columns: minmax(2.5rem, auto) 5.5fr 1fr 0.6fr;
+    grid-template-columns: var(--subscription-rules-columns, minmax(2.5rem, auto) 5.5fr 1fr 0.6fr);
     gap: 0.5rem;
     align-items: center;
     font-size: 0.9rem;
@@ -593,6 +615,31 @@
       padding-left: 0.2rem;
       padding-right: 0.2rem;
     }
+  }
+
+  .subscription-rules-scroll {
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: auto;
+  }
+
+  .subscription-rules-table.has-address {
+    /* Allow proportional-font hex letters as well as the 45-character mixed
+       IPv6 form. Both the header and recycled rows use this one column size. */
+    --subscription-address-width: calc(var(--subscription-address-chars) * 1.1ch + 1rem);
+    --subscription-rules-columns: 2.5rem minmax(12rem, 1fr) 6.5rem var(--subscription-address-width)
+      5rem;
+    min-width: calc(28rem + var(--subscription-address-width));
+    font-size: 1rem;
+  }
+
+  .has-address .subscription-rules-header {
+    /* ch must resolve against the same font size as the row grid. */
+    font-size: 1rem;
+  }
+
+  .has-address .subscription-rules-header-column {
+    font-size: 0.9rem;
   }
 
   :global {
@@ -631,6 +678,16 @@
   }
 
   @media (max-width: 700px) {
+    .subscription-rules-table.has-address {
+      /* Keep Pattern / Type / IP stacked on mobile; only long addresses
+         require scrolling, within this table rather than the whole page. */
+      min-width: calc(7.65rem + var(--subscription-address-width));
+    }
+
+    .has-address .subscription-rules-header {
+      display: none;
+    }
+
     .subscription-header {
       display: flex;
       flex-direction: column;

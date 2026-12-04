@@ -254,6 +254,7 @@ static mt_err_t select_domain(mt_hosts_snapshot_t *snapshot, const char *name,
     if (err != MT_OK) { return err; }
     size_t index;
     if (mt_lookup_get(&snapshot->names, domain, strlen(domain), &index)) {
+        if (!snapshot->domains || index >= snapshot->count) { return MT_ERR_STATE; }
         hosts_domain_t *entry = &snapshot->domains[index];
         if (entry->manual && !manual) { return MT_OK; }
         bool same = entry->manual == manual && entry->source == source;

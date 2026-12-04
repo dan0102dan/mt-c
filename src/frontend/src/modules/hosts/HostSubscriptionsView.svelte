@@ -50,7 +50,7 @@
   let adding = $state(false);
   const previewRules = new Map<string, HostSubscriptionRule[]>();
   const intervalOptions = [{ value: 0, labelKey: "Manually" }, ...intervals];
-  const ruleSize = new SizeEstimate({ desktop: 33, mobile: 82 });
+  const ruleSize = new SizeEstimate({ desktop: 33, mobile: 108 });
   const panelSize = new SizeEstimate({ desktop: 100, mobile: 100 });
   const ruleEstimate = $derived(ruleSize.forWidth(width));
   const visible = $derived(
@@ -223,10 +223,7 @@
     }}
   >
     {#snippet noDestination()}{/snippet}
-    {#snippet ruleAddress(rule: SubscriptionRule)}<span
-        class="host-rule-address"
-        title={addressOf(rule)}>{addressOf(rule)}</span
-      >{/snippet}
+    {#snippet ruleType()}<span class="host-rule-type">{t("Domain")}</span>{/snippet}
     <VirtualList
       bind:this={list}
       count={visible.length}
@@ -269,8 +266,8 @@
             {ruleEstimate}
             onmeasureRules={(items) => ruleSize.learn(width, items)}
             destination={noDestination}
-            ruleTypeCell={ruleAddress}
-            typeColumnLabel={t("IP address")}
+            ruleTypeCell={ruleType}
+            ruleAddress={addressOf}
             dragScope="host-subscription"
             {intervalOptions}
           />
@@ -317,10 +314,10 @@
     position: relative;
     padding-bottom: 1rem;
   }
-  .host-rule-address {
+  .host-rule-type {
     font: 400 1rem var(--font);
-    overflow-wrap: anywhere;
-    min-width: 0;
+    padding: 0.2rem 0.6rem;
+    white-space: nowrap;
   }
   .drop-slot {
     position: absolute;

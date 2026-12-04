@@ -37,8 +37,13 @@ void mt_hosts_subscription_free(mt_hosts_subscription_t *s) {
     free(s->overrides); free(s);
 }
 void mt_hosts_config_clear(mt_hosts_config_t *c) {
-    for (size_t i = 0; i < c->n_groups; i++) { mt_hosts_group_free(c->groups[i]); }
-    for (size_t i = 0; i < c->n_subscriptions; i++) { mt_hosts_subscription_free(c->subscriptions[i]); }
+    if (!c) { return; }
+    if (c->groups) {
+        for (size_t i = 0; i < c->n_groups; i++) { mt_hosts_group_free(c->groups[i]); }
+    }
+    if (c->subscriptions) {
+        for (size_t i = 0; i < c->n_subscriptions; i++) { mt_hosts_subscription_free(c->subscriptions[i]); }
+    }
     free(c->groups); free(c->subscriptions); memset(c, 0, sizeof(*c));
 }
 
@@ -462,19 +467,31 @@ mt_err_t mt_hosts_sub_refresh(mt_hosts_subscription_t *s, mt_hosts_record_t **ru
 }
 
 mt_err_t mt_hosts_config_check_limits(const mt_hosts_config_t *c) {
+    if (!c || (c->n_groups && !c->groups) || (c->n_subscriptions && !c->subscriptions)) {
+        return MT_ERR_INVAL;
+    }
     mt_err_t err = MT_OK; size_t count = 0;
     for (size_t kind = 0; kind < 2 && err == MT_OK; kind++) {
         mt_lookup_t ids = {0};
         size_t n = kind ? c->n_subscriptions : c->n_groups;
         if (n > MT_HOSTS_MAX_RECORDS) { err = MT_ERR_LIMIT; break; }
         for (size_t i = 0; i < n; i++) {
-            const mt_id_t *id = kind ? &c->subscriptions[i]->id : &c->groups[i]->id;
-            size_t rules = kind ? c->subscriptions[i]->n_rules : c->groups[i]->n_rules;
+            const mt_hosts_subscription_t *sub = kind ? c->subscriptions[i] : NULL;
+            const mt_hosts_group_t *group = kind ? NULL : c->groups[i];
+            if ((kind && (!sub || (sub->n_rules && !sub->rules))) ||
+                (!kind && (!group || (group->n_rules && !group->rules)))) {
+                err = MT_ERR_INVAL; break;
+            }
+            const mt_id_t *id = kind ? &sub->id : &group->id;
+            size_t rules = kind ? sub->n_rules : group->n_rules;
             if (rules > MT_HOSTS_MAX_RECORDS - count) { err = MT_ERR_LIMIT; break; }
             count += rules;
             err = reserve_id(&ids, *id);
             for (size_t r = 0; err == MT_OK && r < rules; r++) {
-                mt_id_t row = kind ? c->subscriptions[i]->rules[r]->id : c->groups[i]->rules[r]->id;
+                if ((kind && !sub->rules[r]) || (!kind && !group->rules[r])) {
+                    err = MT_ERR_INVAL; break;
+                }
+                mt_id_t row = kind ? sub->rules[r]->id : group->rules[r]->id;
                 err = reserve_id(&ids, row);
             }
             if (err != MT_OK) { break; }

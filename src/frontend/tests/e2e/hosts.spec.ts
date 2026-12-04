@@ -420,6 +420,147 @@ test("hosts URL preview and Add remain a draft until the explicit Save button", 
   expect(state.unexpected).toEqual([]);
 });
 
+test("hosts subscription types stay separate from complete addresses on desktop and mobile", async ({
+  page,
+}) => {
+  const addresses = [
+    "149.154.167.220",
+    "255.255.255.255",
+    "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+    "ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255",
+  ];
+  const rules = addresses.map((address, index) => ({
+    id: `c100000${index + 1}`,
+    rule: index === 0 ? "my.telegram.org" : `address-${index}.example`,
+    address,
+    enable: true,
+  }));
+  const state = await backend(page, { subscriptions: [{ ...hostSubscription(), rules }] });
+  await page.goto("/");
+  const hosts = await openHosts(page, "subscriptions");
+  const card = hosts.locator('.subscription-panel[data-uuid="c0000001"]');
+  await expand(card);
+  const header = card.locator(".subscription-rules-header");
+  const rows = card.locator(".subscription-rule-row");
+  const addressCells = rows.locator(".subscription-rule-address .host-rule-address");
+  const scroll = card.locator(".subscription-rules-scroll");
+  await expect(rows).toHaveCount(4);
+  await expect(header.locator(".subscription-rules-header-column")).toHaveText([
+    "#4",
+    "Pattern",
+    "Type",
+    "IP address",
+    "Enabled",
+  ]);
+  await expect(addressCells).toHaveText(addresses);
+  await expect(rows.locator(".subscription-rule-type [data-select-trigger]")).toHaveCount(0);
+  for (const row of await rows.all())
+    await expect(row.locator(".subscription-rule-type")).toContainText("Domain");
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+  });
+
+  const columns = await card.evaluate((panel) => {
+    const boxes = (element: Element) =>
+      Array.from(element.children).map((cell) => {
+        const { x, width } = cell.getBoundingClientRect();
+        return { x, width };
+      });
+    return {
+      header: boxes(panel.querySelector(".subscription-rules-header")!),
+      rows: Array.from(panel.querySelectorAll(".subscription-rule-row")).map(boxes),
+    };
+  });
+  for (const row of columns.rows) {
+    expect(row).toHaveLength(5);
+    row.forEach((cell, index) => {
+      expect(Math.abs(cell.x - columns.header[index].x)).toBeLessThanOrEqual(1);
+      expect(Math.abs(cell.width - columns.header[index].width)).toBeLessThanOrEqual(1);
+    });
+  }
+
+  async function expectWholeAddresses() {
+    const measured = await addressCells.evaluateAll((cells) =>
+      cells.map((span) => {
+        const range = document.createRange();
+        range.selectNodeContents(span);
+        const text = range.getBoundingClientRect();
+        const cell = span.closest(".subscription-rule-address")!;
+        const box = cell.getBoundingClientRect();
+        const style = getComputedStyle(cell);
+        return {
+          lines: new Set(Array.from(range.getClientRects(), (rect) => Math.round(rect.y))).size,
+          fits:
+            text.left >= box.left + parseFloat(style.paddingLeft) - 1 &&
+            text.right <= box.right - parseFloat(style.paddingRight) + 1,
+        };
+      }),
+    );
+    expect(measured).toEqual(addresses.map(() => ({ lines: 1, fits: true })));
+  }
+  await expectWholeAddresses();
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(header).toBeHidden();
+  await expect(rows.first().locator(".label")).toHaveText(["Pattern", "Type", "IP address"]);
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
+    .toBeLessThanOrEqual(390);
+  await expectWholeAddresses();
+  await expect
+    .poll(() => scroll.evaluate((element) => element.scrollWidth - element.clientWidth))
+    .toBeGreaterThan(0);
+  expect(await scroll.evaluate((element) => getComputedStyle(element).overflowX)).toMatch(
+    /^(auto|scroll)$/,
+  );
+  const beforeScroll = await rows.first().evaluate((row) => row.getBoundingClientRect().x);
+  await scroll.evaluate((element) => {
+    element.scrollLeft = element.scrollWidth;
+  });
+  await expect.poll(() => scroll.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0);
+  expect(await rows.first().evaluate((row) => row.getBoundingClientRect().x)).toBeLessThan(
+    beforeScroll,
+  );
+  expect(await page.evaluate(() => window.scrollX)).toBe(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+
+  // A short IPv4 retains the existing stacked mobile layout without forcing a
+  // wide table merely to reserve room for addresses this subscription lacks.
+  state.subscriptions[0].rules = [rules[0]];
+  await page.reload();
+  await openHosts(page, "subscriptions");
+  await expand(card);
+  await expect(addressCells).toHaveText([addresses[0]]);
+  await expect
+    .poll(() => scroll.evaluate((element) => element.scrollWidth - element.clientWidth))
+    .toBeLessThanOrEqual(1);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+
+  await mainTabs(page).getByRole("tab", { name: "Routing", exact: true }).click();
+  await page
+    .getByRole("tablist", { name: "Routing", exact: true })
+    .getByRole("tab", { name: "Subscriptions", exact: true })
+    .click();
+  const routing = page.locator('.subscription-panel[data-uuid="a0000002"]');
+  await expand(routing);
+  await expect(routing.locator(".subscription-rule-address")).toHaveCount(0);
+  const type = routing.locator(".subscription-rule-type [data-select-trigger]");
+  await expect(type).toHaveCount(1);
+  await type.click();
+  await expect(page.getByRole("option", { name: "Domain", exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await expect(routing.locator(".subscription-rules-header-column")).toHaveText([
+    "#1",
+    "Pattern",
+    "Type",
+    "Enabled",
+  ]);
+  expect(state.subscriptionWrites).toEqual([]);
+  expect(writesToRouting(state)).toEqual([]);
+  expect(state.unexpected).toEqual([]);
+});
+
 test("per-address disabling survives save, disappearance from the source, and later sync", async ({
   page,
 }) => {
