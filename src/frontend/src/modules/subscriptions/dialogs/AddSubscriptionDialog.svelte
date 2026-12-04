@@ -7,6 +7,7 @@
   import Select from "../../../components/ui/Select.svelte";
   import { interfaces } from "../../../data/interfaces.svelte";
   import { t } from "../../../data/locale.svelte";
+  import FetchInterfaceSelect from "../components/FetchInterfaceSelect.svelte";
   import { handleIntervalChange, intervals } from "../components/SubscriptionPanel.svelte";
   import { normalizeSubscriptionUrl, validateSubscriptionUrl } from "../subscriptions.svelte";
 
@@ -17,6 +18,7 @@
     open: boolean;
     existingUrls?: string[];
     showRoute?: boolean;
+    showFetchInterface?: boolean;
     requireName?: boolean;
     intervalOptions?: typeof intervals;
     validateUrl?: (value: string) => boolean;
@@ -30,6 +32,7 @@
     open,
     existingUrls = [],
     showRoute = true,
+    showFetchInterface = true,
     requireName = false,
     intervalOptions = intervals,
     validateUrl = validateSubscriptionUrl,
@@ -44,6 +47,7 @@
   let name = $state("");
   let selectedInterface = $state("");
   let selectedProfile = $state<string | undefined>();
+  let fetchInterface = $state("");
   let selectedInterval = $state(86400);
   let summary = $state<{ count: number; types: Record<string, number> }>({ count: 0, types: {} });
   let isLoading = $state(false);
@@ -69,6 +73,7 @@
     name = "";
     selectedInterface = interfaces.list[0]?.id || "";
     selectedProfile = undefined;
+    fetchInterface = "";
     selectedInterval = 86400;
     summary = { count: 0, types: {} };
     isLoading = false;
@@ -116,7 +121,7 @@
       const res = loadSummary
         ? await loadSummary(normalizedUrl, requestController.signal)
         : await fetcher.get<{ count: number; types: Record<string, number> }>(
-            `/subscriptions/rules?url=${encodeURIComponent(normalizedUrl)}&summary=true`,
+            `/subscriptions/rules?url=${encodeURIComponent(normalizedUrl)}&summary=true&fetchInterface=${encodeURIComponent(fetchInterface)}`,
           );
       if (generation !== requestGeneration) return;
       summary = res;
@@ -144,6 +149,7 @@
       name,
       interface: selectedInterface,
       profile: selectedProfile,
+      ...(showFetchInterface ? { fetchInterface } : {}),
       interval: selectedInterval,
     });
     handleClose();
@@ -191,6 +197,19 @@
           />
         </div>
       </div>
+      {#if showFetchInterface}
+        <div class="field">
+          <span class="field-label">{t("Download via")}</span>
+          <div class="subscription-input-wrapper">
+            <span class="icon"><Network size={18} /></span>
+            <FetchInterfaceSelect
+              bind:value={fetchInterface}
+              disabled={isLoading}
+              class="interface-select"
+            />
+          </div>
+        </div>
+      {/if}
     {:else}
       <div class="subscription-preview">
         <div class="rules-count-row">
@@ -323,7 +342,8 @@
     width: 100%;
   }
 
-  label {
+  label,
+  .field-label {
     color: var(--text-2);
     font-size: 0.9rem;
   }

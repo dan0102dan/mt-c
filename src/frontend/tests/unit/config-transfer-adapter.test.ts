@@ -124,6 +124,65 @@ const server = (): ServerConfig => ({
   ],
 });
 
+Deno.test(
+  "download interfaces survive server, editor, portable export and apply round trips",
+  () => {
+    const original = server();
+    original.subscriptions[0].fetch_interface = "wg1";
+    const saved = snapshotFromServer(original);
+    assert.equal(saved.subscriptions[0].fetchInterface, "wg1");
+    const portable = decodePortable(JSON.stringify(exportSnapshot(saved, { application: "mt-c" })));
+    const editors = subscriptionEditorsForImport(portable.subscriptions!, []);
+    const drafted = snapshotFromServer(original, { subscriptions: editors });
+    const applied = configForApply(original, drafted);
+    assert.equal(applied.subscriptions[0].fetch_interface, "wg1");
+    assert.equal(applied.subscriptions[0].interface, "wg0");
+    assert.equal(applied.subscriptions[0].profile, "vpn");
+    assert.doesNotThrow(() => assertImportApplied(drafted, applied));
+    delete applied.subscriptions[0].fetch_interface;
+    assert.throws(() => assertImportApplied(drafted, applied), /not confirmed/);
+  },
+);
+
+Deno.test("system-route download clearing survives apply and compares with legacy omission", () => {
+  const original = server();
+  original.subscriptions[0].fetch_interface = "wg1";
+  const target = snapshotFromServer(original);
+  target.subscriptions[0].fetchInterface = "";
+  const applied = configForApply(original, target);
+  assert.equal(applied.subscriptions[0].fetch_interface, undefined);
+  assert.doesNotThrow(() => assertImportApplied(target, applied));
+  delete target.subscriptions[0].fetchInterface;
+  assert.doesNotThrow(() => assertImportApplied(target, applied));
+});
+
+Deno.test("portable download bindings reject malformed metadata before import", () => {
+  const definition = snapshotFromServer(server()).subscriptions[0];
+  for (const fetchInterface of ["", "wg0", "br-lan.42", "x".repeat(15)]) {
+    const decoded = decodePortable(
+      JSON.stringify({ subscriptions: [{ ...definition, fetchInterface }] }),
+    );
+    assert.equal(decoded.subscriptions![0].fetchInterface, fetchInterface);
+  }
+  for (const fetchInterface of [
+    null,
+    {},
+    false,
+    123,
+    "x".repeat(16),
+    "..",
+    ".",
+    "blackhole",
+    "if!wg0",
+    "wg0\n",
+  ]) {
+    assert.throws(
+      () => decodePortable(JSON.stringify({ subscriptions: [{ ...definition, fetchInterface }] })),
+      /Invalid subscription metadata/,
+    );
+  }
+});
+
 Deno.test("legacy group-only config remains a partial import", () => {
   const input = decodePortable(
     JSON.stringify({

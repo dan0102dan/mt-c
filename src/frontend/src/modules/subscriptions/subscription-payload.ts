@@ -45,6 +45,7 @@ export function buildSubscriptionUpdate(
     id: subscription.id,
     name: subscription.name,
     url: subscription.url.trim(),
+    fetchInterface: subscription.fetchInterface ?? "",
     interface: subscription.interface,
     ...(subscription.profile ? { profile: subscription.profile } : {}),
     enable: subscription.enable,

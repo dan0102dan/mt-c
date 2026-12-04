@@ -5,6 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <net/if.h>
+#include <stdio.h>
 
 #include <curl/curl.h>
 
@@ -89,22 +91,31 @@ static int transfer_progress(void *ud, curl_off_t total_down, curl_off_t down,
     return cancel && atomic_load(cancel) ? 1 : 0;
 }
 
-mt_err_t mt_sub_fetch_list(const char *url, char **out_body, size_t *out_len) {
-    return mt_sub_fetch_list_cancel(url, out_body, out_len, NULL);
+mt_err_t mt_sub_fetch_list(const char *url, const char *iface, char **out_body, size_t *out_len) {
+    return mt_sub_fetch_list_cancel(url, iface, out_body, out_len, NULL);
 }
 
-mt_err_t mt_sub_fetch_list_cancel(const char *url, char **out_body, size_t *out_len,
+mt_err_t mt_sub_fetch_list_cancel(const char *url, const char *iface, char **out_body, size_t *out_len,
                                   const atomic_bool *cancel) {
     if (!out_body || !out_len) { return MT_ERR_INVAL; }
     *out_body = NULL; *out_len = 0;
     if (cancel && atomic_load(cancel)) { return MT_ERR_CANCELED; }
     if (!url || !url_is_supported(url)) { return MT_ERR_INVAL; }
+    if (!mt_subscription_fetch_interface_valid(iface)) { return MT_ERR_INVAL; }
+    char binding[3 + IF_NAMESIZE];
+    if (iface && *iface) {
+        if (if_nametoindex(iface) == 0) { return MT_ERR_IO; }
+        /* if! disallows libcurl's hostname/address interpretation. The same
+         * handle keeps this option for every connection in a redirect chain. */
+        snprintf(binding, sizeof(binding), "if!%s", iface);
+    }
     CURL *curl = curl_easy_init();
     if (!curl) { return MT_ERR_NOMEM; }
     fetch_buf_t buf = {0};
     CURLcode setup = CURLE_OK;
 #define SET(option, value) do { if (setup == CURLE_OK) { setup = curl_easy_setopt(curl, option, value); } } while (0)
     SET(CURLOPT_URL, url);
+    if (iface && *iface) { SET(CURLOPT_INTERFACE, binding); }
     /* One transfer owns the whole chain: native relative redirects, a single
      * timeout budget, and no private visited-URL cache or per-hop handles. */
     SET(CURLOPT_FOLLOWLOCATION, 1L);

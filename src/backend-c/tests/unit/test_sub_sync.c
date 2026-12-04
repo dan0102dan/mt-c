@@ -119,7 +119,7 @@ TEST first_sync_fetches_and_marks_changed(void) {
     mt_id_t id = sub->id;
 
     bool changed = false;
-    ASSERT_EQ(MT_OK, mt_app_sync_subscription_by_id(h->app, id, 1000, NULL, &changed));
+    ASSERT_EQ(MT_OK, mt_app_sync_subscription_by_id(h->app, id, 1000, NULL, NULL, &changed));
     ASSERT(changed);
 
     const mt_subscription_t *cur = mt_app_find_subscription_by_id(h->app, id);
@@ -146,11 +146,11 @@ TEST resync_same_content_is_unchanged_but_bumps_last_check(void) {
     mt_id_t id = sub->id;
 
     bool changed = true;
-    ASSERT_EQ(MT_OK, mt_app_sync_subscription_by_id(h->app, id, 1000, NULL, &changed));
+    ASSERT_EQ(MT_OK, mt_app_sync_subscription_by_id(h->app, id, 1000, NULL, NULL, &changed));
     ASSERT(changed);
 
     changed = true;
-    ASSERT_EQ(MT_OK, mt_app_sync_subscription_by_id(h->app, id, 2000, NULL, &changed));
+    ASSERT_EQ(MT_OK, mt_app_sync_subscription_by_id(h->app, id, 2000, NULL, NULL, &changed));
     ASSERT_FALSE(changed);
 
     const mt_subscription_t *cur = mt_app_find_subscription_by_id(h->app, id);
@@ -174,12 +174,12 @@ TEST resync_different_content_updates_rules_and_last_update(void) {
     mt_id_t id = sub->id;
 
     bool changed = false;
-    ASSERT_EQ(MT_OK, mt_app_sync_subscription_by_id(h->app, id, 1000, NULL, &changed));
+    ASSERT_EQ(MT_OK, mt_app_sync_subscription_by_id(h->app, id, 1000, NULL, NULL, &changed));
     ASSERT(changed);
 
     /* url_override points at a different list -> both url and rules change */
     changed = false;
-    ASSERT_EQ(MT_OK, mt_app_sync_subscription_by_id(h->app, id, 2000, url_for("/b"), &changed));
+    ASSERT_EQ(MT_OK, mt_app_sync_subscription_by_id(h->app, id, 2000, url_for("/b"), NULL, &changed));
     ASSERT(changed);
 
     const mt_subscription_t *cur = mt_app_find_subscription_by_id(h->app, id);
@@ -198,7 +198,7 @@ TEST unknown_id_is_noent(void) {
     ASSERT(h != NULL);
     bool changed = false;
     mt_id_t bogus = mt_id_random();
-    ASSERT_EQ(MT_ERR_NOENT, mt_app_sync_subscription_by_id(h->app, bogus, 1000, NULL, &changed));
+    ASSERT_EQ(MT_ERR_NOENT, mt_app_sync_subscription_by_id(h->app, bogus, 1000, NULL, NULL, &changed));
     ASSERT_FALSE(changed);
     harness_stop(h);
     PASS();
@@ -215,7 +215,7 @@ TEST empty_url_and_no_override_is_inval(void) {
     mt_id_t id = sub->id;
 
     bool changed = true;
-    ASSERT_EQ(MT_ERR_INVAL, mt_app_sync_subscription_by_id(h->app, id, 1000, NULL, &changed));
+    ASSERT_EQ(MT_ERR_INVAL, mt_app_sync_subscription_by_id(h->app, id, 1000, NULL, NULL, &changed));
     ASSERT_FALSE(changed);
     harness_stop(h);
     PASS();
@@ -233,7 +233,7 @@ TEST fetch_failure_is_upstream_error(void) {
     mt_id_t id = sub->id;
 
     bool changed = true;
-    ASSERT_EQ(MT_ERR_UPSTREAM, mt_app_sync_subscription_by_id(h->app, id, 1000, NULL, &changed));
+    ASSERT_EQ(MT_ERR_UPSTREAM, mt_app_sync_subscription_by_id(h->app, id, 1000, NULL, NULL, &changed));
     ASSERT_FALSE(changed);
 
     /* subscription left untouched by the failed attempt */
@@ -299,7 +299,7 @@ TEST due_but_unchanged_bumps_last_check_without_rebuild_flag(void) {
 
     /* Prime it with the same content it will refetch, via a manual sync. */
     bool changed = false;
-    ASSERT_EQ(MT_OK, mt_app_sync_subscription_by_id(h->app, id, 500, NULL, &changed));
+    ASSERT_EQ(MT_OK, mt_app_sync_subscription_by_id(h->app, id, 500, NULL, NULL, &changed));
     ASSERT(changed);
 
     /* Not due yet at t=520 (interval 60, last_check 500). */
@@ -368,11 +368,37 @@ TEST no_due_subscriptions_is_a_noop(void) {
     PASS();
 }
 
+TEST synchronous_sync_and_due_batch_use_the_download_interface(void) {
+    harness_t *h = harness_start(); ASSERT(h);
+    mt_subscription_t *sub = mt_subscription_new(); ASSERT(sub);
+    sub->id = mt_id_random(); sub->enable = true; sub->interval = 1;
+    ASSERT_EQ(MT_OK, mt_strset(&sub->url, url_for("/a")));
+    ASSERT_EQ(MT_OK, mt_strset(&sub->fetch_iface, "mt-missing0"));
+    ASSERT_EQ(MT_OK, mt_app_add_subscription(h->app, sub));
+    bool changed = true;
+    ASSERT_EQ(MT_ERR_UPSTREAM, mt_app_sync_subscription_by_id(h->app, sub->id, 1000, NULL, NULL, &changed));
+    ASSERT_FALSE(changed); ASSERT_EQ(0u, sub->n_rules);
+    ASSERT_EQ(MT_OK, mt_app_sync_due_subscriptions(h->app, 1000, &changed));
+    ASSERT_FALSE(changed); ASSERT_EQ(0u, sub->last_check);
+    ASSERT_EQ(MT_OK, mt_app_sync_subscription_by_id(h->app, sub->id, 1000, NULL, "lo", &changed));
+    ASSERT(changed); ASSERT_EQ(2u, sub->n_rules);
+    ASSERT_STR_EQ("mt-missing0", sub->fetch_iface);
+    ASSERT_EQ(MT_OK, mt_app_sync_subscription_by_id(h->app, sub->id, 1001, NULL, "", &changed));
+    ASSERT_FALSE(changed); ASSERT_EQ(1001u, sub->last_check);
+    ASSERT_EQ(MT_OK, mt_strset(&sub->fetch_iface, "lo"));
+    ASSERT_EQ(MT_OK, mt_strset(&sub->url, url_for("/b")));
+    ASSERT_EQ(MT_OK, mt_app_sync_due_subscriptions(h->app, 1003, &changed));
+    ASSERT(changed); ASSERT_EQ(1u, sub->n_rules);
+    ASSERT_STR_EQ("three.example", sub->rules[0]->rule);
+    harness_stop(h); PASS();
+}
+
 GREATEST_MAIN_DEFS();
 
 int main(int argc, char **argv) {
     mt_sub_fetch_global_init();
     GREATEST_MAIN_BEGIN();
+    RUN_TEST(synchronous_sync_and_due_batch_use_the_download_interface);
     RUN_TEST(first_sync_fetches_and_marks_changed);
     RUN_TEST(resync_same_content_is_unchanged_but_bumps_last_check);
     RUN_TEST(resync_different_content_updates_rules_and_last_update);

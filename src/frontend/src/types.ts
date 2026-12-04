@@ -76,9 +76,12 @@ export const SubscriptionSchema = object({
   priority: optional(PrioritySchema, DEFAULT_SUBSCRIPTION_PRIORITY),
   rules: array(SubscriptionRuleSchema),
   url: string(),
+  fetchInterface: optional(string()),
   lastUpdate: fallback(optional(number()), 0),
   interval: fallback(optional(number()), 86400),
-  overrides: optional(array(object({ rule: string(), type: optional(string()), enable: optional(boolean()) }))),
+  overrides: optional(
+    array(object({ rule: string(), type: optional(string()), enable: optional(boolean()) })),
+  ),
 });
 export type Subscription = InferOutput<typeof SubscriptionSchema>;
 

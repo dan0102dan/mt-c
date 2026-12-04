@@ -326,10 +326,19 @@ for (const width of [390, 1280]) {
         // The same pair of rounded bars changes width, instead of swapping a path and a dot.
         expect(frames.some((frame) => frame.barWidth > 4.1 && frame.barWidth < 9.9)).toBe(true);
         expect(frames.at(-1)!.barWidth).toBeCloseTo(name === "Settings" ? 4 : 10, 1);
-        await expect(page.getByRole("tab", { name, exact: true })).toHaveAttribute(
-          "aria-selected",
-          "true",
-        );
+        // The mobile menu closes on selection; check the selected trigger
+        // without requiring it to remain visible, then verify the visible mini-tab.
+        const selectedTop = page.locator('main nav [data-tabs-trigger][data-state="active"]');
+        await expect(selectedTop).toHaveText(name === "Settings" ? "Settings" : "Routing");
+        await expect(selectedTop).toHaveAttribute("aria-selected", "true");
+        if (width <= 700)
+          await expect(page.locator(".mobile-dropdown-btn")).toHaveAttribute(
+            "aria-expanded",
+            "false",
+          );
+        await expect(
+          page.getByRole("tab", { name: name === "Settings" ? "DNS queries" : name, exact: true }),
+        ).toHaveAttribute("aria-selected", "true");
       }
 
       await switchSection(section);

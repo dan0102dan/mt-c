@@ -121,6 +121,46 @@ also verifies real loopback HTTP edits followed by UDP A, TCP AAAA and UDP
 NODATA replies without a kernel netfilter dependency; asynchronous tests
 cover stale completion, duplicate jobs and interval scheduling.
 
+### Mixed subscription text and whole-line comments (2026-12-05)
+
+**Status: accepted; parser follow-up to D-67 and D-82.** A single typed
+record previously selected a tokenizer for the entire subscription and
+discarded ordinary entries. Conversely, legacy comma tokenization happened
+before the comment check: `#DOMAIN,flathub.org` imported the comment's tail.
+
+All sources now share a physical-line pass. After trimming whitespace,
+`#` (including `##`), `;` and `//` comments are skipped in full, before type
+detection, comma splitting or length checks. This intentionally supersedes
+legacy comment-token behavior; `;` and `//` also become whole-line comments
+in plain sources. An interior `#` is not an inline-comment delimiter.
+The existing frozen subscription corpus remains unchanged.
+
+Known typed names are parsed as complete records; unsupported or malformed
+records never fall back to their comma-separated payloads. Other lines can
+contain bare domains, wildcards, IPs, regex syntax and ordinary comma lists.
+Source identities, legacy detection order, first-occurrence deduplication,
+ID reconciliation and explicit overrides remain unchanged. Typed keyword
+and wildcard records still avoid PCRE2; inferred bare rules retain legacy
+regex-before-wildcard precedence.
+
+The preliminary typed-record scan remains only to resolve ambiguous unknown
+records. In a source with recognized typed records, a plain comma list must
+start with a valid dotted domain, wildcard or IP; an unknown single-label
+`TYPE,value` is skipped whole. Single-label names can instead occupy their
+own lines. Bare regex in such a source needs explicit regex syntax and a
+valid inferred type, so metadata such as `rules:` does not become regex.
+`DOMAIN-REGEX` is the unambiguous form for arbitrary expressions and all
+comma-containing regex. These limits are specified in `docs/ruleset-import.md`;
+auto-detection cannot distinguish every future rule name from a hostname.
+
+Rule limits still apply to each plain entry or complete typed/unknown record,
+not an entire legacy CSV line. Cancellation is checked between physical lines
+and CSV entries. Allocation, entropy, cancellation and limit failures discard
+the complete candidate without publishing partial rules. Parser tests cover
+the user's 10/11-rule example, mixed-format combinations, comment boundaries,
+source identities and refresh exceptions alongside the existing Mihomo-name,
+runtime and large-subscription suites.
+
 ### Atomic ipset content refresh (2026-12-03)
 
 **Status: accepted; scoped follow-up to D-89 and D-93.** Rule reconciliation now
@@ -4354,6 +4394,60 @@ identity, existing config/API contracts, slow RCI with concurrent loop traffic,
 client disconnect/shutdown, proxy/redirect/body-limit failures and parser fuzzing.
 Hardware-specific inventory formats and the old Entware SDK still require their
 normal on-device/cross-build validation; host tests are not a substitute.
+
+## Subscription fetch interface
+
+Subscriptions now have a separate optional download interface, following
+upstream MagiTrickle's `fetch_interface` configuration / `fetchInterface` API
+addition. The existing `interface` and `profile` continue to select the route
+for traffic matched by downloaded rules. Neither is used to choose how a list
+is downloaded: routing profiles and `blackhole` are not download devices.
+
+- YAML and canonical configuration snapshots use `fetch_interface`; the
+  subscriptions API and portable WebUI configuration use `fetchInterface`.
+  Empty or absent means ordinary system routing and is omitted when saving or
+  returning subscription metadata, preserving the legacy default shape.
+- Create accepts the new field. Bulk PUT preserves an existing value when the
+  field is absent or null, while an explicit empty string clears it. Syntactically
+  valid device names can be saved while unavailable, for example before a VPN
+  starts. Names must be 1–15 ASCII letters, digits, `_`, `-`, or `.`, excluding
+  `.`, `..`, and the routing sentinel `blackhole`; the empty value is also valid.
+  Subscription JSON and YAML device values reject embedded NUL. The shared HTTP
+  parser rejects NUL in decoded query names/values, so a malformed preview
+  selector cannot become an absent or empty default-route selection.
+- Preview accepts `fetchInterface` in the query string. Creation with
+  `fetch=true`, manual sync, and scheduled sync use the chosen download device.
+  A sync body may override `fetchInterface` for that request only; absent/null
+  uses the saved value and explicit `""` selects ordinary routing. Sync does not
+  persist this override. The existing URL-override behavior is unchanged.
+- A nonempty name must resolve to a kernel interface at fetch time. libcurl's
+  `CURLOPT_INTERFACE` receives `if!<name>` to prevent an address or hostname
+  interpretation. One handle keeps that option across all redirects, alongside
+  D-85's HTTP/HTTPS-only, five-redirect, 15-second, body-size and TLS limits.
+  Missing devices and transport failures report a fetch failure (HTTP 502);
+  there is no retry through the default route. This controls HTTP(S) connections,
+  not resolver sockets: DNS continues to use the system resolver and its routes.
+- Each worker owns copies of both URL and interface. Fetch completion still
+  checks the subscription revision, so a save or configuration reload changing
+  the device invalidates in-flight results. Deletion, cancellation, bounded
+  queues, and initial-create rollback keep their existing semantics.
+
+The existing WebUI adds a download selector to the subscription update row and
+preview/add flow; it offers real interfaces and the default route, independently
+of the rule-target selector. Changing the selector uses the existing save flow.
+A manual sync can use the current unsaved selection without marking it saved.
+Portable import/export keeps the field and remaps it as an interface rather than
+a routing profile.
+
+Regression coverage uses real loopback HTTP servers for device selection,
+relative and chained redirects, preview/create/manual/scheduled sync, unavailable
+devices and address-looking names, save/reload and empty/null semantics. Async
+tests release caller-owned override memory while a job is queued and reject a
+completion after the saved device changes. Default-interface fixtures retain
+their existing bytes; no golden snapshot update is required.
+
+References: [upstream addition](https://github.com/MagiTrickle/MagiTrickle/commit/b5b0b7460a08f697c59f02f892b33ca5d769677a),
+[libcurl interface option](https://curl.se/libcurl/c/CURLOPT_INTERFACE.html).
 
 ## D-86 — Preserve unchanged DNS wire bytes and share the alias BFS queue (2026-10-31)
 

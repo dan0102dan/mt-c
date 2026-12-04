@@ -23,6 +23,22 @@ const large = (): Subscription => ({
   })),
 });
 
+Deno.test("download interface updates and resets are independent of the routing target", () => {
+  const sub = large();
+  const baseline = snapshotRules(sub.rules);
+  sub.profile = "vpn";
+  sub.fetchInterface = "wg1";
+  const selected = buildSubscriptionUpdate(sub, baseline);
+  assert.equal(selected.fetchInterface, "wg1");
+  assert.equal(selected.interface, "eth0");
+  assert.equal(selected.profile, "vpn");
+  assert.deepEqual(selected.ruleChanges, []);
+  sub.fetchInterface = "";
+  assert.equal(buildSubscriptionUpdate(sub, baseline).fetchInterface, "");
+  delete sub.fetchInterface;
+  assert.equal(buildSubscriptionUpdate(sub, baseline).fetchInterface, "");
+});
+
 Deno.test("50k unchanged rules produce a small metadata-only update", () => {
   const sub = large();
   const payload = buildSubscriptionUpdate(sub, snapshotRules(sub.rules));

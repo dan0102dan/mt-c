@@ -8,6 +8,7 @@ import {
   type Subscription,
 } from "../../types";
 import { randomId } from "../../utils/defaults";
+import { isFetchInterface } from "../../utils/fetch-interface";
 import { groupForSave } from "../groups/group-payload";
 import {
   buildHostGroups,
@@ -38,6 +39,7 @@ export type SavedSubscription = {
   id: string;
   name: string;
   url: string;
+  fetch_interface?: string;
   interface: string;
   profile?: string;
   enable: boolean;
@@ -114,6 +116,7 @@ function subscription(value: unknown): SubscriptionDefinition {
     !/^[a-f\d]{8}$/i.test(id) ||
     typeof value.name !== "string" ||
     typeof value.url !== "string" ||
+    (value.fetchInterface !== undefined && !isFetchInterface(value.fetchInterface)) ||
     typeof value.interface !== "string" ||
     (value.profile !== undefined && typeof value.profile !== "string") ||
     typeof value.enable !== "boolean" ||
@@ -152,6 +155,9 @@ function subscription(value: unknown): SubscriptionDefinition {
     id: id.toLowerCase(),
     name: value.name as string,
     url: value.url as string,
+    ...(value.fetchInterface !== undefined
+      ? { fetchInterface: value.fetchInterface as string }
+      : {}),
     interface: value.interface as string,
     ...(value.profile !== undefined ? { profile: value.profile as string } : {}),
     enable: value.enable as boolean,
@@ -283,6 +289,7 @@ export function fromSaved(s: SavedSubscription): SubscriptionDefinition {
     id: s.id,
     name: s.name,
     url: s.url,
+    ...(s.fetch_interface ? { fetchInterface: s.fetch_interface } : {}),
     interface: s.interface,
     ...(s.profile ? { profile: s.profile } : {}),
     enable: s.enable,
@@ -298,6 +305,7 @@ export function fromEditor(s: Subscription): SubscriptionDefinition {
     id: s.id,
     name: s.name,
     url: s.url,
+    ...(s.fetchInterface !== undefined ? { fetchInterface: s.fetchInterface } : {}),
     interface: s.interface,
     ...(s.profile ? { profile: s.profile } : {}),
     enable: s.enable,
@@ -468,6 +476,7 @@ export function configForApply(server: ServerConfig, target: Snapshot): ServerCo
         id: s.id,
         name: s.name,
         url: s.url,
+        ...(s.fetchInterface ? { fetch_interface: s.fetchInterface } : {}),
         interface: s.interface,
         ...(s.profile ? { profile: s.profile } : {}),
         enable: s.enable,

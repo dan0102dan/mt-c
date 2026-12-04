@@ -266,6 +266,7 @@
             {ruleEstimate}
             onmeasureRules={(items) => ruleSize.learn(width, items)}
             destination={noDestination}
+            showFetchInterface={false}
             ruleTypeCell={ruleType}
             ruleAddress={addressOf}
             dragScope="host-subscription"
@@ -294,6 +295,7 @@
 <AddSubscriptionDialog
   open={adding}
   showRoute={false}
+  showFetchInterface={false}
   requireName
   {intervalOptions}
   validateUrl={validHostsUrl}

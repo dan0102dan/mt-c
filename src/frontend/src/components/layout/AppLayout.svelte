@@ -258,8 +258,9 @@
   }
 
   function savedSubscriptions(items: readonly SavedSubscription[]): Subscription[] {
-    return items.map(({ last_update, ...item }) => ({
+    return items.map(({ last_update, fetch_interface, ...item }) => ({
       ...copy(item),
+      fetchInterface: fetch_interface ?? "",
       lastUpdate: last_update,
       rules: copy(item.rules ?? []),
     }));
