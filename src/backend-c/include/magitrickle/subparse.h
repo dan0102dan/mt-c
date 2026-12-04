@@ -1,10 +1,11 @@
 /* Subscription list parsing/refresh — port of src/backend/subscriptions
  * (parse.go, validate.go, auto_update.go).
  *
- * Behaviour contract (legacy plain lists):
- * - tokenized on '\n', '\r' and ',', trimmed, empty and '#'-prefixed
- *   entries skipped;
- * - duplicates removed by (detected type + '|' + text);
+ * Behaviour contract:
+ * - physical lines split on '\n'/'\r', trimmed; empty lines and whole-line
+ *   '#', ';', '//' comments skipped before any comma tokenization;
+ * - plain lists split on commas within each remaining line; empty and
+ *   '#'-prefixed tokens skipped, duplicates removed by exact source text;
  * - type auto-detection order: subnet6, subnet, namespace, domain, regex,
  *   wildcard, "" (note: namespace and domain use the same validator, so
  *   plain domains always detect as "namespace" — Go quirk kept);
@@ -18,7 +19,11 @@
  * different types. Unsupported/invalid records are silently skipped whole.
  * No compatible records is a successful empty result. Resource failures and
  * cancellation remain atomic errors, not a partial successful update.
- * Only explicit DOMAIN-REGEX records use regex validation in typed lists.
+ * Mixed sources also accept bare rules and unambiguous plain comma lists.
+ * A comma list must start with a dotted domain, wildcard or IP to distinguish
+ * it from an unknown TYPE,value record. Bare regex needs explicit regex
+ * syntax; use DOMAIN-REGEX for arbitrary expressions or comma payloads.
+ * Ordinary entries retain legacy inference, including regex before wildcard.
  */
 #ifndef MAGITRICKLE_SUBPARSE_H
 #define MAGITRICKLE_SUBPARSE_H

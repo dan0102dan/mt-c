@@ -312,8 +312,7 @@ static bool canceled(const atomic_bool *cancel) {
 
 /* Reserve explicit rule records, not comma-separated legacy host lists.
  * Unsupported records must never become e.g. a namespace named PROCESS-NAME.
- * A recognized typed record selects whole-line parsing for comma-containing
- * lines. Unambiguous bare rules can coexist with typed records. */
+ * Unambiguous bare rules can coexist with these whole-line records. */
 static bool looks_typed(const char *s, size_t len)
 {
     if (typed_rule(s, len)) { return true; }
@@ -336,8 +335,8 @@ static bool looks_typed(const char *s, size_t len)
         if (ascii_equal(s, len, unsupported[i])) { return true; }
     }
     /* Uppercase hyphenated names (e.g. MY-SITE) are valid legacy entries.
-     * Only explicit record names may select typed parsing. Unknown names
-     * are skipped whole if another record already selects that mode. */
+     * Only explicit record names identify a typed source. Unknown names
+     * are skipped whole if another record identifies that source. */
     return false;
 }
 
@@ -346,7 +345,9 @@ static bool line_comment(const char *line)
     return *line == '#' || *line == ';' || (line[0] == '/' && line[1] == '/');
 }
 
-static bool is_typed_list(const char *list)
+/* This scan only guards ambiguous unknown TYPE,value lines. It must not
+ * select a tokenizer for the entire source or inspect comment payloads. */
+static bool has_typed_records(const char *list)
 {
     const char *line = list;
     while (*line) {
@@ -512,65 +513,103 @@ static mt_err_t append_parsed_rule(parse_state_t *state, const char *text, const
     return MT_OK;
 }
 
+static bool unambiguous_plain_head(const char *text)
+{
+    /* A single-label name followed by a comma could be an unknown record
+     * type. Preserve whole-record skipping in mixed sources; ordinary CSV
+     * remains available when its first entry is a domain, wildcard or IP. */
+    return (is_valid_domain(text) && strchr(text, '.')) ||
+           (is_valid_wildcard(text) && strpbrk(text, "*?")) ||
+           is_valid_subnet(text) || is_valid_subnet6(text);
+}
+
+static const char *mixed_plain_type(const char *text)
+{
+    if (looks_typed(text, strlen(text))) { return NULL; }
+    /* PCRE2 also accepts metadata such as "rules:" and arbitrary prose.
+     * Require a plain rule shape or explicit regex syntax in mixed sources.
+     * Regex without such syntax, or with commas, can use DOMAIN-REGEX. */
+    if (!is_valid_wildcard(text) && !is_valid_subnet(text) &&
+        !is_valid_subnet6(text) && !strpbrk(text, "^$\\[](){}|+*?")) {
+        return NULL;
+    }
+    const char *type = mt_sub_detect_type(text);
+    return *type ? type : NULL;
+}
+
+static mt_err_t parse_plain_line(parse_state_t *state, char *line, bool mixed,
+                                 const atomic_bool *cancel)
+{
+    size_t line_len = strlen(line);
+    bool first = true, comma_list = strchr(line, ',') != NULL;
+    char *save = NULL;
+    for (char *token = strtok_r(line, ",", &save); token;
+         token = strtok_r(NULL, ",", &save)) {
+        if (canceled(cancel)) { return MT_ERR_CANCELED; }
+        char *text = trim(token);
+        if (!*text || *text == '#') { continue; }
+        /* Bound each legacy entry, not an entire comma-separated list. */
+        if (strlen(text) > MT_SUB_MAX_LINE_BYTES) { return MT_ERR_LIMIT; }
+        if (mixed && first && comma_list && !unambiguous_plain_head(text)) {
+            /* Unknown/malformed record: its payload must never fall back to
+             * individual legacy rules. Keep the whole-record size limit. */
+            return line_len > MT_SUB_MAX_LINE_BYTES ? MT_ERR_LIMIT : MT_OK;
+        }
+        first = false;
+        const char *type = mixed ? mixed_plain_type(text) : NULL;
+        if (mixed && !type) { continue; }
+        mt_err_t err = append_parsed_rule(state, text, type);
+        if (err != MT_OK) { return err; }
+    }
+    return MT_OK;
+}
+
 mt_err_t mt_sub_parse_rules_cancel(const char *list, mt_sub_rule_t ***out_rules,
                                    size_t *out_n, const atomic_bool *cancel) {
     *out_rules = NULL; *out_n = 0;
     if (!list) { return MT_ERR_INVAL; }
     if (canceled(cancel)) { return MT_ERR_CANCELED; }
     if (strncmp(list, "\xef\xbb\xbf", 3) == 0) { list += 3; }
-    bool typed = is_typed_list(list);
+    bool mixed = has_typed_records(list);
     char *copy = strdup(list);
     if (!copy) { return MT_ERR_NOMEM; }
     parse_state_t state = {0};
     mt_err_t err = MT_OK;
-    if (!typed) {
-        /* Preserve legacy tokenization and detection verbatim. */
-        char *save = NULL;
-        for (char *token = strtok_r(copy, "\n\r,", &save); token;
-             token = strtok_r(NULL, "\n\r,", &save)) {
-            if (canceled(cancel)) { err = MT_ERR_CANCELED; break; }
-            char *text = trim(token);
-            if (!*text || *text == '#') { continue; }
-            err = append_parsed_rule(&state, text, NULL);
+    char canonical[MT_SUB_MAX_LINE_BYTES + 1];
+    for (char *line = copy; line && *line;) {
+        if (canceled(cancel)) { err = MT_ERR_CANCELED; break; }
+        char *end = strpbrk(line, "\r\n"), *next = NULL;
+        if (end) {
+            next = end + 1;
+            if (*end == '\r' && *next == '\n') { next++; }
+            *end = '\0';
+        }
+        char *text = trim(line);
+        /* Comments own their physical line, including all comma-separated
+         * tails. Ignore them before type detection, splitting or size checks. */
+        if (*text && !line_comment(text)) {
+            const char *comma = strchr(text, ',');
+            const char *name_end = comma;
+            while (name_end && name_end > text && isspace((unsigned char)name_end[-1])) {
+                name_end--;
+            }
+            if (comma && looks_typed(text, (size_t)(name_end - text))) {
+                if (strlen(text) > MT_SUB_MAX_LINE_BYTES) { err = MT_ERR_LIMIT; break; }
+                const char *type = NULL;
+                err = canonical_typed_record(text, canonical, sizeof(canonical), &type);
+                if (err == MT_ERR_INVAL) {
+                    /* Unsupported or malformed record: silently skip the WHOLE
+                     * line, never reinterpret its payload through legacy parsing. */
+                    err = MT_OK;
+                } else if (err == MT_OK) {
+                    err = append_parsed_rule(&state, canonical, type);
+                }
+            } else {
+                err = parse_plain_line(&state, text, mixed, cancel);
+            }
             if (err != MT_OK) { break; }
         }
-    } else {
-        char canonical[MT_SUB_MAX_LINE_BYTES + 1];
-        for (char *line = copy; line && *line;) {
-            if (canceled(cancel)) { err = MT_ERR_CANCELED; break; }
-            char *end = strpbrk(line, "\r\n"), *next = NULL;
-            if (end) {
-                next = end + 1;
-                if (*end == '\r' && *next == '\n') { next++; }
-                *end = '\0';
-            }
-            char *text = trim(line);
-            if (*text && !line_comment(text)) {
-                if (strlen(text) > MT_SUB_MAX_LINE_BYTES) { err = MT_ERR_LIMIT; break; }
-                if (!strchr(text, ',') &&
-                    !looks_typed(text, strlen(text)) &&
-                    (is_valid_wildcard(text) || is_valid_subnet(text) || is_valid_subnet6(text))) {
-                    /* Preserve bare domain, wildcard and IP rule identities and
-                     * legacy type inference in mixed lists. Do not treat arbitrary
-                     * non-record text as a regex just because PCRE2 accepts it. */
-                    err = append_parsed_rule(&state, text, NULL);
-                } else {
-                    const char *type = NULL;
-                    err = canonical_typed_record(text, canonical, sizeof(canonical), &type);
-                    if (err == MT_ERR_INVAL) {
-                        /* Unsupported or malformed record: silently skip the WHOLE
-                         * line, never reinterpret its payload through legacy parsing.
-                         * Resource limits, allocation failure and cancellation still
-                         * abort without publishing an incomplete working result. */
-                        err = MT_OK;
-                    } else if (err == MT_OK) {
-                        err = append_parsed_rule(&state, canonical, type);
-                    }
-                }
-                if (err != MT_OK) { break; }
-            }
-            line = next;
-        }
+        line = next;
     }
     if (err == MT_OK && canceled(cancel)) { err = MT_ERR_CANCELED; }
     mt_lookup_clear(&state.seen); mt_lookup_clear(&state.used); free(copy);

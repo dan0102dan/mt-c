@@ -154,6 +154,14 @@ atomicity are explicit limitations.
 
 ## 8. Subscriptions
 
+**Documented parser divergence (2026-12-05):** all text sources discard
+whole-line comments before comma tokenization, and typed records coexist
+with ordinary rules and unambiguous comma lists. The mixed-source grammar
+and unknown-record protection are documented in `../ruleset-import.md` and
+the decision log. Regression tests cover comments with comma tails, format
+combinations, unchanged identities/overrides and atomic resource failures;
+the frozen subscription parse corpus is retained.
+
 **PASS.** Fetch redirect semantics (301/302 only, ≤5 redirects, loop
 detection, non-2xx terminal), parse/refresh/type-detect/dedup keyed by
 exact rule text, validation (type whitelist + per-type syntax incl.

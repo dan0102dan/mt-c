@@ -4,6 +4,46 @@ Format: ID, status (proposed/accepted/superseded), context, decision,
 consequences. Phase 0 entries are **proposed** unless marked otherwise —
 final acceptance happens when the implementing phase starts.
 
+### Mixed subscription text and whole-line comments (2026-12-05)
+
+**Status: accepted; parser follow-up to D-67 and D-82.** A single typed
+record previously selected a tokenizer for the entire subscription and
+discarded ordinary entries. Conversely, legacy comma tokenization happened
+before the comment check: `#DOMAIN,flathub.org` imported the comment's tail.
+
+All sources now share a physical-line pass. After trimming whitespace,
+`#` (including `##`), `;` and `//` comments are skipped in full, before type
+detection, comma splitting or length checks. This intentionally supersedes
+legacy comment-token behavior; `;` and `//` also become whole-line comments
+in plain sources. An interior `#` is not an inline-comment delimiter.
+The existing frozen subscription corpus remains unchanged.
+
+Known typed names are parsed as complete records; unsupported or malformed
+records never fall back to their comma-separated payloads. Other lines can
+contain bare domains, wildcards, IPs, regex syntax and ordinary comma lists.
+Source identities, legacy detection order, first-occurrence deduplication,
+ID reconciliation and explicit overrides remain unchanged. Typed keyword
+and wildcard records still avoid PCRE2; inferred bare rules retain legacy
+regex-before-wildcard precedence.
+
+The preliminary typed-record scan remains only to resolve ambiguous unknown
+records. In a source with recognized typed records, a plain comma list must
+start with a valid dotted domain, wildcard or IP; an unknown single-label
+`TYPE,value` is skipped whole. Single-label names can instead occupy their
+own lines. Bare regex in such a source needs explicit regex syntax and a
+valid inferred type, so metadata such as `rules:` does not become regex.
+`DOMAIN-REGEX` is the unambiguous form for arbitrary expressions and all
+comma-containing regex. These limits are specified in `docs/ruleset-import.md`;
+auto-detection cannot distinguish every future rule name from a hostname.
+
+Rule limits still apply to each plain entry or complete typed/unknown record,
+not an entire legacy CSV line. Cancellation is checked between physical lines
+and CSV entries. Allocation, entropy, cancellation and limit failures discard
+the complete candidate without publishing partial rules. Parser tests cover
+the user's 10/11-rule example, mixed-format combinations, comment boundaries,
+source identities and refresh exceptions alongside the existing Mihomo-name,
+runtime and large-subscription suites.
+
 ### Atomic ipset content refresh (2026-12-03)
 
 **Status: accepted; scoped follow-up to D-89 and D-93.** Rule reconciliation now
