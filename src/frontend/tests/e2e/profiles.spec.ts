@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import type { Group, Profile, Subscription } from "../../src/types";
+import { openMobileNavigation } from "./fixtures/navigation";
 
 async function backend(page: Page) {
   const state = {
@@ -502,9 +503,7 @@ async function geometry(locator: Locator) {
 }
 
 async function navigate(page: Page, name: string) {
-  const menu = page.locator(".mobile-dropdown-btn");
-  if ((await menu.isVisible()) && (await menu.getAttribute("aria-expanded")) !== "true")
-    await menu.click();
+  await openMobileNavigation(page);
   if (["Groups", "Subscriptions", "Группы", "Подписки"].includes(name))
     await page
       .getByRole("tab", {

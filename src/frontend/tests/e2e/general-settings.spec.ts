@@ -5,6 +5,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { mockRequiresDnsRestart, type MockGeneralSettings } from "../../dev/settings-mock";
 import type { Profile } from "../../src/types";
 import { generalServerConfig, generalSettings } from "../mocks/general-settings";
+import { openMobileNavigation } from "./fixtures/navigation";
 
 
 
@@ -235,8 +236,7 @@ async function backend(page: Page) {
 }
 
 async function showPage(page: Page, name: "Groups" | "Subscriptions" | "Settings") {
-  const menu = page.getByRole("button", { name: "Open menu", exact: true });
-  if (await menu.isVisible()) await menu.click();
+  await openMobileNavigation(page);
   if (name !== "Settings") await page.getByRole("tab", { name: "Routing", exact: true }).click();
   await page.getByRole("tab", { name, exact: true }).click();
 }
@@ -570,8 +570,7 @@ for (const width of [1280, 390]) {
       const { state, complete } = await backend(page);
       state.holdApplying = true;
       await page.goto("/");
-      const menu = page.getByRole("button", { name: "Open menu", exact: true });
-      if (await menu.isVisible()) await menu.click();
+      await openMobileNavigation(page);
       await page.getByRole("tab", { name: russian ? "Настройки" : "Settings", exact: true }).click();
       await page.getByRole("tab", { name: russian ? "Общие" : "General", exact: true }).click();
       await expect(page.locator("#general-additionalTTLSeconds")).toHaveValue("3600");
@@ -1465,8 +1464,7 @@ for (const russian of [false, true]) {
       const { state } = await backend(page);
       state.settings.dnsProxy.mode = "nfqueue";
       await page.goto("/");
-      const menu = page.getByRole("button", { name: "Open menu", exact: true });
-      if (await menu.isVisible()) await menu.click();
+      await openMobileNavigation(page);
       await page
         .getByRole("tab", { name: russian ? "Настройки" : "Settings", exact: true })
         .click();

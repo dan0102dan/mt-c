@@ -3,6 +3,7 @@ import { expect, test, type Page } from "@playwright/test";
 
 import type { Group, Subscription } from "../../src/types";
 import { generalServerConfig } from "../mocks/general-settings";
+import { openMobileNavigation } from "./fixtures/navigation";
 
 const id = (value: number) => value.toString(16).padStart(8, "0");
 const group = (index: number, count = 0): Group => ({
@@ -57,8 +58,7 @@ async function backend(page: Page, groups: Group[] = [], subscriptions: Subscrip
 }
 
 async function openTab(page: Page, name: string) {
-  const menu = page.locator(".mobile-dropdown-btn");
-  if (await menu.isVisible()) await menu.click();
+  await openMobileNavigation(page);
   if (name === "Groups" || name === "Subscriptions")
     await page.getByRole("tab", { name: "Routing", exact: true }).click();
   await page.getByRole("tab", { name, exact: true }).click();

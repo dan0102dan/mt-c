@@ -1,5 +1,7 @@
 import { expect, test } from "@playwright/test";
 
+import { openMobileNavigation } from "./fixtures/navigation";
+
 for (const width of [1280, 390]) {
   test(`context action keeps a continuous plus-to-dot morph at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
@@ -36,8 +38,7 @@ for (const width of [1280, 390]) {
       return route.fulfill({ json: fixtures[path] ?? {} });
     });
     await page.goto("/");
-    const menu = page.getByRole("button", { name: "Open menu" });
-    if (await menu.isVisible()) await menu.click();
+    await openMobileNavigation(page);
     await page.getByRole("tab", { name: "Settings", exact: true }).click();
     const profiles = page.getByRole("tab", { name: "Profiles", exact: true });
     const dns = page.getByRole("tab", { name: "DNS queries", exact: true });

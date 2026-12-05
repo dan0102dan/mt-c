@@ -2,6 +2,8 @@ import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { test as base, expect, type Page } from "@playwright/test";
 
+import { openMobileNavigation } from "./fixtures/navigation";
+
 const frame = (event: string, data: unknown) =>
   `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
 
@@ -84,10 +86,7 @@ async function setup(page: Page, dnsUrl: string, language: "en" | "ru") {
     await route.fulfill({ json: fixtures[path] ?? {} });
   });
   await page.goto("/");
-  // The mobile menu toggle has a localized name; its existing stable class
-  // also works when this regression is run in Russian.
-  const menu = page.locator(".mobile-dropdown-btn");
-  if (await menu.isVisible()) await menu.click();
+  await openMobileNavigation(page);
   await page
     .getByRole("tab", { name: language === "ru" ? "Настройки" : "Settings", exact: true })
     .click();
