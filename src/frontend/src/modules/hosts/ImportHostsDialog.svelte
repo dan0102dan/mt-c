@@ -81,8 +81,6 @@
       };
       worker.postMessage({
         text,
-        ipv4: group.ipv4,
-        ipv6: group.ipv6,
         ruleType,
       } satisfies HostImportRequest);
     });

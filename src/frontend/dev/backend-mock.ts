@@ -405,8 +405,9 @@ function mockConfig(): ServerConfig {
     profiles: structuredClone(PROFILES),
     hosts: {
       groups: hosts.groups,
-      subscriptions: hosts.subscriptions.map(({ lastUpdate, ...item }) => ({
+      subscriptions: hosts.subscriptions.map(({ lastUpdate, fetchInterface, ...item }) => ({
         ...item,
+        ...(fetchInterface ? { fetch_interface: fetchInterface } : {}),
         last_update: lastUpdate,
       })),
     },
@@ -449,10 +450,13 @@ function applyMockConfig(value: unknown) {
   const hosts = candidate.hosts
     ? mockHosts.prepare({
         groups: candidate.hosts.groups,
-        subscriptions: candidate.hosts.subscriptions.map(({ last_update, ...item }) => ({
-          ...item,
-          lastUpdate: last_update ?? 0,
-        })),
+        subscriptions: candidate.hosts.subscriptions.map(
+          ({ last_update, fetch_interface, ...item }) => ({
+            ...item,
+            fetchInterface: fetch_interface ?? "",
+            lastUpdate: last_update ?? 0,
+          }),
+        ),
       })
     : mockHosts.get();
   const subscriptions = candidate.subscriptions.map((sub) => {

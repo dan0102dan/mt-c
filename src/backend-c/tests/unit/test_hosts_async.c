@@ -145,8 +145,8 @@ TEST duplicate_sync_is_rejected_while_dns_and_loop_keep_running(void)
     fixture_t f; ASSERT(setup(&f, 60, 200, successful_source));
     ASSERT_EQ(MT_OK, replace(&f, 1, "192.0.2.9 old.test\n", 50));
     mt_id_t id = f.cfg.hosts.subscriptions[0]->id;
-    ASSERT_EQ(MT_OK, mt_app_hosts_sync(f.app, f.fetcher, id, 100, sync_done, &f));
-    ASSERT_EQ(MT_ERR_STATE, mt_app_hosts_sync(f.app, f.fetcher, id, 100, sync_done, &f));
+    ASSERT_EQ(MT_OK, mt_app_hosts_sync(f.app, f.fetcher, id, 100, NULL, sync_done, &f));
+    ASSERT_EQ(MT_ERR_STATE, mt_app_hosts_sync(f.app, f.fetcher, id, 100, NULL, sync_done, &f));
     ASSERT_EQ(MT_OK, mt_loop_run(f.loop));
     ASSERT_EQ(1u, f.completed); ASSERT_EQ(1u, f.requests);
     ASSERT_EQ(MT_OK, f.error); ASSERT(f.changed);
@@ -163,7 +163,7 @@ TEST replace_and_remove_during_download_reject_stale_completion(void)
         fixture_t f; ASSERT(setup(&f, 10, 200, successful_source));
         ASSERT_EQ(MT_OK, replace(&f, 1, "192.0.2.9 old.test\n", 50));
         mt_id_t id = f.cfg.hosts.subscriptions[0]->id;
-        ASSERT_EQ(MT_OK, mt_app_hosts_sync(f.app, f.fetcher, id, 100, sync_done, &f));
+        ASSERT_EQ(MT_OK, mt_app_hosts_sync(f.app, f.fetcher, id, 100, NULL, sync_done, &f));
         /* Changing a source URL replaces its cache and invalidates the old
          * download; metadata-only PUTs preserve the existing cache version. */
         if (!remove) { strcat(f.url, "?edited=1"); }
@@ -192,7 +192,7 @@ TEST malformed_or_unavailable_source_preserves_the_last_good_rules(void)
         ASSERT_EQ(MT_OK, replace(&f, 1, "192.0.2.9 old.test\n", 50));
         mt_id_t id = f.cfg.hosts.subscriptions[0]->id;
         mt_id_t rule_id = f.cfg.hosts.subscriptions[0]->rules[0]->id;
-        ASSERT_EQ(MT_OK, mt_app_hosts_sync(f.app, f.fetcher, id, 100, sync_done, &f));
+        ASSERT_EQ(MT_OK, mt_app_hosts_sync(f.app, f.fetcher, id, 100, NULL, sync_done, &f));
         ASSERT_EQ(MT_OK, mt_loop_run(f.loop));
         ASSERT_EQ(1u, f.completed); ASSERT(!f.changed);
         ASSERT_EQ(offline ? MT_ERR_UPSTREAM : MT_ERR_INVAL, f.error);
@@ -249,7 +249,7 @@ static void same_second_done(void *ud, mt_id_t id, mt_err_t err, bool changed)
         err = mt_hosts_config_clone(&sequence->stale, &f->cfg.hosts);
         if (err == MT_OK) {
             f->source = "192.0.2.3 example.test\n192.0.2.2 example.test\n2001:db8::1 example.test\n";
-            err = mt_app_hosts_sync(f->app, f->fetcher, id, 100, same_second_done, sequence);
+            err = mt_app_hosts_sync(f->app, f->fetcher, id, 100, NULL, same_second_done, sequence);
             if (err == MT_OK) { return; }
         }
     }
@@ -263,7 +263,7 @@ TEST same_second_refresh_rejects_stale_cache_but_allows_order_and_enable_edits(v
     ASSERT_EQ(MT_OK, replace(&f, 1, "192.0.2.9 old.test\n", 50));
     mt_id_t id = f.cfg.hosts.subscriptions[0]->id;
     same_second_sync_t sequence = {.fixture = &f};
-    ASSERT_EQ(MT_OK, mt_app_hosts_sync(f.app, f.fetcher, id, 100, same_second_done, &sequence));
+    ASSERT_EQ(MT_OK, mt_app_hosts_sync(f.app, f.fetcher, id, 100, NULL, same_second_done, &sequence));
     ASSERT_EQ(MT_OK, mt_loop_run(f.loop)); ASSERT_EQ(MT_OK, f.error); ASSERT(f.changed);
     ASSERT_EQ(2u, sequence.completed);
     ASSERT_EQ(100u, f.cfg.hosts.subscriptions[0]->last_update);
@@ -285,6 +285,86 @@ TEST same_second_refresh_rejects_stale_cache_but_allows_order_and_enable_edits(v
     mt_hosts_config_clear(&edited); cleanup(&f); PASS();
 }
 
+static void transport_done(void *ud, mt_err_t err, const char *body, size_t length)
+{
+    (void)body; (void)length;
+    sync_done(ud, (mt_id_t){0}, err, false);
+}
+
+TEST queued_sync_owns_download_override_and_keeps_the_saved_interface(void)
+{
+    fixture_t f; ASSERT(setup(&f, 0, 200, successful_source)); f.expected = 3;
+    ASSERT_EQ(MT_OK, replace(&f, 1, "192.0.2.9 old.test\n", 50));
+    mt_hosts_subscription_t *sub = f.cfg.hosts.subscriptions[0]; mt_id_t id = sub->id;
+    ASSERT_EQ(MT_OK, mt_strset(&sub->fetch_iface, "mt-missing0"));
+    /* The first two workers wait for this loop's HTTP server. The Hosts job
+     * remains queued until after caller-owned interface memory is released. */
+    for (unsigned i = 0; i < 2; i++) {
+        ASSERT_EQ(MT_OK, mt_sub_fetcher_submit(f.fetcher, f.url, NULL, transport_done, &f));
+    }
+    char *iface = strdup("lo"); ASSERT(iface);
+    ASSERT_EQ(MT_OK, mt_app_hosts_sync(f.app, f.fetcher, id, 100, iface, sync_done, &f));
+    memset(iface, 'x', 2); free(iface);
+    ASSERT_EQ(MT_OK, mt_loop_run(f.loop));
+    ASSERT_EQ(3u, f.completed); ASSERT_EQ(3u, f.requests); ASSERT_EQ(MT_OK, f.error); ASSERT(f.changed);
+    sub = f.cfg.hosts.subscriptions[0];
+    ASSERT_EQ(3u, sub->n_rules); ASSERT_EQ(100u, sub->last_update); ASSERT(!sub->sync_pending);
+    ASSERT_STR_EQ("mt-missing0", sub->fetch_iface);
+    cleanup(&f); PASS();
+}
+
+TEST scheduled_refresh_uses_each_saved_download_interface(void)
+{
+    fixture_t f; ASSERT(setup(&f, 0, 200, successful_source)); f.expected = 2;
+    ASSERT_EQ(MT_OK, replace(&f, 2, "192.0.2.9 old.test\n", 50));
+    ASSERT_EQ(MT_OK, mt_strset(&f.cfg.hosts.subscriptions[0]->fetch_iface, "lo"));
+    ASSERT_EQ(MT_OK, mt_strset(&f.cfg.hosts.subscriptions[1]->fetch_iface, "mt-missing0"));
+    mt_id_t old_id = f.cfg.hosts.subscriptions[1]->rules[0]->id;
+    ASSERT_EQ(MT_OK, mt_app_hosts_sync_due(f.app, f.fetcher, 100, sync_done, &f));
+    ASSERT_EQ(MT_OK, mt_loop_run(f.loop));
+    ASSERT_EQ(2u, f.completed); ASSERT_EQ(1u, f.requests); ASSERT_EQ(MT_ERR_UPSTREAM, f.error);
+    const mt_hosts_subscription_t *good = f.cfg.hosts.subscriptions[0], *missing = f.cfg.hosts.subscriptions[1];
+    ASSERT_EQ(3u, good->n_rules); ASSERT_EQ(100u, good->last_update); ASSERT_STR_EQ("lo", good->fetch_iface);
+    ASSERT_EQ(1u, missing->n_rules); ASSERT_EQ(50u, missing->last_update);
+    ASSERT_STR_EQ("old.test", missing->rules[0]->rule); ASSERT_STR_EQ("192.0.2.9", missing->rules[0]->address);
+    ASSERT(mt_id_equal(old_id, missing->rules[0]->id)); ASSERT_STR_EQ("mt-missing0", missing->fetch_iface);
+    ASSERT_EQ(100u, good->last_check); ASSERT_EQ(100u, missing->last_check);
+    ASSERT(!good->sync_pending); ASSERT(!missing->sync_pending);
+    cleanup(&f); PASS();
+}
+
+TEST editing_download_interface_rejects_the_old_inflight_result(void)
+{
+    fixture_t f; ASSERT(setup(&f, 0, 200, successful_source));
+    ASSERT_EQ(MT_OK, replace(&f, 1, "192.0.2.9 old.test\n", 50));
+    mt_hosts_subscription_t *sub = f.cfg.hosts.subscriptions[0]; mt_id_t id = sub->id;
+    ASSERT_EQ(MT_OK, mt_strset(&sub->fetch_iface, "lo"));
+    ASSERT_EQ(MT_OK, mt_app_hosts_sync(f.app, f.fetcher, id, 100, NULL, sync_done, &f));
+    mt_hosts_config_t incoming = {0};
+    ASSERT_EQ(MT_OK, mt_hosts_config_clone(&incoming, &f.cfg.hosts));
+    ASSERT_EQ(MT_OK, mt_strset(&incoming.subscriptions[0]->fetch_iface, "mt-missing0"));
+    ASSERT_EQ(MT_OK, mt_app_hosts_replace(f.app, &incoming, true)); mt_hosts_config_clear(&incoming);
+    ASSERT_EQ(MT_OK, mt_loop_run(f.loop));
+    ASSERT_EQ(1u, f.completed); ASSERT_EQ(1u, f.requests); ASSERT_EQ(MT_ERR_STATE, f.error); ASSERT(!f.changed);
+    sub = f.cfg.hosts.subscriptions[0];
+    ASSERT_EQ(50u, sub->last_update); ASSERT_EQ(1u, sub->n_rules); ASSERT(!sub->sync_pending);
+    ASSERT_STR_EQ("old.test", sub->rules[0]->rule); ASSERT_STR_EQ("mt-missing0", sub->fetch_iface);
+    cleanup(&f); PASS();
+}
+
+TEST invalid_download_override_never_queues_or_changes_cached_rules(void)
+{
+    fixture_t f; ASSERT(setup(&f, 0, 200, successful_source));
+    ASSERT_EQ(MT_OK, replace(&f, 1, "192.0.2.9 old.test\n", 50));
+    mt_hosts_subscription_t *sub = f.cfg.hosts.subscriptions[0];
+    ASSERT_EQ(MT_OK, mt_strset(&sub->fetch_iface, "lo"));
+    ASSERT_EQ(MT_ERR_INVAL, mt_app_hosts_sync(f.app, f.fetcher, sub->id, 100, "blackhole", sync_done, &f));
+    ASSERT_EQ(0u, f.completed); ASSERT_EQ(0u, f.requests); ASSERT(!sub->sync_pending);
+    ASSERT_EQ(0u, sub->last_check); ASSERT_EQ(50u, sub->last_update);
+    ASSERT_EQ(1u, sub->n_rules); ASSERT_STR_EQ("old.test", sub->rules[0]->rule); ASSERT_STR_EQ("lo", sub->fetch_iface);
+    cleanup(&f); PASS();
+}
+
 GREATEST_MAIN_DEFS();
 int main(int argc, char **argv)
 {
@@ -295,6 +375,10 @@ int main(int argc, char **argv)
     RUN_TEST(malformed_or_unavailable_source_preserves_the_last_good_rules);
     RUN_TEST(due_scheduler_obeys_interval_and_never_duplicates_inflight_work);
     RUN_TEST(same_second_refresh_rejects_stale_cache_but_allows_order_and_enable_edits);
+    RUN_TEST(queued_sync_owns_download_override_and_keeps_the_saved_interface);
+    RUN_TEST(scheduled_refresh_uses_each_saved_download_interface);
+    RUN_TEST(editing_download_interface_rejects_the_old_inflight_result);
+    RUN_TEST(invalid_download_override_never_queues_or_changes_cached_rules);
     mt_sub_fetch_global_cleanup();
     GREATEST_MAIN_END();
 }

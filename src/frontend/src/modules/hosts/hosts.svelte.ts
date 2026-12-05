@@ -7,6 +7,7 @@ import { SubscriptionsStore } from "../subscriptions/subscriptions.svelte";
 import type { Rule, SubscriptionRule } from "../../types";
 import { defaultGroup, randomId } from "../../utils/defaults";
 import { overlay, toast } from "../../utils/events";
+import { isFetchInterface } from "../../utils/fetch-interface";
 import { fetcher } from "../../utils/fetcher";
 import {
   appliedHostsConfig,
@@ -15,8 +16,10 @@ import {
   hostGroupsSnapshot,
   hostGroupToEditor,
   hostGroupValidationError,
+  hostRuleKey,
   hostRuleValidationError,
   HostsDataError,
+  hostSubscriptionNeedsSaveForSync,
   hostSubscriptionsSnapshot,
   hostSubscriptionToEditor,
   isHostSubscriptionConflict,
@@ -64,13 +67,17 @@ export class HostGroupsStore extends GroupsStore {
   validationError = $derived(
     this.hostGroups
       .map((group) => hostGroupValidationError({ ...group, rules: [] }))
-      .find(Boolean) ?? (!this.valid_rules ? "Enter a valid hosts rule pattern" : undefined),
+      .find(Boolean) ??
+      (this.duplicateRuleIds.size ? "Duplicate hosts rule in a group" : undefined) ??
+      (!this.valid_rules ? "Check group fields" : undefined),
   );
   canSaveHosts = $derived(
     this.hasUnsavedChanges && !this.saving && !this.validationPending && !this.validationError,
   );
 
   override isRuleValid = (_groupId: string, rule: Rule) => !hostRuleValidationError(rule);
+  override getRuleDuplicateKey = (rule: Rule, groupId: string) =>
+    `${groupId}\n${hostRuleKey(rule)}`;
 
   stageHosts(baseline: HostGroup[], draft: HostGroup[]) {
     ++this.generation;
@@ -122,8 +129,6 @@ export class HostGroupsStore extends GroupsStore {
       ...defaultGroup(),
       id,
       interface: "",
-      ipv4: "",
-      ipv6: "",
     };
     group.rules.push({
       id: freshId([...this.hostGroups, group]),
@@ -161,19 +166,6 @@ export class HostGroupsStore extends GroupsStore {
       },
       focus,
     );
-  }
-
-  override performSearch() {
-    super.performSearch();
-    const query = this.normalizedSearch;
-    if (!query || this.searchPending) return;
-    const visible = new Map(this.visibleGroups.map((entry) => [entry.group_index, entry]));
-    for (let index = 0; index < this.hostGroups.length; index++) {
-      const group = this.hostGroups[index];
-      if (group.ipv4.toLowerCase().includes(query) || group.ipv6.toLowerCase().includes(query))
-        visible.set(index, { group_index: index, ruleIndices: null });
-    }
-    this.visibleGroups = [...visible.values()].sort((a, b) => a.group_index - b.group_index);
   }
 
   override async saveChanges() {
@@ -239,6 +231,7 @@ export class HostSubscriptionsStore extends SubscriptionsStore {
     if (this.hasValidationErrors) return "Check subscription fields";
     for (const subscription of this.hostSubscriptions) {
       if (!validHostsUrl(subscription.url)) return "Enter an HTTP or HTTPS hosts file URL";
+      if (!isFetchInterface(subscription.fetchInterface ?? "")) return "Invalid download interface";
       if (new TextEncoder().encode(subscription.name.trim()).length > 255)
         return "Enter a subscription name of up to 255 bytes";
       if (
@@ -259,7 +252,10 @@ export class HostSubscriptionsStore extends SubscriptionsStore {
 
   stageHosts(baseline: HostSubscription[], draft: HostSubscription[]) {
     ++this.generation;
-    this.saved = structuredClone(baseline);
+    this.saved = baseline.map((item) => ({
+      ...structuredClone(item),
+      fetchInterface: item.fetchInterface ?? "",
+    }));
     // The routing adapter fills absent overrides with []. Hosts distinguishes
     // absence (retain historical exceptions) from [] (deliberately clear them).
     this.tracker.reset(baseline.map(hostSubscriptionToEditor));
@@ -375,19 +371,25 @@ export class HostSubscriptionsStore extends SubscriptionsStore {
     const subscription = this.hostSubscriptions[index];
     if (!subscription) return;
     if (
-      !this.saved.some((item) => item.id === subscription.id) ||
-      this.tracker.dirtyRootIds.has(subscription.id) ||
+      hostSubscriptionNeedsSaveForSync(
+        this.saved.find((item) => item.id === subscription.id),
+        subscription,
+      ) ||
       this.persistencePending
     ) {
       toast.info(t("Save subscription changes before syncing"));
+      return;
+    }
+    if (!isFetchInterface(subscription.fetchInterface ?? "")) {
+      toast.error(t("Invalid download interface"));
       return;
     }
     ++this.generation;
     this.syncing = true;
     overlay.show(t("syncing..."));
     try {
-      const response = await fetcher<unknown>(`/hosts/subscriptions/${subscription.id}/sync`, {
-        method: "POST",
+      const response = await fetcher.post<unknown>(`/hosts/subscriptions/${subscription.id}/sync`, {
+        fetchInterface: subscription.fetchInterface ?? "",
       });
       const [canonical] = readHostSubscriptions([response]);
       if (canonical.id !== subscription.id)

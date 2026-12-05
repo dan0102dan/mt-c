@@ -247,6 +247,9 @@ export type Choice = "keep" | "replace" | "copy";
 export type ImportOptions = {
   mode: "merge" | "replace";
   selected: ReadonlySet<Section>;
+  /** The dialog selects Hosts groups and subscriptions independently. Omission
+   * imports both collections, as a complete Hosts config does. */
+  hostsCollections?: ReadonlySet<keyof HostsConfig>;
   choices?: ReadonlyMap<string, Choice>;
   interfaceMap?: ReadonlyMap<string, string>;
   policyId?: string;
@@ -331,7 +334,15 @@ function changedFields(before: object, after: object): FieldChange[] {
 /** These spellings describe the same backend values. Keep raw editor/export
  * data untouched while avoiding conflicts with older portable files. */
 export function comparableItem(section: ImportCollection, item: object): object {
-  if (section === "hosts") return item;
+  if (section === "hosts") {
+    const host = item as HostsImportItem;
+    if (host.kind !== "subscription") return item;
+    const subscription = host.value as HostSubscription;
+    return {
+      ...host,
+      value: { ...subscription, fetchInterface: subscription.fetchInterface || undefined },
+    };
+  }
   if (section === "groups") {
     const group = item as Group;
     return {
@@ -407,7 +418,9 @@ export function diffSnapshots(before: Snapshot, after: Snapshot): Change[] {
   );
   for (const [index, item] of hostsImportItems(after.hosts).entries()) {
     const old = previousHosts.get(item.id);
-    const fields = old ? changedFields(old.item, item) : [];
+    const fields = old
+      ? changedFields(comparableItem("hosts", old.item), comparableItem("hosts", item))
+      : [];
     if (old && old.index !== index)
       fields.push({ field: "position", before: old.index, after: index });
     changes.push({
@@ -569,15 +582,36 @@ export function planImport(
     }
   }
   if (selected("hosts")) {
+    const collections =
+      options.hostsCollections ?? new Set<keyof HostsConfig>(["groups", "subscriptions"]);
+    const isSelected = (item: HostsImportItem) =>
+      collections.has(item.kind === "group" ? "groups" : "subscriptions");
+    const imported = hostsImportItems(incoming.hosts)
+      .filter(isSelected)
+      .map((item) => {
+        if (item.kind === "subscription") {
+          const subscription = item.value as HostSubscription;
+          if (subscription.fetchInterface) {
+            subscription.fetchInterface = remap(subscription.fetchInterface);
+          }
+        }
+        return item;
+      });
     const items = merge(
       "hosts",
-      hostsImportItems(current.hosts),
-      hostsImportItems(incoming.hosts),
+      hostsImportItems(current.hosts).filter(isSelected),
+      imported,
       options.mode === "replace",
     );
-    next.hosts = hostsFromImportItems(items, options.newId);
+    const importedHosts = hostsFromImportItems(items, options.newId);
+    next.hosts ??= { groups: [], subscriptions: [] };
+    // Retain unselected sources verbatim, including their downloaded cache and
+    // last update. Replace applies only to collections with selected entries.
+    if (collections.has("groups")) next.hosts.groups = importedHosts.groups;
+    if (collections.has("subscriptions")) next.hosts.subscriptions = importedHosts.subscriptions;
     for (const kind of ["group", "subscription"] as const) {
       const collection = kind === "group" ? "groups" : "subscriptions";
+      if (!collections.has(collection)) continue;
       const accepted = new Set(
         items
           .filter((item) => item.kind === kind && acceptedHostsIds.has(item.id))

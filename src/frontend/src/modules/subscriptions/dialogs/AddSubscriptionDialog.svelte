@@ -25,6 +25,7 @@
     loadSummary?: (
       url: string,
       signal: AbortSignal,
+      fetchInterface: string,
     ) => Promise<{ count: number; types: Record<string, number> }>;
   };
 
@@ -119,7 +120,7 @@
     try {
       url = normalizedUrl;
       const res = loadSummary
-        ? await loadSummary(normalizedUrl, requestController.signal)
+        ? await loadSummary(normalizedUrl, requestController.signal, fetchInterface)
         : await fetcher.get<{ count: number; types: Record<string, number> }>(
             `/subscriptions/rules?url=${encodeURIComponent(normalizedUrl)}&summary=true&fetchInterface=${encodeURIComponent(fetchInterface)}`,
           );

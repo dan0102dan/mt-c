@@ -252,6 +252,7 @@ for (const width of [1280, 390]) {
     await backend.save({ ...current, groups: [], subscriptions: [], profiles: [] });
     await page.reload();
     const dialog = await upload(page, exported);
+    await dialog.getByRole("tab", { name: "Routing", exact: true }).click();
     await dialog.getByRole("tab", { name: "Groups", exact: true }).click();
     await dialog.getByRole("button", { name: "All", exact: true }).click();
     await dialog.getByRole("button", { name: "Import", exact: true }).click();

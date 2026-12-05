@@ -79,6 +79,20 @@ export class ImportPlannerSession {
   preview(selection: ImportSelection): ImportPreview {
     const excluded = new Set(selection.excluded);
     const selected = new Set<Section>();
+    const hostsCollections = new Set<"groups" | "subscriptions">();
+    if (this.imported.hosts) {
+      let offset = 0;
+      for (const collection of ["groups", "subscriptions"] as const) {
+        const items = this.imported.hosts[collection];
+        if (
+          items.length
+            ? items.some((_, index) => !excluded.has(`hosts:${offset + index}`))
+            : !excluded.has(`hosts:${collection}:empty`)
+        )
+          hostsCollections.add(collection);
+        offset += items.length;
+      }
+    }
     for (const section of sections) {
       const items = this.imported[section];
       if (items === undefined) continue;
@@ -87,11 +101,10 @@ export class ImportPlannerSession {
           Object.keys(this.imported.settings ?? {}).some((key) => !excluded.has(`settings:${key}`))
         )
           selected.add(section);
+      } else if (section === "hosts") {
+        if (hostsCollections.size) selected.add(section);
       } else {
-        const list =
-          section === "hosts"
-            ? hostsImportItems(this.imported.hosts)
-            : (this.imported[section] ?? []);
+        const list = this.imported[section] ?? [];
         if (
           !list.length
             ? !excluded.has(`${section}:empty`)
@@ -131,6 +144,7 @@ export class ImportPlannerSession {
     const plan = planImport(this.current, input, {
       mode: selection.mode,
       selected,
+      hostsCollections,
       choices: new Map(selection.choices),
       policyId: selection.policyId,
       newId: this.newId,

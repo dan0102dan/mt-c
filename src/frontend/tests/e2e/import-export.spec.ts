@@ -2,6 +2,7 @@ import fs from "fs";
 import path from "path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
+import type { HostGroup, HostsConfig, HostSubscription } from "../../src/modules/hosts/hosts-data";
 import type { buildSubscriptionUpdate } from "../../src/modules/subscriptions/subscription-payload";
 import type { Group } from "../../src/types";
 import { GroupsPage } from "./pages/GroupsPage";
@@ -26,6 +27,36 @@ const makeSubscription = (id: string, name: string) => ({
   lastUpdate: 1,
   overrides: [],
   rules: [],
+});
+const makeHostGroup = (id: string, name: string): HostGroup => ({
+  id,
+  name,
+  color: "#123456",
+  enable: true,
+  priority: 300,
+  rules: [
+    {
+      id: `${id[0]}1${id.slice(2)}`,
+      rule: "example.org",
+      address: "192.0.2.10",
+      type: "namespace",
+      enable: true,
+    },
+  ],
+});
+const makeHostSubscription = (id: string, name: string): HostSubscription => ({
+  id,
+  name,
+  url: `https://example.org/${id}/hosts`,
+  fetchInterface: "wg0",
+  enable: true,
+  priority: 100,
+  interval: 86400,
+  lastUpdate: 0,
+  rules: [
+    { id: `${id[0]}1${id.slice(2)}`, rule: "example.net", address: "2001:db8::10", enable: true },
+  ],
+  overrides: [],
 });
 async function openTransfer(page: Page, payload: unknown, label = "Import Config") {
   const chooser = page.waitForEvent("filechooser");
@@ -61,9 +92,20 @@ async function showPage(page: Page, name: string) {
   await page.getByRole("tab", { name, exact: true }).click();
 }
 
+async function showImportRouting(dialog: Locator, section: "Groups" | "Subscriptions") {
+  await dialog
+    .getByRole("tablist", { name: "Import sections", exact: true })
+    .getByRole("tab", { name: "Routing", exact: true })
+    .click();
+  await dialog
+    .getByRole("tablist", { name: "Routing", exact: true })
+    .getByRole("tab", { name: section, exact: true })
+    .click();
+}
+
 async function saveImported(page: Page) {
   const save = page.locator(
-    "#save-changes:visible, #save-subscriptions:visible, #save-settings:visible",
+    "#save-changes:visible, #save-subscriptions:visible, #save-settings:visible, #save-host-groups:visible, #save-host-subscriptions:visible",
   );
   await expect(save).toBeEnabled();
   await save.click();
@@ -80,6 +122,7 @@ test.describe("Import/Export", () => {
   let serverGroups: any[];
   let serverSubs: any[];
   let serverProfiles: any[];
+  let serverHosts: HostsConfig;
   let applied = 0;
 
   test.beforeEach(async ({ page }) => {
@@ -116,6 +159,7 @@ test.describe("Import/Export", () => {
     };
     serverSubs = [];
     serverProfiles = [];
+    serverHosts = { groups: [], subscriptions: [] };
     await page.route("**/auth", async (route) => route.fulfill({ json: { enabled: false } }));
     await page.route("**/groups?with_rules=true", async (route) =>
       route.fulfill({ json: { groups: serverGroups } }),
@@ -157,6 +201,12 @@ test.describe("Import/Export", () => {
         serverProfiles = route.request().postDataJSON().profiles;
       await route.fulfill({ json: { profiles: serverProfiles } });
     });
+    await page.route("**/hosts/groups", (route) =>
+      route.fulfill({ json: { groups: serverHosts.groups } }),
+    );
+    await page.route("**/hosts/subscriptions", (route) =>
+      route.fulfill({ json: { subscriptions: serverHosts.subscriptions } }),
+    );
     await page.route("**/system/interfaces", async (route) =>
       route.fulfill({ json: { interfaces: [{ id: "wg0" }, { id: "blackhole" }] } }),
     );
@@ -176,6 +226,16 @@ test.describe("Import/Export", () => {
               ...subscription,
               last_update: subscription.last_update ?? lastUpdate ?? 0,
             })),
+            hosts: {
+              groups: serverHosts.groups,
+              subscriptions: serverHosts.subscriptions.map(
+                ({ lastUpdate, fetchInterface, ...subscription }) => ({
+                  ...subscription,
+                  last_update: lastUpdate,
+                  fetch_interface: fetchInterface,
+                }),
+              ),
+            },
           },
         },
       }),
@@ -200,6 +260,25 @@ test.describe("Import/Export", () => {
           ...(s.overrides ?? []).find((override: { rule: string }) => override.rule === rule.rule),
         })),
       }));
+      if (body.config.hosts) {
+        serverHosts = {
+          groups: body.config.hosts.groups,
+          subscriptions: body.config.hosts.subscriptions.map(
+            ({
+              last_update,
+              fetch_interface,
+              ...subscription
+            }: {
+              last_update: number;
+              fetch_interface?: string;
+            } & Omit<HostSubscription, "lastUpdate" | "fetchInterface">) => ({
+              ...subscription,
+              lastUpdate: last_update,
+              ...(fetch_interface ? { fetchInterface: fetch_interface } : {}),
+            }),
+          ),
+        };
+      }
       Object.assign(app, body.config.app);
       applied++;
       await route.fulfill({ json: { ok: true } });
@@ -277,7 +356,7 @@ test.describe("Import/Export", () => {
       await dialog.getByRole("button", { name: "Reset", exact: true }).click();
       await expect(apply).not.toHaveAttribute("aria-description");
       await expect(apply).toBeDisabled();
-      await dialog.getByRole("tab", { name: "Groups", exact: true }).click();
+      await showImportRouting(dialog, "Groups");
       await dialog.getByRole("button", { name: "All", exact: true }).click();
       await expect(apply).toHaveAccessibleDescription(/Routing profiles are missing/);
       const trigger = dialog.locator('[role="tooltip"]').filter({
@@ -348,6 +427,126 @@ test.describe("Import/Export", () => {
         expect(applied).toBe(1);
       });
     }
+    for (const source of ["groups", "subscriptions"] as const) {
+      for (const empty of [false, true]) {
+        test(`Hosts Replace imports only selected ${empty ? "empty " : ""}${source} at ${width}px`, async ({
+          page,
+        }) => {
+          await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+          serverGroups = [makeGroup("11223344", "Routing group")];
+          serverHosts = {
+            groups: [makeHostGroup("b0000001", "Existing hosts group")],
+            subscriptions: [
+              { ...makeHostSubscription("c0000001", "Existing hosts subscription"), lastUpdate: 1 },
+            ],
+          };
+          const before = structuredClone(serverHosts);
+          const incoming: HostsConfig = empty
+            ? { groups: [], subscriptions: [] }
+            : {
+                groups: [makeHostGroup("b0000002", "Imported hosts group")],
+                subscriptions: [makeHostSubscription("c0000002", "Imported hosts subscription")],
+              };
+          await page.reload();
+          await showPage(page, "Domain addresses");
+          const sourceName = source === "groups" ? "Groups" : "Subscriptions";
+          const other = source === "groups" ? "subscriptions" : "groups";
+          const otherName = source === "groups" ? "Subscriptions" : "Groups";
+          await page
+            .getByRole("tablist", { name: "Domain address sources", exact: true })
+            .getByRole("tab", { name: sourceName, exact: true })
+            .click();
+          const dialog = await openTransfer(page, { hosts: incoming });
+          const sections = dialog.getByRole("tablist", { name: "Import sections", exact: true });
+          const hostsTab = sections.getByRole("tab", { name: "Domain addresses", exact: true });
+          const sources = dialog.getByRole("tablist", {
+            name: "Domain address sources",
+            exact: true,
+          });
+          await expect(hostsTab).toHaveAttribute("aria-selected", "true");
+          await expect(sources.getByRole("tab", { name: sourceName, exact: true })).toHaveAttribute(
+            "aria-selected",
+            "true",
+          );
+          const selected = dialog.getByRole("checkbox", {
+            name: empty ? sourceName : incoming[source][0].name,
+            exact: true,
+          });
+          await expect(selected).toBeChecked();
+          await expect(dialog.getByText("1 / 1", { exact: true })).toBeVisible();
+          await dialog.getByRole("button", { name: "Reset", exact: true }).click();
+          await expect(dialog.getByRole("button", { name: "Import", exact: true })).toBeDisabled();
+          await dialog.getByRole("button", { name: "All", exact: true }).click();
+          await expect(selected).toBeChecked();
+          await sources.getByRole("tab", { name: otherName, exact: true }).click();
+          const unselected = dialog.getByRole("checkbox", {
+            name: empty ? otherName : incoming[other][0].name,
+            exact: true,
+          });
+          await expect(unselected).not.toBeChecked();
+          await dialog.getByRole("button", { name: "All", exact: true }).click();
+          await expect(hostsTab).toContainText("2");
+          await dialog.getByRole("button", { name: "Reset", exact: true }).click();
+          await expect(unselected).not.toBeChecked();
+          await expect(hostsTab).toContainText("1");
+          await sections.getByRole("tab", { name: "Routing", exact: true }).click();
+          await expect(
+            dialog.getByText("This file has no data for this section", { exact: true }),
+          ).toBeVisible();
+          await hostsTab.click();
+          await expect(sources.getByRole("tab", { name: otherName, exact: true })).toHaveAttribute(
+            "aria-selected",
+            "true",
+          );
+          await sources.getByRole("tab", { name: sourceName, exact: true }).click();
+          await expect(selected).toBeChecked();
+          await dialog.getByRole("switch", { name: "Replace", exact: true }).click();
+          await dialog.getByRole("button", { name: "Import", exact: true }).click();
+          await expect(dialog).toHaveCount(0);
+          expect(applied).toBe(0);
+          expect(serverHosts).toEqual(before);
+          await saveImported(page);
+          expect(applied).toBe(1);
+          expect(serverHosts[source]).toEqual(incoming[source]);
+          expect(serverHosts[other]).toEqual(before[other]);
+          expect(serverGroups.map((group) => group.name)).toEqual(["Routing group"]);
+          await page.reload();
+          expect(serverHosts[source]).toEqual(incoming[source]);
+          expect(serverHosts[other]).toEqual(before[other]);
+          expect(applied).toBe(1);
+        });
+      }
+    }
+    test(`Hosts subscription import falls back from an empty groups subtab at ${width}px`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await showPage(page, "Domain addresses");
+      await page
+        .getByRole("tablist", { name: "Domain address sources", exact: true })
+        .getByRole("tab", { name: "Groups", exact: true })
+        .click();
+      const dialog = await openTransfer(page, {
+        hosts: {
+          groups: [],
+          subscriptions: [makeHostSubscription("c0000001", "Hosts subscription")],
+        },
+      });
+      const sources = dialog.getByRole("tablist", {
+        name: "Domain address sources",
+        exact: true,
+      });
+      await expect(
+        sources.getByRole("tab", { name: "Subscriptions", exact: true }),
+      ).toHaveAttribute("aria-selected", "true");
+      await expect(
+        dialog.getByRole("checkbox", { name: "Hosts subscription", exact: true }),
+      ).toBeChecked();
+      await sources.getByRole("tab", { name: "Groups", exact: true }).click();
+      await expect(dialog.getByRole("checkbox", { name: "Groups", exact: true })).not.toBeChecked();
+      await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+      expect(applied).toBe(0);
+    });
     for (const language of ["en", "ru"] as const) {
       test(`transfer controls and notifications use ${language} at ${width}px`, async ({
         page,
@@ -414,6 +613,27 @@ test.describe("Import/Export", () => {
           { groups: [makeGroup("11223344", "Imported")] },
           importLabel,
         );
+        const sections = dialog.getByRole("tablist", {
+          name: ru ? "Разделы импорта" : "Import sections",
+          exact: true,
+        });
+        const names = ru
+          ? ["Маршрутизация", "Адреса доменов", "Настройки"]
+          : ["Routing", "Domain addresses", "Settings"];
+        await expect(sections.getByRole("tab")).toHaveCount(3);
+        for (const [index, name] of names.entries())
+          await expect(sections.getByRole("tab").nth(index)).toHaveAccessibleName(name);
+        const routing = dialog.getByRole("tablist", {
+          name: ru ? "Маршрутизация" : "Routing",
+          exact: true,
+        });
+        await expect(routing.getByRole("tab")).toHaveCount(2);
+        await expect(
+          routing.getByRole("tab", { name: ru ? "Группы" : "Groups", exact: true }),
+        ).toHaveAttribute("aria-selected", "true");
+        await expect(
+          routing.getByRole("tab", { name: ru ? "Подписки" : "Subscriptions", exact: true }),
+        ).toBeVisible();
         await dialog
           .getByRole("button", { name: ru ? "Импортировать" : "Import", exact: true })
           .click();
@@ -860,6 +1080,12 @@ test.describe("Import/Export", () => {
       });
       const dialog = page.getByRole("dialog");
       const name = source === "settings" ? "Settings" : "Subscriptions";
+      await expect(
+        dialog.getByRole("tablist", { name: "Import sections", exact: true }).getByRole("tab", {
+          name: source === "settings" ? "Settings" : "Routing",
+          exact: true,
+        }),
+      ).toHaveAttribute("aria-selected", "true");
       await expect(dialog.getByRole("tab", { name, exact: true })).toHaveAttribute(
         "aria-selected",
         "true",
@@ -870,11 +1096,12 @@ test.describe("Import/Export", () => {
           exact: true,
         }),
       ).toBeChecked();
-      await dialog.getByRole("tab", { name: "Groups", exact: true }).click();
+      await showImportRouting(dialog, "Groups");
       await expect(
         dialog.getByRole("checkbox", { name: "Do not import", exact: true }),
       ).not.toBeChecked();
-      await dialog.getByRole("tab", { name, exact: true }).click();
+      if (source === "settings") await dialog.getByRole("tab", { name, exact: true }).click();
+      else await showImportRouting(dialog, "Subscriptions");
       await expect(dialog.getByRole("button", { name: "Import", exact: true })).toBeEnabled();
       const request = page.waitForRequest((req) => req.url().endsWith("/system/config/apply"));
       await dialog.getByRole("button", { name: "Import", exact: true }).click();
@@ -958,13 +1185,40 @@ test.describe("Import/Export", () => {
       await expect(dialog.getByText("config.mtrickle", { exact: false })).toHaveCount(0);
       await expect(dialog.getByText("Will import:", { exact: false })).toHaveCount(0);
       await expect(dialog.getByRole("tablist").getByRole("checkbox")).toHaveCount(0);
-      const groupsTab = dialog.getByRole("tab", { name: "Groups", exact: true });
+      const sections = dialog.getByRole("tablist", { name: "Import sections", exact: true });
+      await expect(sections.getByRole("tab")).toHaveCount(3);
+      const routingTab = sections.getByRole("tab", { name: "Routing", exact: true });
+      await expect(routingTab).toContainText("2");
+      await routingTab.focus();
+      const settingsTab = sections.getByRole("tab", { name: "Settings", exact: true });
+      await page.keyboard.press("End");
+      await expect(settingsTab).toHaveAttribute("aria-selected", "true");
+      await expect(settingsTab).toBeFocused();
+      await page.keyboard.press("Home");
+      await expect(routingTab).toHaveAttribute("aria-selected", "true");
+      await page.keyboard.press("ArrowLeft");
+      await expect(settingsTab).toHaveAttribute("aria-selected", "true");
+      await expect(settingsTab).toBeFocused();
+      await page.keyboard.press("Home");
+      await expect(routingTab).toHaveAttribute("aria-selected", "true");
+      await page.keyboard.press("ArrowRight");
+      await expect(
+        sections.getByRole("tab", { name: "Domain addresses", exact: true }),
+      ).toHaveAttribute("aria-selected", "true");
+      await expect(
+        dialog.getByText("This file has no data for this section", { exact: true }),
+      ).toBeVisible();
+      await page.keyboard.press("ArrowRight");
+      await expect(settingsTab).toHaveAttribute("aria-selected", "true");
+      await page.keyboard.press("Home");
+      await expect(routingTab).toHaveAttribute("aria-selected", "true");
+      const routing = dialog.getByRole("tablist", { name: "Routing", exact: true });
+      const groupsTab = routing.getByRole("tab", { name: "Groups", exact: true });
+      const subscriptionsTab = routing.getByRole("tab", { name: "Subscriptions", exact: true });
       await groupsTab.focus();
       await page.keyboard.press("ArrowRight");
-      await expect(dialog.getByRole("tab", { name: "Subscriptions", exact: true })).toHaveAttribute(
-        "aria-selected",
-        "true",
-      );
+      await expect(subscriptionsTab).toHaveAttribute("aria-selected", "true");
+      await expect(routingTab).toHaveAttribute("aria-selected", "true");
       await expect(dialog.getByRole("checkbox", { name: "Clouds", exact: true })).not.toBeChecked();
       await page.keyboard.press("ArrowLeft");
       await expect(dialog.getByRole("checkbox", { name: "Video", exact: true })).toBeChecked();
@@ -979,7 +1233,7 @@ test.describe("Import/Export", () => {
         await expect(dialog.getByRole("checkbox", { name, exact: true })).not.toBeChecked();
       }
       await expect(dialog.getByRole("checkbox", { name: "Log level", exact: true })).toHaveCount(0);
-      const subscriptionsTab = dialog.getByRole("tab", { name: "Subscriptions", exact: true });
+      await routingTab.click();
       await subscriptionsTab.click({ position: { x: 2, y: 2 } });
       await expect(dialog.getByRole("checkbox", { name: "Clouds", exact: true })).not.toBeChecked();
       await dialog.getByText("Clouds", { exact: true }).click();
@@ -994,10 +1248,22 @@ test.describe("Import/Export", () => {
       await subscriptionsTab.click();
       await expect(dialog.getByRole("checkbox", { name: "Clouds", exact: true })).not.toBeChecked();
       await dialog.getByRole("button", { name: "All", exact: true }).click();
+      await expect(routingTab).toContainText("2");
+      await dialog.getByRole("tab", { name: "Settings", exact: true }).click();
+      await dialog.getByRole("button", { name: "All", exact: true }).click();
+      await dialog.getByRole("button", { name: "Reset", exact: true }).click();
+      await routingTab.click();
+      await expect(subscriptionsTab).toHaveAttribute("aria-selected", "true");
+      await expect(dialog.getByRole("checkbox", { name: "Clouds", exact: true })).toBeChecked();
+      await groupsTab.click();
+      await expect(dialog.getByRole("checkbox", { name: "Video", exact: true })).toBeChecked();
+      await expect(
+        dialog.getByRole("checkbox", { name: "Skip group", exact: true }),
+      ).not.toBeChecked();
       for (const region of [
         dialog,
         dialog.locator(".import-config"),
-        dialog.getByRole("tablist"),
+        ...(await dialog.getByRole("tablist").all()),
       ]) {
         expect(
           await region.evaluate((element) => element.scrollWidth - element.clientWidth),
@@ -1225,7 +1491,7 @@ test.describe("Import/Export", () => {
       for (const region of [
         dialog,
         dialog.locator(".import-config"),
-        dialog.getByRole("tablist"),
+        ...(await dialog.getByRole("tablist").all()),
       ]) {
         expect(
           await region.evaluate((element) => element.scrollWidth - element.clientWidth),

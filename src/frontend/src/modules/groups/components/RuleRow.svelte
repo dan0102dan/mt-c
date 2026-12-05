@@ -19,6 +19,11 @@
 
   type Props = {
     ruleTypes?: { value: string; label: string }[];
+    ruleNameLabel?: string;
+    ruleNamePlaceholder?: string;
+    ruleNameMinWidth?: string;
+    isRuleNameValid?: (rule: Rule) => boolean;
+    isRulePatternValid?: (rule: Rule) => boolean;
     dragScope?: string;
     rule: Rule;
     rule_index: number;
@@ -32,6 +37,11 @@
 
   let {
     ruleTypes = RULE_TYPES,
+    ruleNameLabel = "Name",
+    ruleNamePlaceholder = "rule name...",
+    ruleNameMinWidth,
+    isRuleNameValid,
+    isRulePatternValid,
     dragScope = "rule",
     rule = $bindable(),
     rule_index,
@@ -48,7 +58,10 @@
     throw new Error("GroupsStore context is missing");
   }
 
-  const patternInvalid = $derived(!store.isRuleValid(group_id, rule));
+  const patternInvalid = $derived(
+    isRulePatternValid ? !isRulePatternValid(rule) : !store.isRuleValid(group_id, rule),
+  );
+  const nameInvalid = $derived(isRuleNameValid ? !isRuleNameValid(rule) : false);
 
   function patternValidation() {
     store.markDataRevision();
@@ -192,6 +205,8 @@
 >
   <div
     class="rule-row"
+    class:wide-name-column={Boolean(ruleNameMinWidth)}
+    style:--rule-name-min-width={ruleNameMinWidth}
     role="presentation"
     ondragenter={updateDropIntent}
     ondragover={updateDropIntent}
@@ -202,12 +217,19 @@
       <Grip />
     </div>
     <div class="name">
-      <div class="label">{t("Name")}</div>
+      <div class="label">{t(ruleNameLabel)}</div>
       <div class="search-highlight-field">
         <input
           type="text"
-          placeholder={t("rule name...")}
+          placeholder={t(ruleNamePlaceholder)}
+          aria-label={ruleNameLabel !== "Name" ? t(ruleNameLabel) : undefined}
+          aria-invalid={isRuleNameValid ? nameInvalid : undefined}
+          title={nameInvalid ? t("Enter a valid IPv4 or IPv6 address") : undefined}
+          spellcheck={isRuleNameValid ? false : undefined}
+          autocapitalize={isRuleNameValid ? "off" : undefined}
+          autocomplete={isRuleNameValid ? "off" : undefined}
           class="table-input"
+          class:invalid={nameInvalid}
           class:search-text-hidden={hasNameSearchHighlight}
           bind:value={rule.name}
         />
@@ -293,6 +315,27 @@
     padding: 0.1rem;
     background: inherit;
     border-radius: inherit;
+  }
+
+  .rule-row.wide-name-column {
+    grid-template-columns:
+      2.5rem var(--rule-name-min-width) 7rem minmax(12rem, 1fr) 7.5rem;
+  }
+
+  .wide-name-column .name,
+  .wide-name-column .type,
+  .wide-name-column .pattern {
+    min-width: 0;
+  }
+
+  .wide-name-column .name .table-input {
+    min-width: 0;
+    white-space: nowrap;
+  }
+
+  .table-input.invalid,
+  .table-input.invalid:focus-visible {
+    border-bottom-color: var(--red);
   }
 
   .rule[data-duplicate-highlighted="true"] .rule-row {
@@ -488,7 +531,8 @@
   }
 
   @media (max-width: 700px) {
-    .rule-row {
+    .rule-row,
+    .rule-row.wide-name-column {
       display: grid;
       grid-template-columns: minmax(0, 1fr) auto;
       column-gap: 0.4rem;
@@ -508,6 +552,14 @@
       gap: 0.35rem;
       padding: 0.05rem 0;
       grid-column: 1;
+    }
+    .wide-name-column .name,
+    .wide-name-column .type,
+    .wide-name-column .pattern {
+      grid-template-columns: 4.5rem minmax(0, 1fr);
+    }
+    .wide-name-column .label {
+      width: 4.5rem;
     }
     .name .label,
     .pattern .label,

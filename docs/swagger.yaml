@@ -1,36 +1,42 @@
 definitions:
   types.HostsRule:
     type: object
-    required: [id, rule, enable]
+    required: [id, rule, address, enable]
     properties:
       id: {type: string, pattern: '^[0-9a-f]{8}$'}
-      name: {type: string, description: 'Optional label, maximum 255 UTF-8 bytes.'}
+      address:
+        type: string
+        description: >-
+          One canonical IPv4 or IPv6 literal. Multiple rows may share a pattern with different addresses.
+          Duplicate type, normalized pattern and normalized address combinations in one group are rejected.
       type: {type: string, enum: [domain, namespace, wildcard, regex], default: domain}
       rule:
         type: string
         description: >-
           Domain and namespace use canonical lowercase ASCII or punycode hostnames without a trailing DNS dot.
-          Namespace matches the name and its subdomains. Wildcard uses the existing * and ? matcher with
+          Namespace matches the name and its dot-boundary subdomains at any depth. Wildcard uses the existing * and ? matcher with
           ASCII case folding for Hosts. Regex uses the routing PCRE2 engine; pattern case and escapes are preserved.
           Input limits are 255 UTF-8 bytes for domain/namespace (253 after hostname normalization)
           and 4096 UTF-8 bytes for wildcard/regex. Wildcard accepts ASCII letters, digits, hyphens, dots,
           * and ?, with no leading/trailing dot, adjacent dots or adjacent stars.
-          Omitted type means domain for compatibility with existing Hosts configurations.
+          Omitted type defaults to domain.
       enable: {type: boolean}
   types.HostsGroup:
     type: object
     description: >-
-      Enabled rules of all four types share the group's IP addresses. Matching manual groups take precedence
-      over subscriptions; higher priority wins, then collection order. A more specific pattern has no extra priority.
-    required: [id, name, ipv4, ipv6, rules]
+      Each rule owns one IP address. Matching manual groups take precedence over subscriptions;
+      higher numeric priority wins. At equal priority, domain wins over the longest matching namespace,
+      followed by wildcard/regex. Collection order breaks remaining group ties; wildcard/regex patterns
+      within a group use first matching pattern order, not expression length. Only enabled rows with
+      the winning group, type and canonical pattern contribute their distinct addresses.
+      A missing requested address family returns NOERROR/NODATA without broader-pattern fallback.
+    required: [id, name, rules]
     properties:
       id: {type: string, pattern: '^[0-9a-f]{8}$'}
       name: {type: string, description: Nonempty; maximum 255 UTF-8 bytes.}
       color: {type: string, default: '#ffffff'}
       enable: {type: boolean}
       priority: {type: integer, minimum: 1, maximum: 999, default: 300}
-      ipv4: {type: string, description: IPv4 literal or empty. At least one address family is required.}
-      ipv6: {type: string, description: IPv6 literal or empty. At least one address family is required.}
       rules: {type: array, items: {$ref: '#/definitions/types.HostsRule'}}
   types.HostsRecord:
     type: object
@@ -54,6 +60,17 @@ definitions:
       id: {type: string, pattern: '^[0-9a-f]{8}$'}
       name: {type: string, description: Nonempty; maximum 255 UTF-8 bytes.}
       url: {type: string, description: HTTP(S) hosts text URL; GitHub blob URLs fetch raw content; maximum 4096 bytes.}
+      fetchInterface:
+        type: string
+        maxLength: 15
+        x-nullable: true
+        default: ''
+        description: >-
+          Kernel device used to download this source. Empty, omitted or null on collection replacement
+          selects system routing; canonical responses omit empty values. Nonempty values use the routing
+          subscription validator (ASCII letters, digits, underscore, dot and hyphen; not '.', '..' or
+          'blackhole'). Profiles are not devices. A valid but unavailable device is retained in configuration;
+          its download fails without falling back to system routing. YAML/config snapshots use fetch_interface.
       enable: {type: boolean}
       priority: {type: integer, minimum: 1, maximum: 999, default: 100}
       interval: {type: integer, minimum: 0, maximum: 4294967295, default: 86400, description: Seconds; zero disables automatic updates.}
@@ -556,12 +573,12 @@ info:
 paths:
   /api/v1/hosts/groups:
     get:
-      summary: Get exact domain address groups
+      summary: Get domain address groups
       produces: [application/json]
       responses:
         '200': {description: Canonical groups, schema: {$ref: '#/definitions/types.HostsGroups'}}
     put:
-      summary: Replace and save exact domain address groups
+      summary: Replace and save domain address groups
       description: Validation and index construction precede atomic publication. Active Hosts require DNS proxy mode. A disk failure returns PERSISTENCE_FAILED, applied true and the canonical groups for retry.
       consumes: [application/json]
       produces: [application/json]
@@ -581,7 +598,7 @@ paths:
         '200': {description: Canonical subscriptions, schema: {$ref: '#/definitions/types.HostsSubscriptions'}}
     put:
       summary: Replace and save hosts subscriptions
-      description: Does not fetch URLs. Preview a new source first or sync a saved source. Pair-based enable exceptions survive refresh. An explicit overrides array is imported; omission preserves existing exceptions. For the same ID and URL the cached ID/domain/address set and lastUpdate must match; order and enable edits are allowed. Stale caches return 409 with code SUBSCRIPTION_CHANGED. Configuration import can replace complete source caches.
+      description: Does not fetch URLs. Preview a new source first or sync a saved source. Pair-based enable exceptions survive refresh. An explicit overrides array is imported; omission preserves existing exceptions. For the same ID and URL the cached ID/domain/address set and lastUpdate must match; order and enable edits are allowed. Stale caches return 409 with code SUBSCRIPTION_CHANGED. Configuration import can replace complete source caches. This replaces the complete collection; an omitted, null or empty fetchInterface selects system routing.
       consumes: [application/json]
       produces: [application/json]
       parameters:
@@ -598,6 +615,12 @@ paths:
       produces: [application/json]
       parameters:
         - {in: query, name: url, type: string, required: true}
+        - in: query
+          name: fetchInterface
+          type: string
+          maxLength: 15
+          default: ''
+          description: Download through this kernel device using the routing subscription downloader; omission or empty uses system routing.
       responses:
         '200':
           description: Canonical preview records
@@ -605,21 +628,34 @@ paths:
             type: object
             properties:
               rules: {type: array, items: {$ref: '#/definitions/types.HostsRecord'}}
-        '400': {description: Invalid hosts text or URL}
+        '400': {description: Invalid hosts text, URL or download interface}
         '413': {description: Source size or record limit exceeded}
         '502': {description: Download failed}
         '503': {description: Worker queue unavailable}
   /api/v1/hosts/subscriptions/{subscriptionID}/sync:
     post:
       summary: Refresh and save a stored hosts subscription
-      description: No request body. Download and parse run on bounded workers; failed or stale completions retain previous data. Returns the raw canonical subscription object.
+      description: Download and parse run on the existing bounded subscription workers. An optional fetchInterface overrides the download device for this request only; an absent or null field uses the saved device, while an empty string selects system routing. The override is never saved. Scheduled refreshes use the saved device. Failed downloads or stale completions retain previous data. Returns the raw canonical subscription object, including the saved download device when nonempty.
+      consumes: [application/json]
       produces: [application/json]
       parameters:
         - {in: path, name: subscriptionID, type: string, required: true}
         - {in: query, name: save, type: boolean, default: true}
+        - in: body
+          name: body
+          required: false
+          schema:
+            type: object
+            additionalProperties: false
+            properties:
+              fetchInterface:
+                type: string
+                maxLength: 15
+                x-nullable: true
+                description: One-request download device override; null uses the saved device and empty selects system routing.
       responses:
         '200': {description: Canonical refreshed subscription, schema: {$ref: '#/definitions/types.HostsSubscription'}}
-        '400': {description: Invalid source text}
+        '400': {description: Invalid source text or download interface override}
         '404': {description: Subscription not found}
         '409': {description: Subscription changed or sync already pending}
         '413': {description: Source or address limits exceeded}

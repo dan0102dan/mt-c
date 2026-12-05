@@ -12,6 +12,7 @@ import {
   type HostSubscription,
   type HostSubscriptionRule,
 } from "../src/modules/hosts/hosts-data.ts";
+import { isFetchInterface } from "../src/utils/fetch-interface.ts";
 
 const API_BASE = "/api/v1/hosts";
 const SOURCE = `149.154.167.220 my.telegram.org
@@ -39,7 +40,12 @@ function canonicalSubscription(next: HostSubscription, previous?: HostSubscripti
     if (rule.enable) overrides.delete(key);
     else overrides.set(key, { rule: rule.rule, address: rule.address, enable: false });
   }
-  return { ...next, overrides: [...overrides.values()].filter((entry) => !entry.enable) };
+  const { fetchInterface, ...metadata } = next;
+  return {
+    ...metadata,
+    ...(fetchInterface ? { fetchInterface } : {}),
+    overrides: [...overrides.values()].filter((entry) => !entry.enable),
+  };
 }
 
 /** Deterministic fixtures; this development mock never downloads external URLs. */
@@ -52,12 +58,10 @@ export function registerMockHostsRoutes(app: Hono) {
         color: "#5b337f",
         priority: 300,
         enable: true,
-        ipv4: "149.154.167.220",
-        ipv6: "",
         rules: [
           {
             id: "61000001",
-            name: "Telegram",
+            address: "149.154.167.220",
             type: "domain",
             rule: "my.telegram.org",
             enable: true,
@@ -137,10 +141,28 @@ export function registerMockHostsRoutes(app: Hono) {
   app.get(`${API_BASE}/subscriptions/rules`, (c) => {
     if (!validHostsUrl(c.req.query("url") ?? ""))
       return c.json({ error: "Invalid hosts URL" }, 400);
+    if (!isFetchInterface(c.req.query("fetchInterface") ?? ""))
+      return c.json({ error: "Invalid download interface" }, 400);
     return c.json({ rules: sourceRules() });
   });
   app.post(`${API_BASE}/subscriptions/:id/sync`, async (c) => {
-    if ((await c.req.text()).length) return c.json({ error: "Sync does not accept a body" }, 400);
+    let body: unknown;
+    try {
+      const text = await c.req.text();
+      body = text ? JSON.parse(text) : {};
+    } catch {
+      return c.json({ error: "Invalid sync request" }, 400);
+    }
+    if (!body || typeof body !== "object" || Array.isArray(body))
+      return c.json({ error: "Invalid sync request" }, 400);
+    if (Object.keys(body).some((key) => key !== "fetchInterface"))
+      return c.json({ error: "Invalid sync request" }, 400);
+    if (
+      "fetchInterface" in body &&
+      body.fetchInterface !== null &&
+      !isFetchInterface(body.fetchInterface)
+    )
+      return c.json({ error: "Invalid download interface" }, 400);
     const index = hosts.subscriptions.findIndex((sub) => sub.id === c.req.param("id"));
     if (index < 0) return c.json({ error: "Subscription not found" }, 404);
     const previous = hosts.subscriptions[index];

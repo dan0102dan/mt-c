@@ -12,11 +12,11 @@
 
 void mt_hosts_rule_free(mt_hosts_rule_t *r) {
     if (!r) { return; }
-    free(r->name); free(r->type); free(r->rule); free(r);
+    free(r->address); free(r->type); free(r->rule); free(r);
 }
 void mt_hosts_group_free(mt_hosts_group_t *g) {
     if (!g) { return; }
-    free(g->name); free(g->color); free(g->ipv4); free(g->ipv6);
+    free(g->name); free(g->color);
     for (size_t i = 0; i < g->n_rules; i++) { mt_hosts_rule_free(g->rules[i]); }
     free(g->rules); free(g);
 }
@@ -30,7 +30,7 @@ void mt_hosts_records_free(mt_hosts_record_t **r, size_t count) {
 }
 void mt_hosts_subscription_free(mt_hosts_subscription_t *s) {
     if (!s) { return; }
-    free(s->name); free(s->url); mt_hosts_records_free(s->rules, s->n_rules);
+    free(s->name); free(s->url); free(s->fetch_iface); mt_hosts_records_free(s->rules, s->n_rules);
     for (size_t i = 0; i < s->n_overrides; i++) {
         free(s->overrides[i]->rule); free(s->overrides[i]->address); free(s->overrides[i]);
     }
@@ -112,6 +112,23 @@ static mt_err_t array_size(const cJSON *j, size_t *n) {
     return *n > MT_HOSTS_MAX_RECORDS ? MT_ERR_LIMIT : MT_OK;
 }
 
+static mt_err_t append_manual_rule(mt_hosts_group_t *group, mt_hosts_rule_t *rule,
+                                    mt_lookup_t *pairs) {
+    /* Embedded separators cannot collide with a regex containing punctuation. */
+    char key[MT_HOSTS_MAX_PATTERN_BYTES + sizeof(MT_RULE_NAMESPACE) + INET6_ADDRSTRLEN + 2];
+    size_t type_len = strlen(rule->type) + 1, rule_len = strlen(rule->rule) + 1;
+    size_t address_len = strlen(rule->address);
+    memcpy(key, rule->type, type_len);
+    memcpy(key + type_len, rule->rule, rule_len);
+    memcpy(key + type_len + rule_len, rule->address, address_len);
+    bool inserted = false;
+    mt_err_t err = mt_lookup_put(pairs, key, type_len + rule_len + address_len, 0, &inserted);
+    if (err == MT_OK && !inserted) { err = MT_ERR_EXIST; }
+    if (err == MT_OK) { group->rules[group->n_rules++] = rule; }
+    else { mt_hosts_rule_free(rule); }
+    return err;
+}
+
 static mt_err_t parse_group(const cJSON *j, mt_hosts_group_t **out, mt_lookup_t *ids) {
     *out = NULL;
     if (!object_valid(j)) { return MT_ERR_INVAL; }
@@ -128,41 +145,27 @@ static mt_err_t parse_group(const cJSON *j, mt_hosts_group_t **out, mt_lookup_t 
     if (err == MT_OK) { err = boolean_value(j, "enable", &g->enable, false); }
     if (err == MT_OK) { err = number_value(j, "priority", &priority, MT_GROUP_DEFAULT_PRIORITY, MT_PRIORITY_MIN, MT_PRIORITY_MAX); }
     g->priority = (uint16_t)priority;
-    if (err == MT_OK) { err = string_value(j, "ipv4", &g->ipv4, "", 64, false); }
-    if (err == MT_OK) { err = string_value(j, "ipv6", &g->ipv6, "", 64, false); }
-    if (err == MT_OK) { err = mt_hosts_normalize_address(&g->ipv4, AF_INET, true); }
-    if (err == MT_OK) { err = mt_hosts_normalize_address(&g->ipv6, AF_INET6, true); }
-    if (err == MT_OK && !*g->ipv4 && !*g->ipv6) { err = MT_ERR_INVAL; }
     const cJSON *rules = field(j, "rules"), *item;
     size_t count = 0;
     if (err == MT_OK) { err = array_size(rules, &count); }
     if (err == MT_OK && count && !(g->rules = calloc(count, sizeof(*g->rules)))) { err = MT_ERR_NOMEM; }
-    mt_lookup_t domains = {0};
+    mt_lookup_t pairs = {0};
     cJSON_ArrayForEach(item, rules) {
         if (err != MT_OK) { break; }
         mt_hosts_rule_t *r = calloc(1, sizeof(*r));
         if (!r) { err = MT_ERR_NOMEM; break; }
-        g->rules[g->n_rules++] = r;
-        if (!object_valid(item)) { err = MT_ERR_INVAL; break; }
+        if (!object_valid(item)) { mt_hosts_rule_free(r); err = MT_ERR_INVAL; break; }
         err = id_value(item, &r->id, ids);
-        if (err == MT_OK) { err = string_value(item, "name", &r->name, "", 255, false); }
         if (err == MT_OK) { err = string_value(item, "type", &r->type, MT_RULE_DOMAIN, 9, true); }
         if (err == MT_OK) { err = string_value(item, "rule", &r->rule, NULL, MT_HOSTS_MAX_PATTERN_BYTES, true); }
         if (err == MT_OK) { err = mt_hosts_normalize_rule(r->type, &r->rule); }
         if (err == MT_OK) { err = boolean_value(item, "enable", &r->enable, false); }
-        if (err == MT_OK) {
-            bool inserted = false;
-            /* A pattern's type is part of its identity: domain and namespace
-             * with the same spelling have different matching semantics. */
-            char key[MT_HOSTS_MAX_PATTERN_BYTES + sizeof(MT_RULE_NAMESPACE)];
-            size_t type_len = strlen(r->type) + 1, rule_len = strlen(r->rule);
-            memcpy(key, r->type, type_len);
-            memcpy(key + type_len, r->rule, rule_len);
-            err = mt_lookup_put(&domains, key, type_len + rule_len, 0, &inserted);
-            if (err == MT_OK && !inserted) { err = MT_ERR_EXIST; }
-        }
+        if (err == MT_OK) { err = string_value(item, "address", &r->address, NULL, 64, true); }
+        if (err == MT_OK) { err = mt_hosts_normalize_address(&r->address, AF_UNSPEC, false); }
+        if (err != MT_OK) { mt_hosts_rule_free(r); break; }
+        err = append_manual_rule(g, r, &pairs);
     }
-    mt_lookup_clear(&domains);
+    mt_lookup_clear(&pairs);
     if (err != MT_OK) { mt_hosts_group_free(g); return err; }
     *out = g; return MT_OK;
 }
@@ -196,6 +199,12 @@ static mt_err_t parse_subscription(const cJSON *j, mt_hosts_subscription_t **out
     if (err == MT_OK) { err = string_value(j, "name", &s->name, NULL, 255, true); }
     if (err == MT_OK) { err = string_value(j, "url", &s->url, NULL, 4096, true); }
     if (err == MT_OK && strncmp(s->url, "https://", 8) && strncmp(s->url, "http://", 7)) { err = MT_ERR_INVAL; }
+    const cJSON *iface = field(j, persisted ? "fetch_interface" : "fetchInterface");
+    if (err == MT_OK && iface && !cJSON_IsNull(iface)) {
+        if (!cJSON_IsString(iface) || !mt_subscription_fetch_interface_valid(iface->valuestring)) {
+            err = MT_ERR_INVAL;
+        } else if (*iface->valuestring) { err = mt_strset(&s->fetch_iface, iface->valuestring); }
+    }
     if (err == MT_OK) { err = boolean_value(j, "enable", &s->enable, false); }
     if (err == MT_OK) { err = number_value(j, "priority", &priority, MT_SUBSCRIPTION_DEFAULT_PRIORITY, MT_PRIORITY_MIN, MT_PRIORITY_MAX); }
     s->priority = (uint16_t)priority;
@@ -263,7 +272,7 @@ mt_err_t mt_hosts_config_parse_json(const cJSON *j, mt_hosts_config_t *out,
     mt_lookup_clear(&ids);
     if (err == MT_OK) { err = mt_hosts_config_check_limits(out); }
     if (err != MT_OK) {
-        if (message && size) { snprintf(message, size, "Invalid domain addresses: check IDs, names, rule types/patterns, IPv4/IPv6 addresses and duplicate records"); }
+        if (message && size) { snprintf(message, size, "Invalid domain addresses: check IDs, names, rule types/patterns, IPv4/IPv6 addresses, download interfaces and duplicate records"); }
         mt_hosts_config_clear(out); return err;
     }
     out->present = true; return MT_OK;
@@ -277,12 +286,11 @@ static cJSON *group_json(const mt_hosts_group_t *g) {
     cJSON *j = cJSON_CreateObject(), *rules = j ? cJSON_AddArrayToObject(j, "rules") : NULL;
     if (!rules || !add_id(j, g->id) || !cJSON_AddStringToObject(j, "name", g->name) ||
         !cJSON_AddStringToObject(j, "color", g->color) || !cJSON_AddBoolToObject(j, "enable", g->enable) ||
-        !cJSON_AddNumberToObject(j, "priority", g->priority) || !cJSON_AddStringToObject(j, "ipv4", g->ipv4) ||
-        !cJSON_AddStringToObject(j, "ipv6", g->ipv6)) { cJSON_Delete(j); return NULL; }
+        !cJSON_AddNumberToObject(j, "priority", g->priority)) { cJSON_Delete(j); return NULL; }
     for (size_t i = 0; i < g->n_rules; i++) {
         const mt_hosts_rule_t *r = g->rules[i]; cJSON *row = cJSON_CreateObject();
         if (!row || !cJSON_AddItemToArray(rules, row)) { cJSON_Delete(row); goto fail; }
-        if (!add_id(row, r->id) || !cJSON_AddStringToObject(row, "name", r->name ? r->name : "") ||
+        if (!add_id(row, r->id) || !cJSON_AddStringToObject(row, "address", r->address) ||
             !cJSON_AddStringToObject(row, "type", r->type ? r->type : MT_RULE_DOMAIN) || !cJSON_AddStringToObject(row, "rule", r->rule) ||
             !cJSON_AddBoolToObject(row, "enable", r->enable)) { goto fail; }
     }
@@ -308,6 +316,8 @@ cJSON *mt_hosts_subscription_json(const mt_hosts_subscription_t *s, bool persist
         !cJSON_AddStringToObject(j, "url", s->url) || !cJSON_AddBoolToObject(j, "enable", s->enable) ||
         !cJSON_AddNumberToObject(j, "priority", s->priority) || !cJSON_AddNumberToObject(j, "interval", s->interval) ||
         !cJSON_AddNumberToObject(j, persisted ? "last_update" : "lastUpdate", s->last_update)) { goto fail; }
+    if (s->fetch_iface && *s->fetch_iface &&
+        !cJSON_AddStringToObject(j, persisted ? "fetch_interface" : "fetchInterface", s->fetch_iface)) { goto fail; }
     {
         cJSON *items = cJSON_AddArrayToObject(j, "overrides");
         if (!items) { goto fail; }
@@ -486,6 +496,9 @@ mt_err_t mt_hosts_config_check_limits(const mt_hosts_config_t *c) {
             const mt_hosts_group_t *group = kind ? NULL : c->groups[i];
             if ((kind && (!sub || (sub->n_rules && !sub->rules))) ||
                 (!kind && (!group || (group->n_rules && !group->rules)))) {
+                err = MT_ERR_INVAL; break;
+            }
+            if (sub && !mt_subscription_fetch_interface_valid(sub->fetch_iface)) {
                 err = MT_ERR_INVAL; break;
             }
             const mt_id_t *id = kind ? &sub->id : &group->id;

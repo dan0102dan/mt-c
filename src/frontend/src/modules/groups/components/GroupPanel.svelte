@@ -29,12 +29,20 @@
     SortNeutral,
   } from "../../../components/ui/icons";
   import { draggable, droppable } from "../../../lib/dnd";
+  import type { Rule } from "../../../types";
   import { copyRulePatternsToClipboard } from "../../../utils/copy-rule-patterns";
   import { defaultRule } from "../../../utils/defaults";
   import { type SortDirection, type SortField } from "../../../utils/rule-sorter";
 
   type Props = {
     destination?: Snippet;
+    showDestination?: boolean;
+    ruleNameLabel?: string;
+    ruleNamePlaceholder?: string;
+    ruleNameColumnWidth?: (rules: readonly Rule[]) => string;
+    isRuleNameValid?: (rule: Rule) => boolean;
+    isRulePatternValid?: (rule: Rule) => boolean;
+    onCopyRules?: (rules: Rule[]) => void;
     ruleTypes?: { value: string; label: string }[];
     groupScope?: string;
     ruleScope?: string;
@@ -49,6 +57,13 @@
 
   let {
     destination,
+    showDestination = true,
+    ruleNameLabel = "Name",
+    ruleNamePlaceholder = "rule name...",
+    ruleNameColumnWidth,
+    isRuleNameValid,
+    isRulePatternValid,
+    onCopyRules,
     ruleTypes,
     groupScope = "group",
     ruleScope = "rule",
@@ -85,6 +100,7 @@
   let is_desktop = $derived(client_width > 668);
 
   let group = $derived(store.data[group_index]);
+  const ruleNameMinWidth = $derived(group && ruleNameColumnWidth?.(group.rules));
   let searchActive = $derived(store.searchActive);
   let searchQuery = $derived(store.normalizedSearch);
   let isGroupSearchMatched = $derived(group ? store.searchMatchedGroupIds.has(group.id) : false);
@@ -104,7 +120,9 @@
   }
 
   function copyRulePatterns() {
-    if (group) copyRulePatternsToClipboard(group.rules);
+    if (!group) return;
+    if (onCopyRules) onCopyRules(group.rules);
+    else copyRulePatternsToClipboard(group.rules);
   }
 
   type GroupDnD = {
@@ -357,10 +375,10 @@
           </div>
         </div>
 
-        <div class="group-actions">
-          {#if destination}
+        <div class="group-actions" class:no-destination={!showDestination}>
+          {#if showDestination && destination}
             {@render destination()}
-          {:else}
+          {:else if showDestination}
             <RouteSelect bind:interface={group.interface} bind:profile={group.profile} />
           {/if}
 
@@ -453,7 +471,11 @@
       <Collapsible.Content>
         {#snippet child({ props })}
           {#if effectiveOpen}
-            <div {...props}>
+            <div
+              {...props}
+              class:wide-name-column={Boolean(ruleNameMinWidth)}
+              style:--rule-name-min-width={ruleNameMinWidth}
+            >
               {#if totalRulesCount > 0}
                 <div class="group-rules-header">
                   <div class="group-rules-header-column total">
@@ -467,7 +489,7 @@
                     class="group-rules-header-column clickable"
                     onclick={() => handleSort("name")}
                   >
-                    {t("Name")}
+                    {t(ruleNameLabel)}
                     <div class="sort-icon">
                       {#if panelState.sortField === "name" && panelState.sortDirection === "desc"}
                         <SortAsc size={16} />
@@ -517,6 +539,11 @@
                       {@const rule = group.rules[originalIndex]}
                       <RuleRow
                         {ruleTypes}
+                        {ruleNameLabel}
+                        {ruleNamePlaceholder}
+                        {ruleNameMinWidth}
+                        {isRuleNameValid}
+                        {isRulePatternValid}
                         dragScope={ruleScope}
                         key={rule.id}
                         bind:rule={group.rules[originalIndex]}
@@ -747,6 +774,31 @@
     border-bottom: 1px solid var(--bg-light-extra);
   }
 
+  .wide-name-column {
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: auto;
+    font-size: 1rem;
+  }
+
+  .wide-name-column .group-rules-header {
+    box-sizing: border-box;
+    font-size: 1rem;
+    grid-template-columns:
+      2.5rem var(--rule-name-min-width) 7rem minmax(12rem, 1fr) 7.5rem;
+    gap: 0.5rem;
+    padding-inline: 0.1rem;
+    min-width: calc(var(--rule-name-min-width) + 31.2rem);
+  }
+
+  .wide-name-column .group-rules-header-column {
+    font-size: 0.9rem;
+  }
+
+  .wide-name-column .group-rules {
+    min-width: calc(var(--rule-name-min-width) + 31.2rem);
+  }
+
   .group-rules-header-column {
     & {
       display: flex;
@@ -854,6 +906,16 @@
 
     :global(.group-actions > *:nth-child(2)) {
       margin-left: auto;
+    }
+
+    :global(.group-actions.no-destination > *:nth-child(1)) {
+      min-width: 0;
+      flex: none;
+    }
+
+    .wide-name-column .group-rules-header,
+    .wide-name-column .group-rules {
+      min-width: calc(var(--rule-name-min-width) + 12rem);
     }
 
     .group-rules-header {

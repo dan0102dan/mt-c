@@ -217,6 +217,39 @@ Deno.test("an explicit imported subscription cache remains the requested target"
 });
 
 Deno.test(
+  "hosts sync retains the unsaved download interface and late edits while refreshing its cache",
+  () => {
+    const before = { ...source(), fetchInterface: "" };
+    const draft = { ...structuredClone(before), fetchInterface: "wg0" };
+    const fresh = source();
+    fresh.lastUpdate = 200;
+    fresh.rules = [{ id: "20000002", rule: "new.example", address: "192.0.2.2", enable: true }];
+    const [retained] = retainHostSubscriptionsDraft([before], [draft], [fresh]);
+    assert.equal(retained.fetchInterface, "wg0");
+    assert.equal(retained.lastUpdate, 200);
+    assert.deepEqual(retained.rules, fresh.rules);
+    assert.equal(fresh.fetchInterface, undefined);
+
+    // A callback or another owner can edit the draft while the request is pending.
+    draft.fetchInterface = "br0";
+    draft.name = "Late name";
+    const [late] = retainHostSubscriptionsDraft([before], [draft], [fresh]);
+    assert.equal(late.fetchInterface, "br0");
+    assert.equal(late.name, "Late name");
+    assert.deepEqual(late.rules, fresh.rules);
+    assert.equal(before.fetchInterface, "");
+
+    const saved = { ...source(), fetchInterface: "wg0" };
+    const [cleared] = retainHostSubscriptionsDraft(
+      [saved],
+      [{ ...saved, fetchInterface: "" }],
+      [saved],
+    );
+    assert.equal(cleared.fetchInterface, "");
+  },
+);
+
+Deno.test(
   "reordering cached rows and editing a header does not replace freshly downloaded membership",
   () => {
     const before = source();
@@ -239,3 +272,23 @@ Deno.test(
     assert.deepEqual(retained.overrides, []);
   },
 );
+
+Deno.test("late per-rule IP edits retain siblings and canonical addresses independently", () => {
+  const submitted = [
+    {
+      id: "10000001",
+      rules: [
+        { id: "20000001", name: "2001:0db8::1", type: "domain", rule: "example.org", enable: true },
+        { id: "20000002", name: "192.0.2.1", type: "domain", rule: "example.org", enable: true },
+      ],
+    },
+  ];
+  const current = structuredClone(submitted);
+  current[0].rules[1].name = "192.0.2.";
+  const confirmed = structuredClone(submitted);
+  confirmed[0].rules[0].name = "2001:db8::1";
+  const retained = retainHostsDraft(submitted, current, confirmed);
+  assert.equal(retained[0].rules[0].name, "2001:db8::1");
+  assert.equal(retained[0].rules[1].name, "192.0.2.");
+  assert.equal(confirmed[0].rules[1].name, "192.0.2.1");
+});

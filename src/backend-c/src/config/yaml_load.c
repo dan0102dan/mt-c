@@ -812,6 +812,9 @@ static cJSON *hosts_yaml_json(yaml_document_t *doc, node_t *node, const char *ke
     if (node->type == YAML_SCALAR_NODE) {
         const char *text = scalar_text(node);
         if (strlen(text) != node->data.scalar.length) { return NULL; }
+        if (key && !strcmp(key, "fetch_interface") && node_is_null(node)) {
+            return cJSON_CreateNull();
+        }
         if (key && (!strcmp(key, "enable"))) {
             mt_scalar_value_t v = mt_yaml_resolve_plain(text);
             return scalar_is_plain(node) && v.kind == MT_SCALAR_BOOL ? cJSON_CreateBool(v.b) : NULL;

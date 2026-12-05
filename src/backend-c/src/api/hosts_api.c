@@ -125,11 +125,15 @@ static void preview_rules(mt_http_req_t *req, mt_http_res_t *res, void *ud) {
     if (!url || strlen(url) > 4096 || (strncmp(url, "http://", 7) && strncmp(url, "https://", 8))) {
         mt_http_res_write_error(res, 400, "An HTTP or HTTPS hosts URL is required"); return;
     }
+    const char *iface = mt_http_req_query(req, "fetchInterface");
+    if (!mt_subscription_fetch_interface_valid(iface)) {
+        mt_http_res_write_error(res, 400, "fetchInterface must be a device name or empty"); return;
+    }
     if (!ctx->fetcher) { mt_http_res_write_error(res, 503, "Hosts subscription worker unavailable"); return; }
     hosts_pending_t *pending = calloc(1, sizeof(*pending));
     if (!pending) { mt_http_res_write_error(res, 500, "out of memory"); return; }
     pending->ctx = ctx; pending->response = mt_http_res_defer(req, res);
-    mt_err_t err = pending->response ? mt_sub_fetcher_submit_hosts(ctx->fetcher, url, preview_done, pending) : MT_ERR_NOMEM;
+    mt_err_t err = pending->response ? mt_sub_fetcher_submit_hosts(ctx->fetcher, url, iface, preview_done, pending) : MT_ERR_NOMEM;
     if (err != MT_OK) {
         mt_http_res_cancel_defer(res); free(pending);
         mt_http_res_write_error(res, err == MT_ERR_LIMIT ? 503 : hosts_status(err), hosts_error(err));
@@ -160,15 +164,33 @@ static void sync_subscription(mt_http_req_t *req, mt_http_res_t *res, void *ud) 
     mt_subs_ctx_t *ctx = ud;
     const char *text = mt_http_req_param(req, "subscriptionID"); mt_id_t id;
     if (!text || mt_id_parse(text, &id) != MT_OK) { mt_http_res_write_error(res, 400, "Invalid subscription ID"); return; }
-    size_t size; (void)mt_http_req_body(req, &size);
-    if (size) { mt_http_res_write_error(res, 400, "Save subscription settings before requesting sync"); return; }
-    if (!ctx->fetcher) { mt_http_res_write_error(res, 503, "Hosts subscription worker unavailable"); return; }
+    size_t size; const uint8_t *body = mt_http_req_body(req, &size);
+    cJSON *json = size ? mt_json_parse_document((const char *)body, size) : NULL;
+    if (size && !cJSON_IsObject(json)) {
+        cJSON_Delete(json); mt_http_res_write_error(res, 400, "Expected an optional fetchInterface override object"); return;
+    }
+    const cJSON *iface = cJSON_GetObjectItemCaseSensitive(json, "fetchInterface");
+    for (const cJSON *item = json ? json->child : NULL; item; item = item->next) {
+        if (item != iface) {
+            cJSON_Delete(json); mt_http_res_write_error(res, 400, "Save subscription settings before requesting sync"); return;
+        }
+    }
+    const char *override = NULL;
+    if (iface && !cJSON_IsNull(iface)) {
+        if (!cJSON_IsString(iface) || !mt_subscription_fetch_interface_valid(iface->valuestring)) {
+            cJSON_Delete(json); mt_http_res_write_error(res, 400, "fetchInterface must be a device name or empty"); return;
+        }
+        override = iface->valuestring;
+    }
+    if (!ctx->fetcher) { cJSON_Delete(json); mt_http_res_write_error(res, 503, "Hosts subscription worker unavailable"); return; }
     hosts_pending_t *pending = calloc(1, sizeof(*pending));
-    if (!pending) { mt_http_res_write_error(res, 500, "out of memory"); return; }
+    if (!pending) { cJSON_Delete(json); mt_http_res_write_error(res, 500, "out of memory"); return; }
     pending->ctx = ctx;
     const char *save = mt_http_req_query(req, "save"); pending->save = !save || strcmp(save, "false");
     pending->response = mt_http_res_defer(req, res);
-    mt_err_t err = pending->response ? mt_app_hosts_sync(ctx->app, ctx->fetcher, id, (int64_t)time(NULL), sync_done, pending) : MT_ERR_NOMEM;
+    mt_err_t err = pending->response ? mt_app_hosts_sync(ctx->app, ctx->fetcher, id,
+        (int64_t)time(NULL), override, sync_done, pending) : MT_ERR_NOMEM;
+    cJSON_Delete(json); /* Accepted jobs own the interface before request data is released. */
     if (err != MT_OK) {
         mt_http_res_cancel_defer(res); free(pending);
         mt_http_res_write_error(res, err == MT_ERR_LIMIT ? 503 : hosts_status(err), hosts_error(err));

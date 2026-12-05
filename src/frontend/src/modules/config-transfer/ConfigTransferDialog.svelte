@@ -6,6 +6,7 @@
   import Checkbox from "../../components/ui/Checkbox.svelte";
   import GenericDialog from "../../components/ui/GenericDialog.svelte";
   import Placeholder from "../../components/ui/Placeholder.svelte";
+  import SectionTabs from "../../components/ui/SectionTabs.svelte";
   import Select from "../../components/ui/Select.svelte";
   import Switch from "../../components/ui/Switch.svelte";
   import Tooltip from "../../components/ui/Tooltip.svelte";
@@ -26,13 +27,29 @@
     type Snapshot,
   } from "./model";
 
-  type ImportTab = "groups" | "subscriptions" | "hosts" | "settings";
-  const tabs: ImportTab[] = ["groups", "subscriptions", "hosts", "settings"];
-  const tabFor = (section: Section): ImportTab => (section === "profiles" ? "settings" : section);
+  type ImportTab = "routing" | "hosts" | "settings";
+  type Subsection = "groups" | "subscriptions";
+  type ImportEntry = {
+    key: string;
+    section: Section;
+    subsection?: Subsection;
+    index: number;
+    name: string;
+    meta: string;
+  };
+  const tabs: ImportTab[] = ["routing", "hosts", "settings"];
+  const subsections: Subsection[] = ["groups", "subscriptions"];
+  const tabFor = (section: Section): ImportTab =>
+    section === "groups" || section === "subscriptions"
+      ? "routing"
+      : section === "profiles"
+        ? "settings"
+        : section;
   type ChoiceMap = Record<string, Choice>;
   type Props = {
     open: boolean;
-    initialSection: ImportTab;
+    initialSection: "groups" | "subscriptions" | "hosts" | "settings";
+    initialSubsection?: Subsection;
     imported: PortableConfig;
     current: Snapshot;
     policies: { id: string; name: string; available: boolean }[];
@@ -44,6 +61,7 @@
   let {
     open,
     initialSection,
+    initialSubsection = "groups",
     imported,
     current,
     policies,
@@ -60,6 +78,11 @@
     settings: t("Settings"),
     hosts: t("Domain addresses"),
   });
+  const tabNames: Record<ImportTab, string> = $derived({
+    routing: t("Routing"),
+    hosts: names.hosts,
+    settings: names.settings,
+  });
   const settingNames: Record<string, string> = $derived({
     keeneticPolicy: t("Routing policy"),
   });
@@ -71,77 +94,135 @@
   let replaceMode = $state(false);
   const mode = $derived(replaceMode ? "replace" : "merge");
   function showTab(value: string) {
-    if (tabs.includes(value as ImportTab)) activeTab = value as ImportTab;
+    if (!working && tabs.includes(value as ImportTab)) activeTab = value as ImportTab;
+  }
+  function showSubsection(tab: "routing" | "hosts", value: string) {
+    if (!working && (value === "groups" || value === "subscriptions"))
+      activeSubsections[tab] = value;
   }
   const entries = $derived(
-    sections.flatMap<{ key: string; section: Section; index: number; name: string; meta: string }>(
-      (section) => {
-        if (imported[section] === undefined) return [];
-        if (section === "settings")
-          return Object.keys(imported.settings ?? {}).map((field) => ({
-            key: `settings:${field}`,
-            section,
-            index: -1,
-            name: settingNames[field] ?? field,
-            meta: "",
-          }));
-        const items =
-          section === "hosts" ? hostsImportItems(imported.hosts) : (imported[section] ?? []);
-        // An explicit empty collection is an importable instruction in Replace
-        // mode. Give it a checkbox; an absent section still has no entry.
-        if (!items.length)
-          return [
-            {
-              key: `${section}:empty`,
-              section,
-              index: -1,
-              name: names[section],
-              meta: "",
-            },
-          ];
-        return items.map((item, index) => ({
-          key: `${section}:${index}`,
+    sections.flatMap<ImportEntry>((section) => {
+      if (imported[section] === undefined) return [];
+      if (section === "settings")
+        return Object.keys(imported.settings ?? {}).map((field) => ({
+          key: `settings:${field}`,
           section,
-          index,
-          name: item.name || `${names[section]} ${index + 1}`,
-          meta:
-            section === "hosts"
-              ? "kind" in item && item.kind === "group"
-                ? t("Groups")
-                : t("Subscriptions")
-              : section === "groups"
-                ? `#${imported.groups![index].rules.length}`
-                : section === "profiles"
-                  ? imported.profiles![index].interfaces.join(" → ")
-                  : visibleValue(imported.subscriptions![index].url, "url"),
+          index: -1,
+          name: settingNames[field] ?? field,
+          meta: "",
         }));
-      },
-    ),
+      if (section === "hosts") {
+        const items: ImportEntry[] = hostsImportItems(imported.hosts).map((item, index) => ({
+          key: `hosts:${index}`,
+          section,
+          subsection: item.kind === "group" ? "groups" : "subscriptions",
+          index,
+          name:
+            item.name ||
+            `${names[item.kind === "group" ? "groups" : "subscriptions"]} ${index + 1}`,
+          meta:
+            item.kind === "group"
+              ? `#${item.value.rules.length}`
+              : visibleValue("url" in item.value ? item.value.url : "", "url"),
+        }));
+        for (const subsection of subsections) {
+          if (!imported.hosts![subsection].length)
+            items.push({
+              key: `hosts:${subsection}:empty`,
+              section,
+              subsection,
+              index: -1,
+              name: names[subsection],
+              meta: "",
+            });
+        }
+        return items;
+      }
+      const subsection = section === "groups" || section === "subscriptions" ? section : undefined;
+      const items = imported[section] ?? [];
+      // An explicit empty collection is an importable instruction in Replace
+      // mode. Give it a checkbox; an absent section still has no entry.
+      if (!items.length)
+        return [
+          {
+            key: `${section}:empty`,
+            section,
+            subsection,
+            index: -1,
+            name: names[section],
+            meta: "",
+          },
+        ];
+      return items.map((item, index) => ({
+        key: `${section}:${index}`,
+        section,
+        subsection,
+        index,
+        name: item.name || `${names[section]} ${index + 1}`,
+        meta:
+          section === "groups"
+            ? `#${imported.groups![index].rules.length}`
+            : section === "profiles"
+              ? imported.profiles![index].interfaces.join(" → ")
+              : visibleValue(imported.subscriptions![index].url, "url"),
+      }));
+    }),
   );
   // Full exports include empty collections. Prefer actual objects/fields over
   // empty placeholders so a profile export opened from Groups selects profiles.
   // Empty-only files still preserve the source page for explicit Replace.
-  const initialTab = untrack(() => {
-    const populated = entries.filter((entry) => entry.key !== `${entry.section}:empty`);
+  const initial = untrack(() => {
+    const populated = entries.filter((entry) => entry.index >= 0 || entry.section === "settings");
     const available = populated.length ? populated : entries;
-    return available.some((entry) => tabFor(entry.section) === initialSection)
-      ? initialSection
-      : (tabs.find((tab) => available.some((entry) => tabFor(entry.section) === tab)) ??
-          initialSection);
+    const requestedTab = tabFor(initialSection);
+    const tab = available.some((entry) => tabFor(entry.section) === requestedTab)
+      ? requestedTab
+      : (tabs.find((candidate) => available.some((entry) => tabFor(entry.section) === candidate)) ??
+        requestedTab);
+    function subsectionFor(tab: "routing" | "hosts", preferred: Subsection): Subsection {
+      const matching = entries.filter((entry) => tabFor(entry.section) === tab);
+      const populated = matching.filter((entry) => entry.index >= 0);
+      const available = populated.length ? populated : matching;
+      return available.some((entry) => entry.subsection === preferred)
+        ? preferred
+        : (available[0]?.subsection ?? preferred);
+    }
+    return {
+      tab,
+      subsections: {
+        routing: subsectionFor(
+          "routing",
+          initialSection === "subscriptions" ? "subscriptions" : "groups",
+        ),
+        hosts: subsectionFor("hosts", initialSubsection),
+      },
+    };
   });
-  let activeTab = $state<ImportTab>(initialTab);
+  let activeTab = $state<ImportTab>(initial.tab);
+  let activeSubsections = $state(initial.subsections);
   let excluded = $state(
     new Set<string>(
       untrack(() =>
-        entries.filter((entry) => tabFor(entry.section) !== initialTab).map((entry) => entry.key),
+        entries
+          .filter(
+            (entry) =>
+              tabFor(entry.section) !== initial.tab ||
+              (initial.tab !== "settings" && entry.subsection !== initial.subsections[initial.tab]),
+          )
+          .map((entry) => entry.key),
       ),
     ),
   );
-  const visibleEntries = $derived(entries.filter((entry) => tabFor(entry.section) === activeTab));
+  const visibleEntries = $derived(
+    entries.filter(
+      (entry) =>
+        tabFor(entry.section) === activeTab &&
+        (activeTab === "settings" || entry.subsection === activeSubsections[activeTab]),
+    ),
+  );
   const selectedCounts = $derived.by(() => {
     const counts: Record<ImportTab, number> = {
-      groups: 0,
-      subscriptions: 0,
+      routing: 0,
       hosts: 0,
       settings: 0,
     };
@@ -150,7 +231,21 @@
     }
     return counts;
   });
-  const tabEntriesSelected = $derived(selectedCounts[activeTab]);
+  const subsectionCounts = $derived.by(() => {
+    const counts = {
+      routing: { groups: 0, subscriptions: 0 },
+      hosts: { groups: 0, subscriptions: 0 },
+    };
+    for (const entry of entries) {
+      const tab = tabFor(entry.section);
+      if (tab !== "settings" && entry.subsection && !excluded.has(entry.key))
+        counts[tab][entry.subsection]++;
+    }
+    return counts;
+  });
+  const tabEntriesSelected = $derived(
+    visibleEntries.filter((entry) => !excluded.has(entry.key)).length,
+  );
   const selectedCount = $derived(tabs.reduce((count, tab) => count + selectedCounts[tab], 0));
   function toggleEntry(key: string, checked: boolean) {
     const next = new Set(excluded);
@@ -370,74 +465,104 @@
   }
 </script>
 
-<GenericDialog {open} title={t("Import Config")} maxWidth={420} on:close={onclose}>
+{#snippet selectionList()}
+  <div class="controls-row">
+    <div class="controls">
+      <Button
+        type="button"
+        disabled={working || !visibleEntries.length}
+        onclick={() => selectAll(true)}
+      >
+        <Check size={16} /><span class="with-icon">{t("All")}</span>
+      </Button>
+      <Button
+        type="button"
+        disabled={working || !visibleEntries.length}
+        onclick={() => selectAll(false)}
+      >
+        <Scan size={16} /><span class="with-icon">{t("Reset")}</span>
+      </Button>
+    </div>
+    <div class="selected-count">{tabEntriesSelected} / {visibleEntries.length}</div>
+  </div>
+  <div class="import-list">
+    {#each sections as section}
+      {#if visibleEntries.some((entry) => entry.section === section)}
+        <section aria-label={names[section]}>
+          {#if section === "profiles"}<h3>{names[section]}</h3>{/if}
+          {#each visibleEntries.filter((entry) => entry.section === section) as entry (entry.key)}
+            <label class="group-option">
+              <Checkbox
+                ariaLabel={entry.name}
+                checked={!excluded.has(entry.key)}
+                disabled={working}
+                on:change={(event) => toggleEntry(entry.key, event.detail.checked)}
+              />
+              <div
+                class="group-info"
+                class:subscription-info={entry.subsection === "subscriptions"}
+              >
+                <span class="group-name">{entry.name}</span>
+                {#if entry.meta}<span class="group-meta">{entry.meta}</span>{/if}
+              </div>
+            </label>
+          {/each}
+        </section>
+      {/if}
+    {/each}
+    {#if !visibleEntries.length}<Placeholder variant="empty" compact iconSize={22} minHeight="120px"
+        >{t("This file has no data for this section")}</Placeholder
+      >{/if}
+  </div>
+{/snippet}
+
+<GenericDialog {open} title={t("Import Config")} maxWidth={480} on:close={onclose}>
   <div slot="body" class="import-config" aria-busy={working || pending}>
     <Tabs.Root value={activeTab} onValueChange={showTab}>
-      <div class="import-tabs">
-        <Tabs.List aria-label={t("Import sections")}>
-          {#each tabs as tab}
-            <Tabs.Trigger value={tab} disabled={working} aria-label={names[tab]}>
-              {names[tab]}
-              <span class="selected-count" aria-hidden="true">{selectedCounts[tab]}</span>
-            </Tabs.Trigger>
-          {/each}
-        </Tabs.List>
-      </div>
-      {#each tabs as tab}
-        {#if activeTab === tab}<Tabs.Content value={tab}>
-            <div class="controls-row">
-              <div class="controls">
-                <Button
-                  type="button"
-                  disabled={working || !visibleEntries.length}
-                  onclick={() => selectAll(true)}
+      {#snippet child({ props })}
+        <!-- Keep keyboard navigation within this row; nested tabs have their own root. -->
+        <div {...props} class="import-tabs">
+          <Tabs.List aria-label={t("Import sections")}>
+            {#each tabs as tab}
+              <Tabs.Trigger value={tab} disabled={working} aria-label={tabNames[tab]}>
+                {tabNames[tab]}
+                <span class="selected-count" aria-hidden="true">{selectedCounts[tab]}</span>
+              </Tabs.Trigger>
+            {/each}
+          </Tabs.List>
+        </div>
+        {#each tabs as tab}
+          {#if activeTab === tab}
+            <Tabs.Content value={tab}>
+              {#if tab === "settings"}
+                {@render selectionList()}
+              {:else}
+                <Tabs.Root
+                  value={activeSubsections[tab]}
+                  onValueChange={(value) => showSubsection(tab, value)}
                 >
-                  <Check size={16} /><span class="with-icon">{t("All")}</span>
-                </Button>
-                <Button
-                  type="button"
-                  disabled={working || !visibleEntries.length}
-                  onclick={() => selectAll(false)}
-                >
-                  <Scan size={16} /><span class="with-icon">{t("Reset")}</span>
-                </Button>
-              </div>
-              <div class="selected-count">{tabEntriesSelected} / {visibleEntries.length}</div>
-            </div>
-            <div class="import-list">
-              {#each sections.filter((section) => tabFor(section) === tab) as section}
-                {#if visibleEntries.some((entry) => entry.section === section)}
-                  <section aria-label={names[section]}>
-                    {#if section === "profiles"}<h3>{names[section]}</h3>{/if}
-                    {#each visibleEntries.filter((entry) => entry.section === section) as entry (entry.key)}
-                      <label class="group-option">
-                        <Checkbox
-                          ariaLabel={entry.name}
-                          checked={!excluded.has(entry.key)}
-                          disabled={working}
-                          on:change={(event) => toggleEntry(entry.key, event.detail.checked)}
-                        />
-                        <div
-                          class="group-info"
-                          class:subscription-info={section === "subscriptions"}
-                        >
-                          <span class="group-name">{entry.name}</span>
-                          {#if entry.meta}<span class="group-meta">{entry.meta}</span>{/if}
-                        </div>
-                      </label>
-                    {/each}
-                  </section>
-                {/if}
-              {/each}
-              {#if !visibleEntries.length}<Placeholder
-                  variant="empty"
-                  compact
-                  iconSize={22}
-                  minHeight="120px">{t("This file has no data for this section")}</Placeholder
-                >{/if}
-            </div>
-          </Tabs.Content>{/if}
-      {/each}
+                  <SectionTabs
+                    label={tab === "routing" ? t("Routing") : t("Domain address sources")}
+                    items={subsections.map((subsection) => ({
+                      value: subsection,
+                      label: names[subsection],
+                      count: subsectionCounts[tab][subsection],
+                    }))}
+                    disabled={working}
+                  />
+                  {#each subsections as subsection}
+                    {#if activeSubsections[tab] === subsection}
+                      <Tabs.Content value={subsection} class="import-subtab-content">
+                        {@render selectionList()}
+                      </Tabs.Content>
+                    {/if}
+                  {/each}
+                </Tabs.Root>
+              {/if}
+            </Tabs.Content>
+          {/if}
+        {/each}
+      {/snippet}
     </Tabs.Root>
     {#if inputPolicy?.enabled && policySupported}
       <section class="mapping" aria-label={t("Policy mapping")}>
@@ -715,7 +840,7 @@
     outline: 2px solid var(--accent);
     outline-offset: 2px;
   }
-  .import-config :global([data-tabs-content]) {
-    margin-top: 1rem;
+  .import-config :global(.import-subtab-content) {
+    margin-top: 0.75rem;
   }
 </style>

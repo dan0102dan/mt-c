@@ -57,7 +57,8 @@ export type ServerConfig = {
   subscriptions: SavedSubscription[];
   hosts?: {
     groups: HostsConfig["groups"];
-    subscriptions: (Omit<HostSubscription, "lastUpdate"> & {
+    subscriptions: (Omit<HostSubscription, "lastUpdate" | "fetchInterface"> & {
+      fetch_interface?: string;
       last_update?: number;
       lastUpdate?: number;
     })[];
@@ -430,8 +431,9 @@ export function snapshotFromServer(
             groups: drafts.hosts?.groups ?? server.hosts?.groups ?? [],
             subscriptions:
               drafts.hosts?.subscriptions ??
-              server.hosts?.subscriptions.map((item) => ({
+              server.hosts?.subscriptions.map(({ fetch_interface, ...item }) => ({
                 ...item,
+                fetchInterface: fetch_interface ?? "",
                 lastUpdate: item.last_update ?? item.lastUpdate ?? 0,
               })) ??
               [],
@@ -454,8 +456,9 @@ export function configForApply(server: ServerConfig, target: Snapshot): ServerCo
                 groups: buildHostGroups(target.hosts.groups.map(hostGroupToEditor)),
                 subscriptions: buildHostSubscriptions(
                   target.hosts.subscriptions.map(hostSubscriptionToEditor),
-                ).map(({ lastUpdate, ...item }) => ({
+                ).map(({ lastUpdate, fetchInterface, ...item }) => ({
                   ...item,
+                  ...(fetchInterface ? { fetch_interface: fetchInterface } : {}),
                   last_update:
                     server.hosts?.subscriptions.find(
                       (old) => old.id === item.id && old.url === item.url,

@@ -4,6 +4,87 @@ Format: ID, status (proposed/accepted/superseded), context, decision,
 consequences. Phase 0 entries are **proposed** unless marked otherwise —
 final acceptance happens when the implementing phase starts.
 
+### Download interface for Hosts subscriptions (2026-12-05)
+
+**Status: accepted at the user's request.** Hosts subscriptions reuse the
+routing subscription download-interface selector, validator and bounded
+fetch worker. The selected kernel device applies to URL preview, explicit
+sync and scheduled refresh. Empty selects system routing. A valid device
+name may be saved while the device is unavailable; a failed bound download
+retains the existing cache and never silently retries via the system route.
+The existing worker owns a copy of the selected interface for each job.
+
+The Hosts model stores `fetch_iface`. Subscription API and portable WebUI
+exports use `fetchInterface`; YAML and canonical configuration snapshots use
+`fetch_interface`. Empty values are omitted in canonical server output.
+The complete Hosts collection PUT treats omitted, null and empty values as
+system routing. This differs from the field-retention semantics of
+the existing routing subscription update API.
+
+Hosts sync accepts only an optional `fetchInterface` override: missing/null
+uses the saved value and an empty string explicitly selects system routing.
+The override is never persisted. A subscription revision change rejects an
+older completion, including a change to the saved download interface.
+Scheduled refreshes use the saved device through the same sync path.
+
+The WebUI allows a saved subscription whose only edit is the download
+interface to sync through that draft choice without a collection PUT.
+Downloaded rows update the server baseline while the current selector draft,
+including changes made during the request, remains unsaved. Other unsaved
+subscription edits keep the existing Save-before-sync behavior. Explicit
+Save persists the choice; import/export and interface remapping preserve it.
+The existing panel and add dialog render the shared selector without a new
+download implementation or a separate layout.
+
+### One address per manual Hosts rule (2026-12-05)
+
+**Status: accepted at the user's request.** This supersedes the group-level
+address fields, match selection and duplicate identity in the two Hosts
+decisions below. Manual rules now store
+`address` alongside `id`, `type`, `rule` and `enable`. Each row owns one IPv4
+or IPv6 literal. The existing rule-name input becomes the address input;
+groups retain their name, color, enable flag and priority but have no shared
+target address. Routing groups and subscription contracts are unchanged.
+
+The user explicitly requested no migration for the earlier group-level
+address format because this feature has not had a stable release. JSON/YAML
+and the frontend require an address on each rule; the compatibility decoder,
+dual-stack expansion and migration ID allocation are removed. Canonical
+writes emit per-rule addresses without group address fields or rule labels.
+
+Duplicates are identified by type, normalized pattern and normalized address.
+Manual sources still precede subscriptions, and explicit numeric group
+priority remains first. At equal priority, the user's requested specificity
+order is exact Domain, longest dot-boundary Namespace suffix, then
+Wildcard/Regex. This applies both within one group and across groups.
+Collection order breaks otherwise equal group matches. Arbitrary glob and
+regex containment is not inferred from expression length: fallback patterns
+within the winning group use first matching pattern order. Every enabled row
+with the winning group, type and canonical pattern contributes its address;
+broader matches do not contribute. The response deduplicates equal IPs and
+returns the requested family only. Missing-family NOERROR/NODATA, TTL 60,
+disabled-rule behavior and atomic validation/publication remain unchanged.
+Several addresses for the same chosen pattern still form one DNS answer.
+
+Hosts-list import expands aliases to one domain/address row and retains
+different addresses for the same domain. Copy emits ordinary `IP domain`
+lines for enabled exact rules. Nonexact and disabled rules use a full-line
+`# mt-c: ` JSON comment with type, address, pattern and enable state; mt-c
+round-trips this metadata, while standard hosts consumers ignore it. Regex
+content is JSON-escaped rather than split at whitespace or `#`. Ordinary
+hosts-file subscriptions remain literal names and do not interpret metadata.
+
+Exact-name lookup keeps its hash index. Namespace entries use a separate
+suffix hash index: query lookup checks the full name and each dot-boundary
+suffix, including descendants of arbitrary depth. Wildcard/Regex entries
+reuse the existing compiled matchers and group addresses by type and pattern.
+The single selected entry removes the previous query-time address union and
+its conservative cross-pattern limit. The 1,024 effective-address limit is
+checked per selected pattern before publication; the existing 100,000
+stored-row limit remains. Tests cover DNS A/AAAA answers, specificity across
+reordered groups and rows, disabled matches, family isolation and real
+HTTP configuration updates followed by UDP/TCP queries.
+
 ### Patterns in manual domain address groups (2026-12-05)
 
 **Status: accepted at the user's request.** This extends the manual-group

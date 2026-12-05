@@ -933,6 +933,8 @@ export class GroupsStore {
     return result.value;
   }
 
+  getRuleDuplicateKey = (rule: Rule, _groupId: string) => `${rule.type}:${rule.rule}`;
+
   *#duplicateComputation(
     data: readonly Group[],
   ): Generator<void, DuplicateComputationResult, void> {
@@ -952,7 +954,7 @@ export class GroupsStore {
         if (++visited % 256 === 0) yield;
         const pattern = rule.rule;
         if (!pattern.trim()) continue;
-        const key = `${rule.type}:${pattern}`;
+        const key = this.getRuleDuplicateKey(rule, groupId);
         const entry = { rule, groupId, groupName, groupColor };
         const first = firstByKey.get(key);
         if (!first) firstByKey.set(key, entry);

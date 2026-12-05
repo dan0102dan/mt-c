@@ -77,6 +77,8 @@
 
   const lastActiveTab = persistedState("active_tab", "routing");
   const lastRoutingTab = persistedState("routing_tab", "groups");
+  const lastHostsTab = persistedState("hosts_tab", "groups");
+  let hosts_tab = $state(lastHostsTab.current === "subscriptions" ? "subscriptions" : "groups");
   // Preserve the page selected before Groups/Subscriptions became nested tabs.
   let routing_tab = $state(
     lastActiveTab.current === "subscriptions" ||
@@ -97,6 +99,7 @@
   $effect(() => {
     lastActiveTab.current = active_tab;
     lastRoutingTab.current = routing_tab;
+    lastHostsTab.current = hosts_tab;
     // Tab content stays mounted. onMount alone cannot refresh usage after
     // Groups/Subscriptions have saved a different profile assignment.
     if (active && active_tab === "settings") {
@@ -636,6 +639,7 @@
         : active_tab === "settings"
           ? "settings"
           : "groups"}
+    initialSubsection={hosts_tab === "subscriptions" ? "subscriptions" : "groups"}
     imported={preview.file}
     current={preview.current}
     policies={targetPolicies}
@@ -707,7 +711,7 @@
         />
       </Tabs.Content>
       <Tabs.Content value="hosts" class="app-tab-content">
-        <HostsView active={active && active_tab === "hosts"} />
+        <HostsView bind:selected={hosts_tab} active={active && active_tab === "hosts"} />
       </Tabs.Content>
       <Tabs.Content value="settings" class="app-tab-content"
         ><SettingsPanel active={active && active_tab === "settings"} /></Tabs.Content

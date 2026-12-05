@@ -467,6 +467,7 @@
   "Duplicate domain in a group": "В группе повторяется доменное имя",
   "Enter an HTTP or HTTPS hosts file URL": "Введите HTTP- или HTTPS-ссылку на hosts-файл",
   "Invalid update interval": "Некорректный интервал обновления",
+  "Invalid download interface": "Некорректный интерфейс скачивания",
   "Duplicate domain and address in a subscription": "В подписке повторяется пара домен — IP-адрес",
   "Invalid hosts line": "Некорректная строка hosts",
   "Enter at least one domain": "Введите хотя бы один домен",

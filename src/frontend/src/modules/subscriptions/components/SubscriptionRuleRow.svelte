@@ -55,12 +55,22 @@
 >
   <div class="subscription-rule-row" class:has-address={address !== undefined}>
     <div class="subscription-rule-number">{rule_index + 1}</div>
-    <div class="subscription-rule-pattern">
-      <div class="label">{t("Pattern")}</div>
-      <div class="subscription-rule-value pattern-value" class:invalid={patternInvalid}>
-        {pattern}
+    {#snippet patternCell()}
+      <div class="subscription-rule-pattern">
+        <div class="label">{t("Pattern")}</div>
+        <div class="subscription-rule-value pattern-value" class:invalid={patternInvalid}>
+          {pattern}
+        </div>
       </div>
-    </div>
+    {/snippet}
+    {#if address !== undefined}
+      <div class="subscription-rule-address">
+        <div class="label">{t("IP address")}</div>
+        <span class="host-rule-address" title={address}>{address}</span>
+      </div>
+    {:else}
+      {@render patternCell()}
+    {/if}
     <div class="subscription-rule-type">
       <div class="label">{typeColumnLabel ?? t("Type")}</div>
       {#if ruleTypeCell}
@@ -75,10 +85,7 @@
       {/if}
     </div>
     {#if address !== undefined}
-      <div class="subscription-rule-address">
-        <div class="label">{t("IP address")}</div>
-        <span class="host-rule-address" title={address}>{address}</span>
-      </div>
+      {@render patternCell()}
     {/if}
     <div class="subscription-rule-actions">
       <Tooltip value={t(rule.enable ? "Disable Rule" : "Enable Rule")}>
@@ -111,7 +118,7 @@
   }
 
   .subscription-rule-pattern {
-    grid-column: 2;
+    grid-column: var(--subscription-pattern-column, 2);
   }
   .subscription-rule-type {
     grid-column: 3;
@@ -120,10 +127,12 @@
     grid-column: 4;
   }
   .subscription-rule-address {
-    grid-column: 4;
+    grid-column: 2;
   }
   .has-address {
+    --subscription-pattern-column: 4;
     font-size: 1rem;
+    padding-inline: 0.1rem;
   }
   .has-address .subscription-rule-actions {
     grid-column: 5;
@@ -187,6 +196,17 @@
     display: none;
   }
 
+  @media (min-width: 701px) {
+    .has-address .subscription-rule-address,
+    .has-address .subscription-rule-pattern {
+      justify-content: flex-start;
+      padding-inline: 0.1rem;
+    }
+    .has-address .subscription-rule-type {
+      justify-content: center;
+    }
+  }
+
   @media (max-width: 700px) {
     .subscription-rule-row {
       grid-template-columns: minmax(0, 1fr) auto;
@@ -220,6 +240,15 @@
       gap: 0.35rem;
       padding: 0.05rem 0;
       grid-column: 1;
+    }
+
+    .has-address .subscription-rule-pattern,
+    .has-address .subscription-rule-type,
+    .has-address .subscription-rule-address {
+      grid-template-columns: 4.5rem minmax(0, 1fr);
+    }
+    .has-address .label {
+      width: 4.5rem;
     }
 
     .subscription-rule-pattern .label,

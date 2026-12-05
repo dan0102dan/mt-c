@@ -137,7 +137,8 @@ static void hosts_sync_finished(void *userdata, mt_err_t err, mt_hosts_record_t 
 }
 
 mt_err_t mt_app_hosts_sync(mt_app_t *app, mt_sub_fetcher_t *fetcher, mt_id_t id,
-                          int64_t now, mt_app_sync_done_fn done, void *ud) {
+                          int64_t now, const char *fetch_iface_override,
+                          mt_app_sync_done_fn done, void *ud) {
     if (!done || !fetcher || now < 0 || (uint64_t)now > UINT32_MAX) { return MT_ERR_INVAL; }
     mt_hosts_subscription_t *sub = (mt_hosts_subscription_t *)mt_app_hosts_subscription(app, id);
     if (!sub) { return MT_ERR_NOENT; }
@@ -145,7 +146,8 @@ mt_err_t mt_app_hosts_sync(mt_app_t *app, mt_sub_fetcher_t *fetcher, mt_id_t id,
     hosts_sync_job_t *job = calloc(1, sizeof(*job));
     if (!job) { return MT_ERR_NOMEM; }
     *job = (hosts_sync_job_t){.app = app, .id = id, .revision = sub->revision, .now = now, .done = done, .ud = ud};
-    mt_err_t err = mt_sub_fetcher_submit_hosts(fetcher, sub->url, hosts_sync_finished, job);
+    const char *iface = fetch_iface_override ? fetch_iface_override : sub->fetch_iface;
+    mt_err_t err = mt_sub_fetcher_submit_hosts(fetcher, sub->url, iface, hosts_sync_finished, job);
     if (err != MT_OK) { free(job); return err; }
     sub->sync_pending = true; sub->last_check = (uint32_t)now;
     return MT_OK;
@@ -163,7 +165,7 @@ mt_err_t mt_app_hosts_sync_due(mt_app_t *app, mt_sub_fetcher_t *fetcher,
         if (!sub->enable || !sub->interval || sub->sync_pending) { continue; }
         uint32_t checked = sub->last_check > sub->last_update ? sub->last_check : sub->last_update;
         if (checked && (now < checked || (uint64_t)(now - checked) < sub->interval)) { continue; }
-        mt_err_t err = mt_app_hosts_sync(app, fetcher, sub->id, now, done, ud);
+        mt_err_t err = mt_app_hosts_sync(app, fetcher, sub->id, now, NULL, done, ud);
         if (err != MT_OK) {
             if (result == MT_OK) { result = err; }
             if (err == MT_ERR_LIMIT) { app->next_hosts_due_index = index; return err; }
