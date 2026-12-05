@@ -5055,3 +5055,53 @@ regression holds the old retry worker at uptime 300, stops the daemon, then
 releases the next iteration to detect a second launch deterministically.
 The suite remains part of package-contract CI. These command-fixture tests do
 not replace a reboot/start/stop check on a physical Keenetic router.
+
+## D-96 — Declare supported package combinations and cover published stable ABIs (2026-12-06)
+
+**Status: accepted at the user's request.** Supersedes D-61's three successful
+no-package jobs and D-60's claim that stable Malta SDKs do not exist. The
+package matrix now expands only releases explicitly declared in each
+`config/openwrt/*.config`, alongside its SDK target/subtarget. Entware configs
+remain the source of enabled Entware variants. There is no second target list
+or Cartesian product in workflow YAML. Missing metadata is a configuration
+error; a missing declared SDK, wrong SDK architecture or absent package is a
+build failure. The existing architecture names for the two RISC-V release
+lines and the 24.10-only `mips_4kec` remain distinct.
+
+The advisory discovery job is removed. It crawled `profiles.json` on every
+run, did not gate packages, and could not see SDK-only release subtargets.
+Official release directories publish `malta/be64` and `malta/le64` SDKs even
+when no `profiles.json` is present. Their versioned `target.mk` declares
+`ARCH=mips64` / `ARCH=mips64el` and `CPU_TYPE=mips64r2`. Both stable variants
+are now enabled; existing snapshot variants remain enabled. The downloaded
+SDK's package architecture, resolved from `CONFIG_TARGET_ARCH_PACKAGES` or
+the SDK staging directory, is still checked before compiling, so a missing
+discovery document cannot mislabel a binary or suppress a build.
+
+The pinned stable releases move to 24.10.8 and 25.12.6, the current patches
+listed by [OpenWrt Downloads](https://downloads.openwrt.org/) on the audit
+date. The matrix covers all 36 and 35 package architectures listed in their
+respective official package indexes. New configs cover `armeb_xscale`
+(`ixp4xx/generic`), `powerpc_464fp` (`apm821xx/nand`), `powerpc_8548`
+(`mpc85xx/p1010`) and `powerpc64_e5500` (`qoriq/generic`). Each mapping was
+checked against official profiles, build configuration and the SDK's published
+SHA256 entry. Artifact compilation and ELF verification remain required CI
+gates. Device examples and the distinction between architecture coverage and
+physical-device validation are documented in
+[package compatibility](../package-compatibility.md).
+
+Entware gains `x64-3.2`, using the existing SDK action pinned by commit. Inspection of
+the official Entware libc packages also exposed a previous ARMv7 defect:
+`ld.so.1` is not an alias in that sysroot; the actual interpreter is
+`/opt/lib/ld-linux.so.3`. The SDK recipe now selects that loader and
+`/opt/lib/ld-linux-x86-64.so.2` for x64. The shared ELF gate checks all enabled
+Entware and OpenWrt CPU families, and Entware's exact `/opt` interpreter.
+These packaging changes do not alter the daemon's DNS, routing, RCI or
+configuration contracts.
+
+The resulting declared output is 81 packages: 71 stable OpenWrt combinations,
+2 retained snapshot combinations, 5 generic Entware architectures and 3
+Keenetic variants. Each declared combination must produce an artifact;
+there are no expected no-package successes. Existing emulator gates are
+selected by release family rather than exact patch version, so updating a
+patch cannot silently disable installation/upgrade tests.

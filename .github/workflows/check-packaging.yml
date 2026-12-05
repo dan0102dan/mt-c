@@ -21,6 +21,12 @@ jobs:
         run: python3 tools/ci/tests/test_ghcr_login.py
       - name: Test CI orchestration and emulator gating
         run: python3 tools/ci/tests/test_ci_orchestration.py
+      - name: Test declared package matrix and complete target coverage
+        run: python3 tools/ci/tests/test_build_matrix.py
+      - name: Test package ELF architecture and interpreter checks
+        run: python3 tools/ci/tests/test_package_elf.py
+      - name: Test exact OpenWrt package architecture metadata
+        run: python3 tools/ci/tests/test_openwrt_package_identity.py
       - name: Test Entware packaged install hooks
         run: python3 tools/ci/tests/test_entware_ipk.py
       - name: Test Keenetic boot, stop, and restart readiness

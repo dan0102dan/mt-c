@@ -182,7 +182,7 @@ class SdkTests(unittest.TestCase):
                     "MOCK_STATE": str(self.work), "PKG_VERSION": "must-not-leak", "PKG_RELEASE": "bad"}
         self.write_archive()
 
-    def write_archive(self, invalid=False, include_host_tool=True):
+    def write_archive(self, invalid=False, include_host_tool=True, arch=ARCH):
         payload = self.work / "archive"
         if invalid:
             payload.write_bytes(b"not a tar archive")
@@ -190,7 +190,7 @@ class SdkTests(unittest.TestCase):
             with tarfile.open(payload, "w:xz") as tar:
                 files = {
                     "openwrt-sdk-fixture/Makefile": b"# fixture\n",
-                    "openwrt-sdk-fixture/staging_dir/target-aarch64_cortex-a53_musl/include/.keep": b"",
+                    f"openwrt-sdk-fixture/staging_dir/target-{arch}_musl/include/.keep": b"",
                 }
                 if include_host_tool:
                     files["openwrt-sdk-fixture/staging_dir/host/bin/apk"] = b"#!/bin/sh\nexit 0\n"
@@ -316,16 +316,18 @@ class SdkTests(unittest.TestCase):
         self.build(expect=1, MOCK_UID="0")
         self.assertFalse(self.calls("git"))
 
-    def acquisition(self, **extra):
+    def acquisition(self, arch=ARCH, version="25.12.5", **extra):
         # Execute the actual acquisition + architecture-check block from the
         # workflow, not a second implementation of its fallback condition.
         workflow = (ROOT / ".github/workflows/build.yml").read_text()
         start = workflow.index('          version="${{ steps.toolchain.outputs.openwrt_version }}"')
         end = workflow.index('          pkg_dir="$sdk_dir/package/net/mt-c"', start)
         body = textwrap.dedent(workflow[start:end])
-        for key, value in {"steps.toolchain.outputs.openwrt_version": "25.12.5",
+        for key, value in {"steps.toolchain.outputs.openwrt_version": version,
                            "steps.toolchain.outputs.openwrt_target": "bcm27xx",
-                           "steps.toolchain.outputs.openwrt_subtarget": "bcm2710", "matrix.name": ARCH, "matrix.package_ext": "apk"}.items():
+                           "steps.toolchain.outputs.openwrt_subtarget": "bcm2710", "matrix.name": arch,
+                           "matrix.config": f"config/openwrt/{arch}.config",
+                           "matrix.package_ext": "ipk" if version.startswith("24.") else "apk"}.items():
             body = body.replace("${{ " + key + " }}", value)
         p = subprocess.run(["bash", "-eu", "-c", body], cwd=ROOT,
                            env={**self.env, "RUNNER_TEMP": str(self.work), "GITHUB_OUTPUT": str(self.work / "output"),
@@ -345,6 +347,31 @@ class SdkTests(unittest.TestCase):
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("lacks the required host package manager", p.stderr)
         self.assertFalse(self.calls("git"))
+
+    def test_workflow_rejects_a_valid_sdk_for_the_wrong_architecture(self):
+        self.write_archive(arch="mips_24kc")
+        p = self.acquisition()
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("builds package arch 'mips_24kc'", p.stderr)
+        self.assertFalse(self.calls("git"))
+
+    def test_former_known_absence_cannot_succeed_without_a_package(self):
+        self.write_archive(arch="mips_24kc")
+        p = self.acquisition(arch="mips_4kec")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("a supported combination must produce the correct package", p.stderr)
+        self.assertNotIn("sdk_available=false", (self.work / "output").read_text())
+
+    def test_workflow_accepts_sdk_staging_arch_with_an_explicit_mips64_abi(self):
+        self.write_archive(arch="mips64_octeonplus_64")
+        p = self.acquisition(arch="mips64_octeonplus")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertFalse(self.calls("git"))
+
+    def test_new_patch_release_uses_the_same_verified_sdk_contract(self):
+        p = self.acquisition(version="25.12.6")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("sdk_origin=prebuilt", (self.work / "output").read_text())
 
     def test_workflow_archive_failure_builds_source(self):
         p = self.acquisition(MOCK_DOWNLOAD="fail")

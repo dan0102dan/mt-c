@@ -73,9 +73,33 @@ class TestCIOrchestration(unittest.TestCase):
         self.assertIn("--baseline-package", build)
         self.assertIn("tools/ci/router-emulator-smoke.py", build)
         self.assertIn("Prepare lower-version package for upgrade test", build)
-        for version in ("24.10.4", "25.12.5"):
-            self.assertIn(f"matrix.openwrt_version == '{version}'", build)
+        for family in ("24.10.", "25.12."):
+            self.assertEqual(build.count(f"startsWith(matrix.openwrt_version, '{family}')"),
+                             6 if family == "24.10." else 4)
+        self.assertNotIn("matrix.openwrt_version ==", build)
         self.assertIn("Upload router-emulator smoke logs", build)
+
+    def test_declared_matrix_cannot_succeed_without_a_package(self):
+        build = workflow("build.yml")
+        self.assertIn("tools/ci/build-matrix.py", build)
+        self.assertIn('--summary "$GITHUB_STEP_SUMMARY"', build)
+        self.assertNotIn("  discover:", build)
+        self.assertNotIn("expected_absent", build)
+        self.assertNotIn("sdk_available=false", build)
+        self.assertNotIn("SNAPSHOT_ONLY_ARCHS", build)
+        self.assertIn("a supported combination must produce the correct package", build)
+        self.assertIn("No SDK selected for the declared target", build)
+
+    def test_each_platform_checks_binary_and_package_identity(self):
+        build = workflow("build.yml")
+        for platform in ("entware", "openwrt"):
+            self.assertIn(f"tools/ci/check-package-elf.py --platform {platform}", build)
+        self.assertEqual(build.count('--expected-architecture "${{ matrix.name }}"'), 2)
+        self.assertIn('tools/ci/check-openwrt-ipk-scripts.sh "$package" "${{ matrix.name }}"', build)
+        self.assertIn('--apk-tool "$sdk_dir/staging_dir/host/bin/apk"', build)
+        contracts = workflow("check-packaging.yml")
+        for test in ("test_package_elf.py", "test_build_matrix.py", "test_openwrt_package_identity.py"):
+            self.assertIn(test, contracts)
 
 
     def test_diagnostics_are_failure_only_but_packages_remain_downloadable(self):
