@@ -421,6 +421,86 @@ Deno.test("hosts planner respects individual group and subscription selection", 
   assert.equal(plan.next.hosts!.subscriptions.length, 0);
 });
 
+for (const collection of ["groups", "subscriptions"] as const) {
+  const other = collection === "groups" ? "subscriptions" : "groups";
+
+  Deno.test(`hosts Replace preserves unselected ${other} when importing ${collection}`, () => {
+    const current = snapshot();
+    current.hosts!.subscriptions[0].fetchInterface = "wg0";
+    const incoming = hosts();
+    incoming.groups[0].id = "55555555";
+    incoming.groups[0].name = "Imported group";
+    incoming.subscriptions[0].id = "66666666";
+    incoming.subscriptions[0].name = "Imported subscription";
+    const before = copy({ current, incoming });
+    const planner = new ImportPlannerSession(current, { hosts: incoming });
+    const preview = planner.preview({
+      version: 1,
+      mode: "replace",
+      excluded: [collection === "groups" ? "hosts:1" : "hosts:0"],
+      choices: [],
+    });
+    assert.deepEqual(preview.problems, []);
+    const plan = planner.apply(1);
+    assert.deepEqual(plan.selected, ["hosts"]);
+    assert.equal(plan.next.hosts![collection].length, 1);
+    assert.equal(plan.next.hosts![collection][0].id, incoming[collection][0].id);
+    assert.deepEqual(plan.next.hosts![other], current.hosts![other]);
+    assert.equal(
+      plan.changes.some((change) => change.id.endsWith(incoming[other][0].id)),
+      false,
+    );
+    assert.deepEqual({ current, incoming }, before);
+  });
+
+  Deno.test(`empty hosts ${collection} Replace clears only the selected subtab`, () => {
+    const current = snapshot();
+    const incoming: HostsConfig = { groups: [], subscriptions: [] };
+    const planner = new ImportPlannerSession(current, { hosts: incoming });
+    planner.preview({
+      version: 1,
+      mode: "replace",
+      excluded: [`hosts:${other}:empty`],
+      choices: [],
+    });
+    const plan = planner.apply(1);
+    assert.deepEqual(plan.selected, ["hosts"]);
+    assert.deepEqual(plan.next.hosts![collection], []);
+    assert.deepEqual(plan.next.hosts![other], current.hosts![other]);
+
+    planner.preview({
+      version: 2,
+      mode: "replace",
+      excluded: ["hosts:groups:empty", "hosts:subscriptions:empty"],
+      choices: [],
+    });
+    const reset = planner.apply(2);
+    assert.deepEqual(reset.selected, []);
+    assert.deepEqual(reset.next, current);
+  });
+
+  Deno.test(`unselected empty hosts ${other} does not clear saved sources`, () => {
+    const current = snapshot();
+    const incoming = hosts();
+    incoming[other] = [];
+    const planner = new ImportPlannerSession(current, { hosts: incoming });
+    planner.preview({
+      version: 1,
+      mode: "replace",
+      excluded: [`hosts:${other}:empty`],
+      choices: [],
+    });
+    const plan = planner.apply(1);
+    assert.deepEqual(plan.problems, []);
+    assert.deepEqual(plan.next.hosts![other], current.hosts![other]);
+    assert.equal(plan.next.hosts![collection][0].id, incoming[collection][0].id);
+    assert.equal(
+      plan.changes.some((change) => change.kind === "remove"),
+      false,
+    );
+  });
+}
+
 Deno.test("hosts snapshot adapter preserves cache metadata and absent-source overrides", () => {
   const saved = server();
   const editor = snapshotFromServer(saved);

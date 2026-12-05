@@ -2,16 +2,22 @@
   import { Tabs } from "bits-ui";
 
   type Props = {
-    items: readonly { value: string; label: string }[];
+    items: readonly { value: string; label: string; count?: number }[];
     label: string;
     class?: string;
+    disabled?: boolean;
   };
-  let { items, label, class: className = "" }: Props = $props();
+  let { items, label, class: className = "", disabled = false }: Props = $props();
 </script>
 
 <Tabs.List class={`section-tabs ${className}`} aria-label={label}>
   {#each items as item (item.value)}
-    <Tabs.Trigger value={item.value}>{item.label}</Tabs.Trigger>
+    <Tabs.Trigger value={item.value} aria-label={item.label} {disabled}>
+      {item.label}
+      {#if item.count !== undefined}
+        <span class="section-tab-count" aria-hidden="true">{item.count}</span>
+      {/if}
+    </Tabs.Trigger>
   {/each}
 </Tabs.List>
 
@@ -41,6 +47,11 @@
   :global(.section-tabs [data-tabs-trigger]:focus-visible) {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
+  }
+  .section-tab-count {
+    margin-left: 0.25rem;
+    font-size: 0.85em;
+    color: var(--text-2);
   }
   @media (max-width: 700px) {
     :global(.section-tabs) {

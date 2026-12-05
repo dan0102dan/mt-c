@@ -4,7 +4,6 @@
 
   import SectionTabs from "../../components/ui/SectionTabs.svelte";
   import { t } from "../../data/locale.svelte";
-  import { persistedState } from "../../utils/persisted-state.svelte";
   import HostGroupsView from "./HostGroupsView.svelte";
   import { HostGroupsStore, HostSubscriptionsStore } from "./hosts.svelte";
   import HostSubscriptionsView from "./HostSubscriptionsView.svelte";
@@ -13,12 +12,8 @@
   import { HostsDataError, type HostsConfig } from "./hosts-data";
   import { retainHostsDraft, retainHostSubscriptionsDraft } from "./hosts-draft";
 
-  let { active = true }: { active?: boolean } = $props();
-  const storedTab = persistedState("hosts_tab", "groups");
-  let selected = $state(storedTab.current === "subscriptions" ? "subscriptions" : "groups");
-  $effect(() => {
-    storedTab.current = selected;
-  });
+  let { active = true, selected = $bindable("groups") }: { active?: boolean; selected?: string } =
+    $props();
 
   const groups = new HostGroupsStore({ isActive: () => active && selected === "groups" });
   const subscriptions = new HostSubscriptionsStore({

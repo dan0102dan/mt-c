@@ -247,6 +247,9 @@ export type Choice = "keep" | "replace" | "copy";
 export type ImportOptions = {
   mode: "merge" | "replace";
   selected: ReadonlySet<Section>;
+  /** The dialog selects Hosts groups and subscriptions independently. Omission
+   * imports both collections, as a complete Hosts config does. */
+  hostsCollections?: ReadonlySet<keyof HostsConfig>;
   choices?: ReadonlyMap<string, Choice>;
   interfaceMap?: ReadonlyMap<string, string>;
   policyId?: string;
@@ -579,24 +582,36 @@ export function planImport(
     }
   }
   if (selected("hosts")) {
-    const imported = hostsImportItems(incoming.hosts).map((item) => {
-      if (item.kind === "subscription") {
-        const subscription = item.value as HostSubscription;
-        if (subscription.fetchInterface) {
-          subscription.fetchInterface = remap(subscription.fetchInterface);
+    const collections =
+      options.hostsCollections ?? new Set<keyof HostsConfig>(["groups", "subscriptions"]);
+    const isSelected = (item: HostsImportItem) =>
+      collections.has(item.kind === "group" ? "groups" : "subscriptions");
+    const imported = hostsImportItems(incoming.hosts)
+      .filter(isSelected)
+      .map((item) => {
+        if (item.kind === "subscription") {
+          const subscription = item.value as HostSubscription;
+          if (subscription.fetchInterface) {
+            subscription.fetchInterface = remap(subscription.fetchInterface);
+          }
         }
-      }
-      return item;
-    });
+        return item;
+      });
     const items = merge(
       "hosts",
-      hostsImportItems(current.hosts),
+      hostsImportItems(current.hosts).filter(isSelected),
       imported,
       options.mode === "replace",
     );
-    next.hosts = hostsFromImportItems(items, options.newId);
+    const importedHosts = hostsFromImportItems(items, options.newId);
+    next.hosts ??= { groups: [], subscriptions: [] };
+    // Retain unselected sources verbatim, including their downloaded cache and
+    // last update. Replace applies only to collections with selected entries.
+    if (collections.has("groups")) next.hosts.groups = importedHosts.groups;
+    if (collections.has("subscriptions")) next.hosts.subscriptions = importedHosts.subscriptions;
     for (const kind of ["group", "subscription"] as const) {
       const collection = kind === "group" ? "groups" : "subscriptions";
+      if (!collections.has(collection)) continue;
       const accepted = new Set(
         items
           .filter((item) => item.kind === kind && acceptedHostsIds.has(item.id))
