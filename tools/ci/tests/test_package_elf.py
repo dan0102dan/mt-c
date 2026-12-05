@@ -246,8 +246,7 @@ class PackageELFTest(unittest.TestCase):
         )
         (sdk / "package.mk").write_text("")
         recipe = (ROOT / "tools/ci/entware-package/Makefile").read_text()
-        (sdk / "Makefile").write_text(recipe + "\nfixture-compile:\n\t$(Build/Compile)\n"
-                                     "\t@printf '%s\\n' '$(PKGARCH)' > package-arch\n")
+        (sdk / "Makefile").write_text(recipe + "\nfixture-compile:\n\t$(Build/Compile)\n")
         backend = sdk / "build/mt-c-1.2.3/src/backend-c"
         backend.mkdir(parents=True)
         (backend / "Makefile").write_text(
@@ -271,7 +270,6 @@ class PackageELFTest(unittest.TestCase):
                     self.assertEqual([f"-Wl,--dynamic-linker={interpreter}"],
                                      [flag for flag in flags if "--dynamic-linker=" in flag])
                     self.assertIn("-Wl,-rpath,/opt/lib", flags)
-                    self.assertEqual(variant, (sdk / "package-arch").read_text().strip())
                     self.assertEqual("1" if variant.endswith("_kn") else "",
                                      (backend / "keenetic").read_text().strip())
 

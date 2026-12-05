@@ -95,7 +95,7 @@ class EntwareIPKTest(unittest.TestCase):
                 package.check_package(self.input, POSTINST)
                 self.assertEqual(original, self.input.read_bytes())
 
-    def test_expected_architecture_accepts_exact_generic_and_keenetic_values(self):
+    def test_expected_architecture_accepts_exact_provided_values(self):
         for container in (make_tar, make_ar):
             for architecture in ("mipsel-3.4", "aarch64-3.10_kn"):
                 with self.subTest(container=container.__name__, architecture=architecture):
@@ -105,7 +105,7 @@ class EntwareIPKTest(unittest.TestCase):
                                           expected_architecture=architecture)
                     self.assertEqual(original, self.input.read_bytes())
 
-    def test_expected_architecture_rejects_wrong_architecture_and_flavor(self):
+    def test_expected_architecture_rejects_a_different_declared_value(self):
         for actual, expected in (("mipsel-3.4", "mips-3.4"),
                                  ("aarch64-3.10_kn", "aarch64-3.10"),
                                  ("aarch64-3.10", "aarch64-3.10_kn"),

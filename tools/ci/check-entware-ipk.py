@@ -179,7 +179,7 @@ def main():
     parser.add_argument("--package", type=Path, required=True)
     parser.add_argument("--postinst", type=Path, required=True)
     parser.add_argument("--expected-architecture",
-                        help="Exact package Architecture, including any _kn flavor suffix")
+                        help="Exact Architecture value expected in the final package control")
     args = parser.parse_args()
     try:
         check_package(args.package, args.postinst, args.expected_architecture)

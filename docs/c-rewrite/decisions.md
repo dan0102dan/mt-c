@@ -5099,6 +5099,15 @@ Entware and OpenWrt CPU families, and Entware's exact `/opt` interpreter.
 These packaging changes do not alter the daemon's DNS, routing, RCI or
 configuration contracts.
 
+For Entware SDK outputs, the package control's `Architecture` is the base
+SDK ABI, including for Keenetic variants. The SDK's `BuildPackage` applies
+`Package/Default`, which resets `PKGARCH` from `ARCH_PACKAGES`/`BOARD` after
+the recipe's top-level assignments. Real `_kn` IPKs confirmed this behavior.
+The metadata gate therefore compares against the base SDK architecture;
+artifact naming and compiled Keenetic features continue to use the `_kn`
+target. A reduced Make fixture must not claim to establish the final package
+control without running the SDK's packaging machinery.
+
 The resulting declared output is 81 packages: 71 stable OpenWrt combinations,
 2 retained snapshot combinations, 5 generic Entware architectures and 3
 Keenetic variants. Each declared combination must produce an artifact;

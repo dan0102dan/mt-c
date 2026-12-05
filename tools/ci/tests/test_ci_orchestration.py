@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Guard parallel builds, complete test coverage and gated publication."""
+import importlib.util
+import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import textwrap
 import unittest
@@ -94,12 +97,50 @@ class TestCIOrchestration(unittest.TestCase):
         build = workflow("build.yml")
         for platform in ("entware", "openwrt"):
             self.assertIn(f"tools/ci/check-package-elf.py --platform {platform}", build)
-        self.assertEqual(build.count('--expected-architecture "${{ matrix.name }}"'), 2)
+        self.assertIn('--expected-architecture "${{ matrix.entware_arch }}"', build)
+        self.assertEqual(build.count('--expected-architecture "${{ matrix.name }}"'), 1)
         self.assertIn('tools/ci/check-openwrt-ipk-scripts.sh "$package" "${{ matrix.name }}"', build)
         self.assertIn('--apk-tool "$sdk_dir/staging_dir/host/bin/apk"', build)
         contracts = workflow("check-packaging.yml")
         for test in ("test_package_elf.py", "test_build_matrix.py", "test_openwrt_package_identity.py"):
             self.assertIn(test, contracts)
+
+    def test_keenetic_matrix_rows_validate_native_package_architecture(self):
+        # Real SDK results keep the native package Architecture even though
+        # the artifact name and compiled feature selection use the _kn flavor.
+        # Execute the workflow's actual checker call on IPK fixtures with
+        # that observed metadata, rather than only asserting a YAML string.
+        spec = importlib.util.spec_from_file_location(
+            "entware_ipk_fixture", ROOT / "tools/ci/tests/test_entware_ipk.py"
+        )
+        fixture_module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fixture_module)
+        fixture = fixture_module.EntwareIPKTest()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        matrix = json.loads(subprocess.check_output(
+            [sys.executable, str(ROOT / "tools/ci/build-matrix.py")], text=True,
+        ))
+        keenetic = [row for row in matrix if row["platform"] == "entware" and row["name"].endswith("_kn")]
+        self.assertTrue(keenetic)
+        build = workflow("build.yml")
+        start = build.index("            python3 tools/ci/check-entware-ipk.py")
+        command = textwrap.dedent(build[start:build.index("\n\n", start)])
+        for row in keenetic:
+            with self.subTest(target=row["name"]):
+                self.assertEqual(row["entware_arch"], row["name"].removesuffix("_kn"))
+                fixture.create_package(architecture=row["entware_arch"])
+                original = fixture.input.read_bytes()
+                script = command
+                for key, value in row.items():
+                    script = script.replace("${{ matrix." + key + " }}", value)
+                result = subprocess.run(
+                    ["bash", "-eu", "-c", script], cwd=ROOT,
+                    env={**os.environ, "package": str(fixture.input)},
+                    capture_output=True, text=True, timeout=10,
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(fixture.input.read_bytes(), original)
 
 
     def test_diagnostics_are_failure_only_but_packages_remain_downloadable(self):

@@ -459,7 +459,7 @@ jobs:
             cp "${packages[0]}" "$package"
             python3 tools/ci/check-entware-ipk.py \
               --package "$package" --postinst files/entware/_ipk/control/postinst \
-              --expected-architecture "${{ matrix.name }}"
+              --expected-architecture "${{ matrix.entware_arch }}"
 
             data_archive=$(mktemp)
             binary=$(mktemp)
