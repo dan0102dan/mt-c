@@ -147,8 +147,8 @@ export function registerMockDnsRoutes(app: Hono) {
         finish();
       };
       stream.onAbort(cleanup);
-      // Hono's response-body cancellation hook alone does not cover Deno's
-      // request abort signal. Release the slot immediately on either path.
+      // The response body and request can be cancelled separately.
+      // Release the subscriber slot immediately on either path.
       const signal = c.req.raw.signal;
       const abort = () => stream.abort();
       signal.addEventListener("abort", abort, { once: true });

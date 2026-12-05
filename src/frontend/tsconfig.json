@@ -11,13 +11,9 @@
     "moduleDetection": "force",
     "paths": {
       "#platform/settings": ["./src/modules/settings/keenetic/PolicyPanel.svelte"]
-    }
+    },
+    "types": ["vite/client", "node"]
   },
   "include": ["src/**/*.ts", "src/**/*.js", "src/**/*.svelte", "tests/**/*.ts"],
-  "exclude": ["node_modules", "tests/unit"],
-  "references": [
-    {
-      "path": "./tsconfig.node.json"
-    }
-  ]
+  "exclude": ["node_modules", "tests/unit", "tests/mocks/setup.ts"]
 }

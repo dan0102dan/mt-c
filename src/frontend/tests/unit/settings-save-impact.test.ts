@@ -1,3 +1,4 @@
+import { test } from "bun:test";
 import assert from "node:assert/strict";
 
 import type { GeneralSettings } from "../../src/modules/settings/general/config.ts";
@@ -89,7 +90,7 @@ const cases: { name: string; change: (settings: GeneralSettings) => void; restar
 ];
 
 for (const { name, change, restart } of cases) {
-  Deno.test(`immediate settings warning classifies ${name}`, () => {
+  test(`immediate settings warning classifies ${name}`, () => {
     const current = fixture();
     const next = structuredClone(current);
     change(next);
@@ -98,7 +99,7 @@ for (const { name, change, restart } of cases) {
   });
 }
 
-Deno.test("unchanged and reverted settings do not require a DNS warning", () => {
+test("unchanged and reverted settings do not require a DNS warning", () => {
   const current = fixture();
   const next = structuredClone(current);
   assert.equal(requiresDnsRestart(current, next), false);
@@ -110,7 +111,7 @@ Deno.test("unchanged and reverted settings do not require a DNS warning", () => 
   assert.equal(requiresDnsRestart(current, next), false);
 });
 
-Deno.test("mixed WebUI and DNS changes still require a DNS warning", () => {
+test("mixed WebUI and DNS changes still require a DNS warning", () => {
   const current = fixture();
   const next = structuredClone(current);
   next.httpWeb.enabled = false;
@@ -118,7 +119,7 @@ Deno.test("mixed WebUI and DNS changes still require a DNS warning", () => {
   assert.equal(requiresDnsRestart(current, next), true);
 });
 
-Deno.test("enabling WebUI alone does not require a DNS warning", () => {
+test("enabling WebUI alone does not require a DNS warning", () => {
   const current = fixture();
   current.httpWeb.enabled = false;
   const next = structuredClone(current);
@@ -126,7 +127,7 @@ Deno.test("enabling WebUI alone does not require a DNS warning", () => {
   assert.equal(requiresDnsRestart(current, next), false);
 });
 
-Deno.test("warning comparison ignores object-key order but preserves interface order", () => {
+test("warning comparison ignores object-key order but preserves interface order", () => {
   const current = fixture();
   current.link = ["br0", "br-lan"];
   const next = structuredClone(current);

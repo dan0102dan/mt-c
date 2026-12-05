@@ -1,5 +1,5 @@
+import { describe, it } from "bun:test";
 import assert from "node:assert";
-import { describe, it } from "jsr:@std/testing@1.0.19/bdd";
 
 import { installSvelteRunesMocks } from "../mocks/setup-svelte-runes";
 
@@ -66,26 +66,7 @@ const patchGlobal = (key: string, value: unknown) => {
 };
 
 const restoreLocalStorage = patchGlobal("localStorage", createMemoryStorage());
-type ProcessLike = { env?: unknown };
-const processObj = (globalThis as unknown as { process?: ProcessLike }).process;
-const originalProcessEnvDescriptor = processObj
-  ? Object.getOwnPropertyDescriptor(processObj, "env")
-  : undefined;
-if (processObj) {
-  Object.defineProperty(processObj, "env", {
-    value: { NODE_ENV: "test" },
-    configurable: true,
-    writable: true,
-  });
-}
 const { GroupsStore } = await import("../../src/modules/groups/groups.svelte");
-if (processObj) {
-  if (originalProcessEnvDescriptor) {
-    Object.defineProperty(processObj, "env", originalProcessEnvDescriptor);
-  } else {
-    delete processObj.env;
-  }
-}
 restoreLocalStorage();
 
 const makeRule = (id: string, name = id, pattern = `${id}.example.com`): Rule => ({

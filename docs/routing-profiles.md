@@ -193,10 +193,10 @@ make sanitize
 sudo unshare --net env MT_TEST_PROFILE_NETNS=1 build/host/tests/test_profile_routes
 
 cd ../frontend
-npm run check
-npm run test:unit
-npm run build
-npx playwright test profiles.spec.ts profiles-usage.spec.ts
+bun run check
+bun run test:unit
+bun run build
+bun x --bun --no-install playwright test profiles.spec.ts profiles-usage.spec.ts
 ```
 
 The kernel test uses real Linux links, addresses, IPv4/IPv6 fwmark rules and routing

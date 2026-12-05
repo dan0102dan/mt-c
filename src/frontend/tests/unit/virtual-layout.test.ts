@@ -1,8 +1,9 @@
+import { test } from "bun:test";
 import { strict as assert } from "node:assert";
 
 import { VirtualLayout } from "../../src/lib/virtual/layout";
 
-Deno.test("virtual layout resolves measured offsets and exact boundaries", () => {
+test("virtual layout resolves measured offsets and exact boundaries", () => {
   const layout = new VirtualLayout([30, 50, 70]);
   assert.equal(layout.total, 150);
   assert.equal(layout.indexAt(0), 0);
@@ -18,7 +19,7 @@ Deno.test("virtual layout resolves measured offsets and exact boundaries", () =>
   assert.equal(new VirtualLayout([]).total, 0);
 });
 
-Deno.test("virtual layout preserves prefix sums after measurements at 100k scale", () => {
+test("virtual layout preserves prefix sums after measurements at 100k scale", () => {
   const sizes = Array.from({ length: 100000 }, () => 40);
   const layout = new VirtualLayout(sizes);
   for (let i = 0; i < sizes.length; i += 937) {
@@ -37,7 +38,7 @@ Deno.test("virtual layout preserves prefix sums after measurements at 100k scale
   assert.equal(layout.total, sum);
 });
 
-Deno.test("uniform layout matches explicit sizes before and after sparse measurements", () => {
+test("uniform layout matches explicit sizes before and after sparse measurements", () => {
   const explicit = new VirtualLayout(Array.from({ length: 100000 }, () => 35));
   const uniform = new VirtualLayout(100000, 35);
   for (const index of [0, 1, 109, 50000, 99999, 100000]) {
@@ -53,7 +54,7 @@ Deno.test("uniform layout matches explicit sizes before and after sparse measure
     assert.equal(uniform.indexAt(offset), explicit.indexAt(offset));
 });
 
-Deno.test("fractional row measurements keep the same height when the mounted range changes", () => {
+test("fractional row measurements keep the same height when the mounted range changes", () => {
   const size = 37.96875;
   const layout = new VirtualLayout(100000, 38);
   for (let index = 0; index < 100000; index++) {

@@ -12,7 +12,7 @@ import {
 import type { ServerConfig, ServerSnapshot } from "../../src/modules/config-transfer/adapter";
 import type { PortableConfig } from "../../src/modules/config-transfer/model";
 
-// Each test runs the real Deno mock in its own process, including its actual
+// Each test runs the real Bun mock in its own process, including its actual
 // snapshot/apply and collection routes. The user's dev server is never changed.
 const test = base.extend<{
   backend: {
@@ -23,16 +23,12 @@ const test = base.extend<{
   };
 }>({
   backend: async ({ playwright, page }, use) => {
-    // npm ci already installed the locked dependencies. Starting each mock must
+    // bun install already installed the locked dependencies. Starting each mock must
     // not resolve or download a fresh dependency graph from the registry.
-    const child = spawn(
-      "deno",
-      ["run", "--cached-only", "-A", "--unstable-sloppy-imports", "dev/backend-mock.ts"],
-      {
-        env: { ...process.env, MOCK_PORT: "0" },
-        stdio: ["ignore", "pipe", "pipe"],
-      },
-    );
+    const child = spawn("bun", ["--no-install", "dev/backend-mock.ts"], {
+      env: { ...process.env, MOCK_PORT: "0" },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
     try {
       const port = await new Promise<number>((resolve, reject) => {
         let output = "";

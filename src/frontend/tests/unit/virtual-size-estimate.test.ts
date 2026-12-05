@@ -1,3 +1,4 @@
+import { test } from "bun:test";
 import { strict as assert } from "node:assert";
 
 import { installSvelteRunesMocks } from "../mocks/setup-svelte-runes";
@@ -9,22 +10,19 @@ const { SizeEstimate } = await import("../../src/lib/virtual/size-estimate.svelt
 
 const rows = (...sizes: number[]) => sizes.map((size, index) => ({ index, size }));
 
-Deno.test(
-  "a shared estimate learns the common row size without absorbing a wrapped outlier",
-  () => {
-    const estimate = new SizeEstimate({ desktop: 35, mobile: 112 });
-    estimate.learn(1280, rows(38, 38, 76, 38));
-    assert.equal(estimate.forWidth(1280), 38);
+test("a shared estimate learns the common row size without absorbing a wrapped outlier", () => {
+  const estimate = new SizeEstimate({ desktop: 35, mobile: 112 });
+  estimate.learn(1280, rows(38, 38, 76, 38));
+  assert.equal(estimate.forWidth(1280), 38);
 
-    estimate.learn(1280, rows(76));
-    assert.equal(estimate.forWidth(1280), 38);
+  estimate.learn(1280, rows(76));
+  assert.equal(estimate.forWidth(1280), 38);
 
-    estimate.learn(1280, rows(76, 38, 76, 38));
-    assert.equal(estimate.forWidth(1280), 38);
-  },
-);
+  estimate.learn(1280, rows(76, 38, 76, 38));
+  assert.equal(estimate.forWidth(1280), 38);
+});
 
-Deno.test("desktop and mobile estimates survive switching widths independently", () => {
+test("desktop and mobile estimates survive switching widths independently", () => {
   const estimate = new SizeEstimate({ desktop: 35, mobile: 112 });
   estimate.learn(1280, rows(38, 38, 38));
   assert.equal(estimate.forWidth(390), 112);
@@ -36,7 +34,7 @@ Deno.test("desktop and mobile estimates survive switching widths independently",
   assert.equal(estimate.forWidth(390), 96);
 });
 
-Deno.test("a new homogeneous resize or font batch replaces the retained estimate", () => {
+test("a new homogeneous resize or font batch replaces the retained estimate", () => {
   const estimate = new SizeEstimate({ desktop: 35, mobile: 112 });
   estimate.learn(1280, rows(38, 38, 38));
   assert.equal(estimate.forWidth(1024), 38);
@@ -48,7 +46,7 @@ Deno.test("a new homogeneous resize or font batch replaces the retained estimate
   assert.equal(estimate.forWidth(1024), 44);
 });
 
-Deno.test("empty and invalid measurements cannot replace a valid estimate", () => {
+test("empty and invalid measurements cannot replace a valid estimate", () => {
   const estimate = new SizeEstimate({ desktop: 35, mobile: 112 });
   estimate.learn(1280, []);
   estimate.learn(1280, rows(0, -1, NaN, Infinity));
@@ -58,7 +56,7 @@ Deno.test("empty and invalid measurements cannot replace a valid estimate", () =
   assert.equal(estimate.forWidth(1280), 38);
 });
 
-Deno.test("a repeated fractional box size replaces even a very close estimate exactly", () => {
+test("a repeated fractional box size replaces even a very close estimate exactly", () => {
   const estimate = new SizeEstimate({ desktop: 38, mobile: 112 });
   estimate.learn(1280, rows(37.96875, 37.96875, 37.96875, 75.9375));
   assert.equal(estimate.forWidth(1280), 37.96875);

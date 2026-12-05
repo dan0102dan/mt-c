@@ -1,3 +1,4 @@
+import { test } from "bun:test";
 import assert from "node:assert/strict";
 
 import { createDnsHistory } from "../../src/modules/settings/dns/history.ts";
@@ -24,7 +25,7 @@ const history = (capacity = 1000) =>
 const capture = (enabled: boolean, capacity = 1000) =>
   event("capture", { enabled, capacity, count: 0, memory_used: 256, memory_limit: 1048576 });
 
-Deno.test("ingest ring retains bounded rows and does not mutate published views", () => {
+test("ingest ring retains bounded rows and does not mutate published views", () => {
   const h = history();
   h.ingest(capture(true));
   for (let i = 1; i <= 1000; i++) h.ingest(event("query", row(i)));
@@ -39,7 +40,7 @@ Deno.test("ingest ring retains bounded rows and does not mutate published views"
   assert.strictEqual(current.queries, h.view().queries, "no copy without new rows");
 });
 
-Deno.test("byte eviction, duplicates, clear and off preserve sequence semantics", () => {
+test("byte eviction, duplicates, clear and off preserve sequence semantics", () => {
   const h = history(8);
   h.ingest(capture(true, 8));
   for (let id = 1; id <= 8; id++) h.ingest(event("query", row(id)));
@@ -64,7 +65,7 @@ Deno.test("byte eviction, duplicates, clear and off preserve sequence semantics"
   assert.equal(h.view().queries[0].id, 11);
 });
 
-Deno.test("alias updates replace metadata without copying or replacing query history", () => {
+test("alias updates replace metadata without copying or replacing query history", () => {
   const h = history();
   h.ingest(event("query", row(1)));
   const rows = h.view().queries;
@@ -78,7 +79,7 @@ Deno.test("alias updates replace metadata without copying or replacing query his
   assert.equal(h.view().clientNames.size, 0);
 });
 
-Deno.test("resumed stream keeps displayed names until the next completed inventory", () => {
+test("resumed stream keeps displayed names until the next completed inventory", () => {
   const h = history();
   h.ingest(capture(true));
   h.ingest(event("query", row(1)));
@@ -101,7 +102,7 @@ Deno.test("resumed stream keeps displayed names until the next completed invento
   assert.equal(resumed.view().clientNames.size, 0);
 });
 
-Deno.test("legacy labels cannot retain clients after their last row is evicted", () => {
+test("legacy labels cannot retain clients after their last row is evicted", () => {
   const h = history(8);
   for (let id = 1; id <= 10000; id++) {
     h.ingest(
@@ -117,7 +118,7 @@ Deno.test("legacy labels cannot retain clients after their last row is evicted",
   assert.equal(h.view().clientNames.size, 0);
 });
 
-Deno.test("bounded alias chunks commit atomically while a DNS snapshot is staged", () => {
+test("bounded alias chunks commit atomically while a DNS snapshot is staged", () => {
   const receive = createSnapshotReceiver();
   receive(event("snapshot_begin", { capacity: 1000, count: 1, through: 1 }));
   assert.equal(receive(event("clients_begin", { count: 1 })), null);
@@ -152,25 +153,22 @@ Deno.test("bounded alias chunks commit atomically while a DNS snapshot is staged
   );
 });
 
-Deno.test(
-  "optional journal unavailable response stops retries instead of hiding forwarding health",
-  async () => {
-    let calls = 0;
-    const states: string[] = [];
-    const stop = subscribeDnsQueries({
-      url: "/stream",
-      token: "x",
-      onEvent: () => assert.fail("event"),
-      onUnauthorized: () => assert.fail("auth"),
-      onState: (s) => states.push(s),
-      fetch: async () => {
-        calls++;
-        return new Response(null, { status: 503, headers: { "X-DNS-Log-Available": "0" } });
-      },
-    });
-    await new Promise((r) => setTimeout(r, 10));
-    stop();
-    assert.equal(calls, 1);
-    assert.equal(states.at(-1), "unavailable");
-  },
-);
+test("optional journal unavailable response stops retries instead of hiding forwarding health", async () => {
+  let calls = 0;
+  const states: string[] = [];
+  const stop = subscribeDnsQueries({
+    url: "/stream",
+    token: "x",
+    onEvent: () => assert.fail("event"),
+    onUnauthorized: () => assert.fail("auth"),
+    onState: (s) => states.push(s),
+    fetch: async () => {
+      calls++;
+      return new Response(null, { status: 503, headers: { "X-DNS-Log-Available": "0" } });
+    },
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  stop();
+  assert.equal(calls, 1);
+  assert.equal(states.at(-1), "unavailable");
+});

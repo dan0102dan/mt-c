@@ -1,19 +1,23 @@
+import { test } from "bun:test";
 import { strict as assert } from "node:assert";
 
 import { VALIDATOP_MAP } from "../../src/utils/rule-validators";
 import { subscriptionRulePattern } from "../../src/utils/subscription-pattern";
 
-Deno.test("keywords map to the existing wildcard type", () => {
+test("keywords map to the existing wildcard type", () => {
   assert.equal(subscriptionRulePattern("DOMAIN-KEYWORD,openai", "wildcard"), "*openai*");
   assert.equal(subscriptionRulePattern("DOMAIN-KEYWORD,labs.google", "wildcard"), "*labs.google*");
   assert.equal(subscriptionRulePattern("DOMAIN-KEYWORD,a*b?c", "wildcard"), String.raw`*a\*b\?c*`);
   assert.equal(subscriptionRulePattern("DOMAIN-KEYWORD,openai", "namespace"), "openai");
-  assert.equal(subscriptionRulePattern("DOMAIN-WILDCARD,*.example.com", "wildcard"), "*.example.com");
+  assert.equal(
+    subscriptionRulePattern("DOMAIN-WILDCARD,*.example.com", "wildcard"),
+    "*.example.com",
+  );
   assert.equal(VALIDATOP_MAP.keyword, undefined);
   assert.equal(VALIDATOP_MAP["domain-wildcard"], undefined);
 });
 
-Deno.test("typed source remains stable and independent of rule presentation", () => {
+test("typed source remains stable and independent of rule presentation", () => {
   const examples = [
     ["DOMAIN,example.com", "example.com", "domain"],
     ["DOMAIN-SUFFIX,example.com", "example.com", "namespace"],

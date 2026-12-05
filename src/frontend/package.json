@@ -5,18 +5,17 @@
   "private": true,
   "version": "0.0.0",
   "type": "module",
-  "lock": false,
   "scripts": {
     "build": "vite build",
     "preview": "vite preview",
-    "check": "svelte-check --tsconfig ./tsconfig.json && tsc -p tsconfig.node.json",
+    "check": "svelte-check --tsconfig ./tsconfig.json && tsc -p tsconfig.tools.json",
     "format:check": "prettier --check \"src/**/*\" \"tests/**/*\" \"dev/**/*\" --ignore-unknown",
     "format": "prettier --write \"src/**/*\" \"tests/**/*\" \"dev/**/*\" --ignore-unknown",
     "dev:frontend": "vite --host",
-    "dev:backend": "deno -A --unstable-sloppy-imports ./dev/backend-mock.ts",
+    "dev:backend": "bun ./dev/backend-mock.ts",
     "test:e2e": "playwright test",
     "test:e2e:ui": "playwright test --ui",
-    "test:unit": "deno test --allow-scripts=npm:esbuild --no-check --unstable-sloppy-imports --ignore=tests/e2e tests/"
+    "test:unit": "bun test --parallel ./tests/unit"
   },
   "devDependencies": {
     "@ianvs/prettier-plugin-sort-imports": "^4.7.0",
@@ -24,7 +23,7 @@
     "@playwright/test": "1.60.0",
     "@sveltejs/vite-plugin-svelte": "^6.2.4",
     "@tsconfig/svelte": "^5.0.4",
-    "@types/node": "^25.0.3",
+    "@types/bun": "1.4.5",
     "bits-ui": "^2.15.4",
     "hono": "^4.7.1",
     "prettier": "^3.8.0",
@@ -37,5 +36,9 @@
     "valibot": "^1.0.0-rc.3",
     "vite": "^7.3.1",
     "vite-plugin-minify": "^2.1.0"
+  },
+  "packageManager": "bun@1.4.5",
+  "engines": {
+    "bun": ">=1.4.5"
   }
 }

@@ -90,7 +90,7 @@ confirmed changes.
 Browser tests cover both viewport sizes, all import entry points, cancellation
 and reload, repeated imports after editing/saving, multiple staged files,
 keyboard Save, dependent profiles, unchanged imports, stale revisions and save
-failures/retries. The live suite starts an isolated Deno API for each test;
+failures/retries. The live suite starts an isolated Bun API for each test;
 route-mocked tests model specific failure and canonicalization responses.
 Both suites reject uncaught browser errors.
 

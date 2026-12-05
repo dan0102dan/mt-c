@@ -1,3 +1,4 @@
+import { test } from "bun:test";
 import assert from "node:assert/strict";
 import { Hono } from "hono";
 
@@ -24,33 +25,30 @@ function fixture() {
   };
 }
 
-Deno.test(
-  "mock update GET routes expose real response shapes without touching GitHub",
-  async () => {
-    const { app } = fixture();
-    const status = await app.request(BASE + "/status");
-    assert.equal(status.status, 200);
-    assert.deepEqual(await status.json(), { stage: "idle" });
-    assert.equal(status.headers.get("Cache-Control"), "no-store");
+test("mock update GET routes expose real response shapes without touching GitHub", async () => {
+  const { app } = fixture();
+  const status = await app.request(BASE + "/status");
+  assert.equal(status.status, 200);
+  assert.deepEqual(await status.json(), { stage: "idle" });
+  assert.equal(status.headers.get("Cache-Control"), "no-store");
 
-    const guest = await app.request(BASE);
-    assert.equal(guest.status, 200);
-    const info = await guest.json();
-    assert.equal(info.installed_version, "0.8.2.1");
-    assert.equal(info.installed_revision, 1);
-    assert.equal(info.asset_suffix, "entware_aarch64-3.10_kn.ipk");
-    assert.equal(info.can_install, true);
-    assert.equal(info.reason, "");
-    assert.equal(guest.headers.get("Cache-Control"), "no-store");
+  const guest = await app.request(BASE);
+  assert.equal(guest.status, 200);
+  const info = await guest.json();
+  assert.equal(info.installed_version, "0.8.2.1");
+  assert.equal(info.installed_revision, 1);
+  assert.equal(info.asset_suffix, "entware_aarch64-3.10_kn.ipk");
+  assert.equal(info.can_install, true);
+  assert.equal(info.reason, "");
+  assert.equal(guest.headers.get("Cache-Control"), "no-store");
 
-    const otherUser = await app.request(BASE, {
-      headers: { Authorization: "Bearer non-root-user" },
-    });
-    assert.equal((await otherUser.json()).can_install, true);
-  },
-);
+  const otherUser = await app.request(BASE, {
+    headers: { Authorization: "Bearer non-root-user" },
+  });
+  assert.equal((await otherUser.json()).can_install, true);
+});
 
-Deno.test("mock update POST requires same-origin JSON but no separate root token", async () => {
+test("mock update POST requires same-origin JSON but no separate root token", async () => {
   const { app, install } = fixture();
   assert.equal(
     (
@@ -101,14 +99,16 @@ Deno.test("mock update POST requires same-origin JSON but no separate root token
   assert.equal((await withoutToken.install(INSTALL)).status, 202);
   const withAnotherIdentity = fixture();
   assert.equal(
-    (await withAnotherIdentity.install(INSTALL, {
-      Authorization: "Bearer non-root-user",
-    })).status,
+    (
+      await withAnotherIdentity.install(INSTALL, {
+        Authorization: "Bearer non-root-user",
+      })
+    ).status,
     202,
   );
 });
 
-Deno.test("mock update simulates one job and later returns the new installed version", async () => {
+test("mock update simulates one job and later returns the new installed version", async () => {
   const { app, advance, install } = fixture();
   const accepted = await install();
   assert.equal(accepted.status, 202);

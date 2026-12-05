@@ -108,7 +108,7 @@ both an unavailable shell during capability checks and its disappearance before
 exec, without falling back. The synthetic handoff suite still checks argument
 passing, locking, daemon death, restart and cleanup for both platforms.
 Packaging tests assert absence of the old updater from IPK/APK payloads.
-Deno mock routes simulate preparation followed by an idle new daemon/version.
+Bun mock routes simulate preparation followed by an idle new daemon/version.
 Frontend unit/Playwright tests cover shared cache, Retry, volatile status after
 restart, per-tab intent, version-read failure and an unchanged version after handoff.
 

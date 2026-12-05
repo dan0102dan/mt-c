@@ -1,7 +1,8 @@
+import { describe, it } from "bun:test";
 import assert from "node:assert";
-import { describe, it } from "jsr:@std/testing@1.0.19/bdd";
 
 import { installSvelteRunesMocks } from "../mocks/setup-svelte-runes";
+import { scheduleTask } from "../mocks/task";
 
 installSvelteRunesMocks();
 
@@ -746,15 +747,15 @@ describe("ChangeTracker cooperative draft preparation", () => {
         rules: Array.from({ length: 10000 }, (_, index) => createItem({ id: `r${index}` })),
       },
     ];
-    let timerRan = false;
-    const timer = setTimeout(() => {
-      timerRan = true;
-    }, 0);
+    let taskRan = false;
+    const cancelTask = scheduleTask(() => {
+      taskRan = true;
+    });
     const pending = ChangeTracker.fromDraftAsync(saved, draft, { budgetMs: 1 });
     assert.strictEqual(live.data[0].rules.length, 2);
     const prepared = await pending;
-    clearTimeout(timer);
-    assert.strictEqual(timerRan, true);
+    cancelTask();
+    assert.strictEqual(taskRan, true);
     assert.strictEqual(prepared.data[0].rules.length, 10000);
     assert.strictEqual(live.data[0].rules.length, 2);
     prepared.data[0].rules[9999].name = "Changed after publish";

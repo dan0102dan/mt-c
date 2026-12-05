@@ -1,3 +1,4 @@
+import { test } from "bun:test";
 import assert from "node:assert/strict";
 
 import type { DnsQuery } from "../../src/modules/settings/dns/data.ts";
@@ -11,7 +12,7 @@ const row = (id: number): DnsQuery => ({
   qtype: 1,
   protocol: "udp",
 });
-Deno.test("capture state validates byte budget and actual enabled state", () => {
+test("capture state validates byte budget and actual enabled state", () => {
   const disabled = {
     enabled: false,
     count: 0,
@@ -24,7 +25,7 @@ Deno.test("capture state validates byte budget and actual enabled state", () => 
   assert.throws(() => parseCaptureState({ ...disabled, memory_used: 1048577 }));
   assert.throws(() => parseCaptureState({ ...disabled, count: 8193 }));
 });
-Deno.test("UI retention follows byte-pressure eviction before the slot limit", () => {
+test("UI retention follows byte-pressure eviction before the slot limit", () => {
   const before = { queries: [row(3), row(2), row(1)], capacity: 8192 };
   const event = { event: "query", data: JSON.stringify({ ...row(4), retained_from: 3 }) };
   const after = applyCaptureHistory(before, event);

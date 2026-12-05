@@ -297,29 +297,29 @@ proxy. Пакетная вставка сохраняет исходный ма�
 ## 13. Форматирование и команды
 
 Следуй Prettier проекта: два пробела, LF, semicolons, настроенный порядок импортов.
-Форматируй изменённые файлы; `npm run format` переписывает многое и не нужен
+Форматируй изменённые файлы; `bun run format` переписывает многое и не нужен
 автоматически для небольшой задачи.
 
 Команды из `src/frontend/` выбираются по области изменения:
 
 ```sh
-npm ci
-npm run check
-npm run build
-npm run format:check
-npm run test:unit
-npm run test:e2e -- profiles.spec.ts
+bun install --frozen-lockfile
+bun run check
+bun run build
+bun run format:check
+bun run test:unit
+bun run test:e2e profiles.spec.ts
 ```
 
-Без фильтра E2E запускает всю suite. Браузер: `npx playwright install chromium`.
+Без фильтра E2E запускает всю suite. Браузер: `bun x --bun --no-install playwright install chromium`.
 `format:check` охватывает `src`, `tests`, `dev`; корневые файлы проверяй отдельно,
-например `npx prettier --check AGENTS.md`. Наличие CI-gate проверяй в workflow.
+например `bun x --bun --no-install prettier --check AGENTS.md`. Наличие CI-gate проверяй в workflow.
 
 E2E, требующие сборки `entware_kn`, помечай тегом `@entware_kn` в параметрах
 `test` или `test.describe`. CI выбирает их автоматически через `--grep @entware_kn`
 с `VITE_ENTWARE_KN=1`; обычный запуск CI исключает этот тег через `--grep-invert`.
 Не добавляй списки файлов Keenetic-тестов в workflow. Для локального запуска:
-`VITE_ENTWARE_KN=1 npm run test:e2e -- --grep @entware_kn`.
+`VITE_ENTWARE_KN=1 bun run test:e2e --grep @entware_kn`.
 
 Для ручной разработки смотри `README.md` и `dev/`; пользовательскую конфигурацию
 не коммить как fixture.
@@ -353,7 +353,7 @@ Add/Save/Delete, обрезание, переносы и горизонталь�
 
 Не приписывай проверкам лишнего:
 
-- Unit suite использует `--no-check` и не заменяет `npm run check`.
+- Unit suite исполняет TypeScript без проверки типов и не заменяет `bun run check`.
 - `tests/mocks/setup-svelte-runes.ts` не доказывает настоящую реактивность/DOM/focus.
 - Playwright и `playwright.c-backend.config.ts` используют API-моки `page.route`;
   они не доказывают реальную маршрутизацию и запись конфигурации.

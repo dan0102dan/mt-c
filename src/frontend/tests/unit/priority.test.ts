@@ -1,3 +1,4 @@
+import { test } from "bun:test";
 import assert from "node:assert/strict";
 import { safeParse } from "valibot";
 
@@ -9,7 +10,7 @@ import {
   withPriorityDefault,
 } from "../../src/utils/priority";
 
-Deno.test("priority accepts integer boundaries and rejects invalid values consistently", () => {
+test("priority accepts integer boundaries and rejects invalid values consistently", () => {
   for (const value of [1, 100, 300, 999]) {
     assert.equal(isValidPriority(value), true);
     assert.equal(safeParse(PrioritySchema, value).success, true);
@@ -34,7 +35,7 @@ Deno.test("priority accepts integer boundaries and rejects invalid values consis
   }
 });
 
-Deno.test("only omitted priorities receive the group or subscription default", () => {
+test("only omitted priorities receive the group or subscription default", () => {
   const legacy: { id: string; priority?: number } = { id: "aabbccdd" };
   assert.equal(withPriorityDefault(legacy, DEFAULT_GROUP_PRIORITY).priority, 300);
   assert.equal(withPriorityDefault(legacy, DEFAULT_SUBSCRIPTION_PRIORITY).priority, 100);

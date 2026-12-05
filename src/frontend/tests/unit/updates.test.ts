@@ -1,3 +1,4 @@
+import { test } from "bun:test";
 import assert from "node:assert/strict";
 
 import {
@@ -43,7 +44,7 @@ function release(tag = "0.8.3"): Release {
     ],
   };
 }
-Deno.test("numeric versions, package revisions and snapshots never imply a downgrade", () => {
+test("numeric versions, package revisions and snapshots never imply a downgrade", () => {
   assert.equal(compareVersions("0.8.10", "0.8.9"), 1);
   assert.equal(compareVersions("0.8.3", "0.8.2.2"), 1);
   assert.equal(compareVersions("0.8.3", "0.8.3", 1, 2), -1);
@@ -67,20 +68,17 @@ Deno.test("numeric versions, package revisions and snapshots never imply a downg
   assert.equal(compareVersions("0.8.3-rev0", "0.8.2"), null);
 });
 
-Deno.test(
-  "stable excludes prereleases; preview selects latest published rather than array order",
-  () => {
-    const newer = { ...release(), prerelease: true };
-    const old = { ...release("0.8.2.2"), published_at: "2026-10-01T12:00:00Z" };
-    assert.equal(pickRelease([newer], false), null);
-    assert.equal(pickRelease([old, newer], false)?.tag_name, "0.8.2.2");
-    assert.equal(pickRelease([old, newer], true)?.tag_name, "0.8.3");
-    assert.equal(pickRelease([{ ...newer, draft: true }, old], true)?.tag_name, "0.8.2.2");
-    assert.equal(pickRelease([], true), null);
-  },
-);
+test("stable excludes prereleases; preview selects latest published rather than array order", () => {
+  const newer = { ...release(), prerelease: true };
+  const old = { ...release("0.8.2.2"), published_at: "2026-10-01T12:00:00Z" };
+  assert.equal(pickRelease([newer], false), null);
+  assert.equal(pickRelease([old, newer], false)?.tag_name, "0.8.2.2");
+  assert.equal(pickRelease([old, newer], true)?.tag_name, "0.8.3");
+  assert.equal(pickRelease([{ ...newer, draft: true }, old], true)?.tag_name, "0.8.2.2");
+  assert.equal(pickRelease([], true), null);
+});
 
-Deno.test("exact asset, checksum and official URL required", () => {
+test("exact asset, checksum and official URL required", () => {
   assert.ok(candidate(release(), info).asset);
   for (const patch of [
     { name: "mt-c_0.8.3-1_entware_aarch64-3.10.ipk" },
@@ -99,7 +97,7 @@ Deno.test("exact asset, checksum and official URL required", () => {
   assert.equal(candidate(duplicate, info).reason, "Ambiguous package assets");
 });
 
-Deno.test("OpenWrt ABI/firmware and APK revision spelling are explicit", () => {
+test("OpenWrt ABI/firmware and APK revision spelling are explicit", () => {
   const build = { ...info, asset_suffix: "openwrt-25.12.5_aarch64_cortex-a53.apk" };
   for (const revision of ["1", "r1"]) {
     const item = release();
@@ -113,7 +111,7 @@ Deno.test("OpenWrt ABI/firmware and APK revision spelling are explicit", () => {
   }
 });
 
-Deno.test("installation capability is not inferred from finding a release", () => {
+test("installation capability is not inferred from finding a release", () => {
   assert.equal(
     candidate(release(), {
       ...info,
@@ -126,7 +124,7 @@ Deno.test("installation capability is not inferred from finding a release", () =
   assert.equal(candidate(release(), { ...info, asset_suffix: "" }).asset, null);
 });
 
-Deno.test("runtime responses are validated, not merely cast", () => {
+test("runtime responses are validated, not merely cast", () => {
   assert.deepEqual(parseBuildInfo(info), info);
   assert.throws(() => parseBuildInfo({ ...info, installed_revision: 0 }));
   assert.throws(() => parseStatus({ stage: "installing" }));
@@ -136,34 +134,31 @@ Deno.test("runtime responses are validated, not merely cast", () => {
   assert.throws(() => parseRelease({ ...release(), assets: null }));
 });
 
-Deno.test(
-  "page-load fetch is shared by both channels and never sends router credentials",
-  async () => {
-    let calls = 0;
-    let tag = "0.8.3";
-    const client = new ReleaseClient(async (url, options) => {
-      calls++;
-      assert.equal(String(url), `${RELEASE_API}?per_page=100`);
-      assert.equal(options?.credentials, "omit");
-      assert.equal(options?.cache, "no-store");
-      assert.equal(new Headers(options?.headers).has("Authorization"), false);
-      assert.equal(new Headers(options?.headers).has("If-None-Match"), false);
-      return new Response(JSON.stringify([release(tag)]));
-    });
-    assert.equal((await client.latest(false)).release?.tag_name, "0.8.3");
-    assert.equal(client.cached(true)?.release?.tag_name, "0.8.3");
-    tag = "0.8.4";
-    assert.equal((await client.latest(false)).release?.tag_name, "0.8.3");
-    assert.equal((await client.latest(true)).release?.tag_name, "0.8.3");
-    assert.equal(calls, 1);
-    // Explicit Retry is the only refresh within the current page.
-    assert.equal((await client.latest(false, true)).release?.tag_name, "0.8.4");
-    assert.equal(client.cached(true)?.release?.tag_name, "0.8.4");
-    assert.equal(calls, 2);
-  },
-);
+test("page-load fetch is shared by both channels and never sends router credentials", async () => {
+  let calls = 0;
+  let tag = "0.8.3";
+  const client = new ReleaseClient(async (url, options) => {
+    calls++;
+    assert.equal(String(url), `${RELEASE_API}?per_page=100`);
+    assert.equal(options?.credentials, "omit");
+    assert.equal(options?.cache, "no-store");
+    assert.equal(new Headers(options?.headers).has("Authorization"), false);
+    assert.equal(new Headers(options?.headers).has("If-None-Match"), false);
+    return new Response(JSON.stringify([release(tag)]));
+  });
+  assert.equal((await client.latest(false)).release?.tag_name, "0.8.3");
+  assert.equal(client.cached(true)?.release?.tag_name, "0.8.3");
+  tag = "0.8.4";
+  assert.equal((await client.latest(false)).release?.tag_name, "0.8.3");
+  assert.equal((await client.latest(true)).release?.tag_name, "0.8.3");
+  assert.equal(calls, 1);
+  // Explicit Retry is the only refresh within the current page.
+  assert.equal((await client.latest(false, true)).release?.tag_name, "0.8.4");
+  assert.equal(client.cached(true)?.release?.tag_name, "0.8.4");
+  assert.equal(calls, 2);
+});
 
-Deno.test("new client does not reuse a previous tab's release metadata", async () => {
+test("new client does not reuse a previous tab's release metadata", async () => {
   let requests = 0;
   const request: typeof fetch = async () => {
     requests++;
@@ -176,7 +171,7 @@ Deno.test("new client does not reuse a previous tab's release metadata", async (
   assert.equal(requests, 2);
 });
 
-Deno.test("empty and failed release checks never reuse the previous selection", async () => {
+test("empty and failed release checks never reuse the previous selection", async () => {
   let calls = 0;
   const client = new ReleaseClient(async () => {
     calls++;
@@ -194,7 +189,7 @@ Deno.test("empty and failed release checks never reuse the previous selection", 
   assert.equal(calls, 4);
 });
 
-Deno.test("rate-limit backoff prevents repeated blocked requests", async () => {
+test("rate-limit backoff prevents repeated blocked requests", async () => {
   let calls = 0;
   const client = new ReleaseClient(async () => {
     calls++;
@@ -205,33 +200,30 @@ Deno.test("rate-limit backoff prevents repeated blocked requests", async () => {
   assert.equal(calls, 1);
 });
 
-Deno.test(
-  "simultaneous stable/dev requests share a fetch; channel switching stays local",
-  async () => {
-    const stable = release("0.8.2.2");
-    const preview = { ...release(), prerelease: true, published_at: "2026-10-11T12:00:00Z" };
-    let calls = 0;
-    const client = new ReleaseClient(async () => {
-      calls++;
-      await Promise.resolve();
-      return new Response(JSON.stringify([stable, preview]));
-    });
-    const [stableResult, previewResult] = await Promise.all([
-      client.latest(false),
-      client.latest(true),
-    ]);
-    assert.equal(stableResult.release?.tag_name, "0.8.2.2");
-    assert.equal(previewResult.release?.tag_name, "0.8.3");
-    assert.equal(calls, 1);
-    assert.equal(client.cached(true)?.release?.tag_name, "0.8.3");
-    assert.equal(client.cached(false)?.release?.tag_name, "0.8.2.2");
-    assert.equal((await client.latest(true)).release?.tag_name, "0.8.3");
-    assert.equal((await client.latest(false)).release?.tag_name, "0.8.2.2");
-    assert.equal(calls, 1);
-  },
-);
+test("simultaneous stable/dev requests share a fetch; channel switching stays local", async () => {
+  const stable = release("0.8.2.2");
+  const preview = { ...release(), prerelease: true, published_at: "2026-10-11T12:00:00Z" };
+  let calls = 0;
+  const client = new ReleaseClient(async () => {
+    calls++;
+    await Promise.resolve();
+    return new Response(JSON.stringify([stable, preview]));
+  });
+  const [stableResult, previewResult] = await Promise.all([
+    client.latest(false),
+    client.latest(true),
+  ]);
+  assert.equal(stableResult.release?.tag_name, "0.8.2.2");
+  assert.equal(previewResult.release?.tag_name, "0.8.3");
+  assert.equal(calls, 1);
+  assert.equal(client.cached(true)?.release?.tag_name, "0.8.3");
+  assert.equal(client.cached(false)?.release?.tag_name, "0.8.2.2");
+  assert.equal((await client.latest(true)).release?.tag_name, "0.8.3");
+  assert.equal((await client.latest(false)).release?.tag_name, "0.8.2.2");
+  assert.equal(calls, 1);
+});
 
-Deno.test("the shared fetch selects by published date beyond the first 20 entries", async () => {
+test("the shared fetch selects by published date beyond the first 20 entries", async () => {
   const older = { ...release("2.0.0"), published_at: "2026-10-01T00:00:00Z" };
   const later = { ...release("1.1.0"), published_at: "2026-10-03T00:00:00Z" };
   const preview = {

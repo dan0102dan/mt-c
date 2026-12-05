@@ -1,4 +1,3 @@
-// deno-lint-ignore-file no-window no-window-prefix
 
 export const toast = {
   success: (message: string) =>

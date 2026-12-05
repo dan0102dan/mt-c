@@ -1,3 +1,4 @@
+import { test } from "bun:test";
 import assert from "node:assert/strict";
 import { Hono } from "hono";
 
@@ -45,7 +46,7 @@ function fixture() {
   };
 }
 
-Deno.test("General interface names containing commas and backslashes round-trip", () => {
+test("General interface names containing commas and backslashes round-trip", () => {
   const names = ["br0", "vpn,corp", "tun\\edge", "wan0"];
   const formatted = formatInterfaceNames(names);
   assert.equal(formatted, "br0, vpn\\,corp, tun\\\\edge, wan0");
@@ -58,7 +59,7 @@ Deno.test("General interface names containing commas and backslashes round-trip"
   assert.deepEqual(buildGeneralSettings(draft).settings?.link, names);
 });
 
-Deno.test("settings preview distinguishes live changes and remains read-only", async () => {
+test("settings preview distinguishes live changes and remains read-only", async () => {
   const { get, preview, state } = fixture();
   const initial = await get();
   const settings = generalSettings();
@@ -82,36 +83,33 @@ Deno.test("settings preview distinguishes live changes and remains read-only", a
   assert.equal(state.writes, 0);
 });
 
-Deno.test(
-  "a denied DNS restart has no operation or write and can be confirmed explicitly",
-  async () => {
-    const { get, put, preview, state } = fixture();
-    const initial = await get();
-    const settings = { ...generalSettings(), logLevel: "debug" };
-    assert.deepEqual(await (await preview({ settings, revision: initial.revision })).json(), {
-      dns_restart_required: false,
-    });
-    state.runtimeActive = false;
-    const rejected = await put({ settings, revision: initial.revision, allow_dns_restart: false });
-    assert.equal(rejected.status, 409);
-    assert.equal((await rejected.json()).code, "SETTINGS_RESTART_REQUIRED");
-    assert.deepEqual(await get(), initial);
-    assert.equal(state.writes, 0);
-    assert.deepEqual(await (await preview({ settings, revision: initial.revision })).json(), {
-      dns_restart_required: true,
-    });
-    assert.equal(
-      (await put({ settings, revision: initial.revision, allow_dns_restart: true })).status,
-      202,
-    );
-    assert.equal((await get()).operation.state, "succeeded");
-    assert.equal(state.config.app.logLevel, "debug");
-    assert.equal(state.runtimeActive, true);
-    assert.equal(state.writes, 1);
-  },
-);
+test("a denied DNS restart has no operation or write and can be confirmed explicitly", async () => {
+  const { get, put, preview, state } = fixture();
+  const initial = await get();
+  const settings = { ...generalSettings(), logLevel: "debug" };
+  assert.deepEqual(await (await preview({ settings, revision: initial.revision })).json(), {
+    dns_restart_required: false,
+  });
+  state.runtimeActive = false;
+  const rejected = await put({ settings, revision: initial.revision, allow_dns_restart: false });
+  assert.equal(rejected.status, 409);
+  assert.equal((await rejected.json()).code, "SETTINGS_RESTART_REQUIRED");
+  assert.deepEqual(await get(), initial);
+  assert.equal(state.writes, 0);
+  assert.deepEqual(await (await preview({ settings, revision: initial.revision })).json(), {
+    dns_restart_required: true,
+  });
+  assert.equal(
+    (await put({ settings, revision: initial.revision, allow_dns_restart: true })).status,
+    202,
+  );
+  assert.equal((await get()).operation.state, "succeeded");
+  assert.equal(state.config.app.logLevel, "debug");
+  assert.equal(state.runtimeActive, true);
+  assert.equal(state.writes, 1);
+});
 
-Deno.test("a prepared live request cannot escalate after its acknowledgement", async () => {
+test("a prepared live request cannot escalate after its acknowledgement", async () => {
   for (const allow_dns_restart of [false, true]) {
     const { get, put, state } = fixture();
     const initial = await get();
@@ -129,144 +127,132 @@ Deno.test("a prepared live request cannot escalate after its acknowledgement", a
   }
 });
 
-Deno.test(
-  "preview validates requests and revisions without bypassing a pending operation",
-  async () => {
-    const { app, get, put, preview, state } = fixture();
-    const initial = await get();
-    const payload = { settings: generalSettings(), revision: initial.revision };
-    for (const body of [
-      { ...payload, allow_dns_restart: true },
-      { ...payload, settings: { ...payload.settings, logLevel: "verbose" } },
-      { settings: payload.settings },
-    ])
-      assert.equal((await preview(body)).status, 400);
-    assert.equal((await preview({ ...payload, revision: "stale" })).status, 409);
-    assert.equal(
-      (
-        await app.request(`${BASE}/preview`, {
-          method: "POST",
-          headers: { "Content-Type": "text/plain" },
-          body: JSON.stringify(payload),
-        })
-      ).status,
-      400,
-    );
-    for (const value of [null, 0, "false"])
-      assert.equal((await put({ ...payload, allow_dns_restart: value })).status, 400);
-    const settings = { ...payload.settings, logLevel: "debug" };
-    assert.equal(
-      (await put({ settings, revision: initial.revision, allow_dns_restart: false })).status,
-      202,
-    );
-    const blocked = await preview({ settings, revision: initial.revision });
-    assert.equal(blocked.status, 409);
-    assert.equal((await blocked.json()).code, "SETTINGS_BUSY");
-    assert.equal(state.writes, 0);
-    assert.equal((await get()).operation.state, "succeeded");
-  },
-);
+test("preview validates requests and revisions without bypassing a pending operation", async () => {
+  const { app, get, put, preview, state } = fixture();
+  const initial = await get();
+  const payload = { settings: generalSettings(), revision: initial.revision };
+  for (const body of [
+    { ...payload, allow_dns_restart: true },
+    { ...payload, settings: { ...payload.settings, logLevel: "verbose" } },
+    { settings: payload.settings },
+  ])
+    assert.equal((await preview(body)).status, 400);
+  assert.equal((await preview({ ...payload, revision: "stale" })).status, 409);
+  assert.equal(
+    (
+      await app.request(`${BASE}/preview`, {
+        method: "POST",
+        headers: { "Content-Type": "text/plain" },
+        body: JSON.stringify(payload),
+      })
+    ).status,
+    400,
+  );
+  for (const value of [null, 0, "false"])
+    assert.equal((await put({ ...payload, allow_dns_restart: value })).status, 400);
+  const settings = { ...payload.settings, logLevel: "debug" };
+  assert.equal(
+    (await put({ settings, revision: initial.revision, allow_dns_restart: false })).status,
+    202,
+  );
+  const blocked = await preview({ settings, revision: initial.revision });
+  assert.equal(blocked.status, 409);
+  assert.equal((await blocked.json()).code, "SETTINGS_BUSY");
+  assert.equal(state.writes, 0);
+  assert.equal((await get()).operation.state, "succeeded");
+});
 
-Deno.test(
-  "settings mock exposes only the typed General projection with explicit units",
-  async () => {
-    const { app, get, state } = fixture();
-    const response = await app.request(BASE);
-    assert.equal(response.headers.get("Cache-Control"), "no-store");
-    const initial = await response.json();
-    assert.deepEqual(initial.settings, generalSettings());
-    assert.match(initial.revision, /^[0-9a-f]{64}$/);
-    assert.equal(initial.operation, null);
-    state.config.app.dnsProxy = { ...(state.config.app.dnsProxy as object), timeout: "1m500ms" };
-    state.config.app.netfilter = {
-      ...(state.config.app.netfilter as object),
-      ipset: { tablePrefix: "keep_", additionalTTL: "1h30m" },
-    };
-    const converted = await get();
-    assert.equal(converted.settings.dnsProxy.timeoutMs, 60500);
-    assert.equal(converted.settings.netfilter.ipset.additionalTTLSeconds, 5400);
-    assert.equal(state.writes, 0);
-  },
-);
+test("settings mock exposes only the typed General projection with explicit units", async () => {
+  const { app, get, state } = fixture();
+  const response = await app.request(BASE);
+  assert.equal(response.headers.get("Cache-Control"), "no-store");
+  const initial = await response.json();
+  assert.deepEqual(initial.settings, generalSettings());
+  assert.match(initial.revision, /^[0-9a-f]{64}$/);
+  assert.equal(initial.operation, null);
+  state.config.app.dnsProxy = { ...(state.config.app.dnsProxy as object), timeout: "1m500ms" };
+  state.config.app.netfilter = {
+    ...(state.config.app.netfilter as object),
+    ipset: { tablePrefix: "keep_", additionalTTL: "1h30m" },
+  };
+  const converted = await get();
+  assert.equal(converted.settings.dnsProxy.timeoutMs, 60500);
+  assert.equal(converted.settings.netfilter.ipset.additionalTTLSeconds, 5400);
+  assert.equal(state.writes, 0);
+});
 
-Deno.test(
-  "settings mock applies asynchronously to the latest model and retains all unowned state",
-  async () => {
-    const { get, put, state } = fixture();
-    const initial = await get();
-    const settings = generalSettings();
-    settings.dnsProxy.timeoutMs = 7500;
-    settings.netfilter.ipset.additionalTTLSeconds = 0;
-    settings.logLevel = "debug";
-    const accepted = await put({ settings, revision: initial.revision });
-    assert.equal(accepted.status, 202);
-    const ack = await accepted.json();
-    assert.equal(ack.operation.state, "applying");
-    assert.match(ack.operation.id, /^[0-9a-f]{32}$/);
-    assert.equal(ack.operation.target_revision, ack.target_revision);
-    assert.deepEqual(ack.next_web, {
-      enabled: true,
-      address: "0.0.0.0",
-      port: 8080,
-      auth_enabled: false,
-    });
-    assert.equal(state.writes, 0);
-    assert.equal((await put({ settings, revision: initial.revision })).status, 409);
+test("settings mock applies asynchronously to the latest model and retains all unowned state", async () => {
+  const { get, put, state } = fixture();
+  const initial = await get();
+  const settings = generalSettings();
+  settings.dnsProxy.timeoutMs = 7500;
+  settings.netfilter.ipset.additionalTTLSeconds = 0;
+  settings.logLevel = "debug";
+  const accepted = await put({ settings, revision: initial.revision });
+  assert.equal(accepted.status, 202);
+  const ack = await accepted.json();
+  assert.equal(ack.operation.state, "applying");
+  assert.match(ack.operation.id, /^[0-9a-f]{32}$/);
+  assert.equal(ack.operation.target_revision, ack.target_revision);
+  assert.deepEqual(ack.next_web, {
+    enabled: true,
+    address: "0.0.0.0",
+    port: 8080,
+    auth_enabled: false,
+  });
+  assert.equal(state.writes, 0);
+  assert.equal((await put({ settings, revision: initial.revision })).status, 409);
 
-    state.config.groups[0].name = "Changed after ACK";
-    state.config.profiles![0].name = "Latest profile";
-    state.config.subscriptions[0].last_update = 456;
-    state.config.subscriptions[0].rules!.push({
-      id: "ffeeddcc",
-      type: "domain",
-      rule: "new.example",
-      enable: true,
-    });
-    state.config.app.keeneticPolicy = { enabled: true, policyId: "Policy2", mode: "exclude" };
-    const latest = structuredClone(state.config);
-    const applied = await get();
-    assert.deepEqual(applied.settings, settings);
-    assert.equal(applied.revision, ack.target_revision);
-    assert.equal(applied.operation.id, ack.operation.id);
-    assert.equal(applied.operation.state, "succeeded");
-    assert.deepEqual(state.config.groups, latest.groups);
-    assert.deepEqual(state.config.profiles, latest.profiles);
-    assert.deepEqual(state.config.subscriptions, latest.subscriptions);
-    assert.deepEqual(state.config.app.keeneticPolicy, latest.app.keeneticPolicy);
-    const http = state.config.app.httpWeb as Record<string, unknown>;
-    const netfilter = state.config.app.netfilter as Record<string, unknown>;
-    assert.equal(http.skin, "retained-skin");
-    assert.deepEqual(netfilter.iptables, { chainPrefix: "KEEP_" });
-    assert.equal((netfilter.ipset as Record<string, unknown>).tablePrefix, "keep_");
-    assert.equal(netfilter.startMarkTableIndex, 1298220905);
-    assert.equal(state.writes, 1);
-  },
-);
+  state.config.groups[0].name = "Changed after ACK";
+  state.config.profiles![0].name = "Latest profile";
+  state.config.subscriptions[0].last_update = 456;
+  state.config.subscriptions[0].rules!.push({
+    id: "ffeeddcc",
+    type: "domain",
+    rule: "new.example",
+    enable: true,
+  });
+  state.config.app.keeneticPolicy = { enabled: true, policyId: "Policy2", mode: "exclude" };
+  const latest = structuredClone(state.config);
+  const applied = await get();
+  assert.deepEqual(applied.settings, settings);
+  assert.equal(applied.revision, ack.target_revision);
+  assert.equal(applied.operation.id, ack.operation.id);
+  assert.equal(applied.operation.state, "succeeded");
+  assert.deepEqual(state.config.groups, latest.groups);
+  assert.deepEqual(state.config.profiles, latest.profiles);
+  assert.deepEqual(state.config.subscriptions, latest.subscriptions);
+  assert.deepEqual(state.config.app.keeneticPolicy, latest.app.keeneticPolicy);
+  const http = state.config.app.httpWeb as Record<string, unknown>;
+  const netfilter = state.config.app.netfilter as Record<string, unknown>;
+  assert.equal(http.skin, "retained-skin");
+  assert.deepEqual(netfilter.iptables, { chainPrefix: "KEEP_" });
+  assert.equal((netfilter.ipset as Record<string, unknown>).tablePrefix, "keep_");
+  assert.equal(netfilter.startMarkTableIndex, 1298220905);
+  assert.equal(state.writes, 1);
+});
 
-Deno.test(
-  "settings revisions ignore unrelated writes but reject a stale General draft",
-  async () => {
-    const { get, put, state } = fixture();
-    const initial = await get();
-    state.config.groups[0].name = "Saved group";
-    assert.equal((await get()).revision, initial.revision);
-    const settings = { ...generalSettings(), logLevel: "debug" };
-    assert.equal((await put({ settings, revision: initial.revision })).status, 202);
-    const applied = await get();
-    assert.notEqual(applied.revision, initial.revision);
-    const conflict = await put({
-      settings: { ...settings, logLevel: "trace" },
-      revision: initial.revision,
-    });
-    assert.equal(conflict.status, 409);
-    assert.equal((await conflict.json()).code, "SETTINGS_CONFLICT");
-    assert.equal(state.config.app.logLevel, "debug");
-    assert.equal(state.config.groups[0].name, "Saved group");
-    assert.equal(state.writes, 1);
-  },
-);
+test("settings revisions ignore unrelated writes but reject a stale General draft", async () => {
+  const { get, put, state } = fixture();
+  const initial = await get();
+  state.config.groups[0].name = "Saved group";
+  assert.equal((await get()).revision, initial.revision);
+  const settings = { ...generalSettings(), logLevel: "debug" };
+  assert.equal((await put({ settings, revision: initial.revision })).status, 202);
+  const applied = await get();
+  assert.notEqual(applied.revision, initial.revision);
+  const conflict = await put({
+    settings: { ...settings, logLevel: "trace" },
+    revision: initial.revision,
+  });
+  assert.equal(conflict.status, 409);
+  assert.equal((await conflict.json()).code, "SETTINGS_CONFLICT");
+  assert.equal(state.config.app.logLevel, "debug");
+  assert.equal(state.config.groups[0].name, "Saved group");
+  assert.equal(state.writes, 1);
+});
 
-Deno.test("a General change made before the queued apply is not overwritten", async () => {
+test("a General change made before the queued apply is not overwritten", async () => {
   const { get, put, state } = fixture();
   const initial = await get();
   const settings = { ...generalSettings(), logLevel: "debug" };
@@ -280,7 +266,7 @@ Deno.test("a General change made before the queued apply is not overwritten", as
   assert.equal(state.writes, 0);
 });
 
-Deno.test("a failed mock apply keeps the active settings and permits a later retry", async () => {
+test("a failed mock apply keeps the active settings and permits a later retry", async () => {
   const { get, put, state } = fixture();
   const initial = await get();
   const settings = { ...generalSettings(), logLevel: "debug" };
@@ -298,7 +284,7 @@ Deno.test("a failed mock apply keeps the active settings and permits a later ret
   assert.equal(state.config.app.logLevel, "debug");
 });
 
-Deno.test("a no-op settings save succeeds without restarting or writing", async () => {
+test("a no-op settings save succeeds without restarting or writing", async () => {
   const { get, put, state } = fixture();
   const initial = await get();
   const response = await put({ settings: initial.settings, revision: initial.revision });
@@ -310,56 +296,53 @@ Deno.test("a no-op settings save succeeds without restarting or writing", async 
   assert.equal(state.writes, 0);
 });
 
-Deno.test(
-  "invalid projections and bounds cannot change the model or start an operation",
-  async () => {
-    const { get, put, state } = fixture();
-    const initial = await get();
-    const settings = generalSettings();
-    const invalid = [
-      null,
-      {},
-      { ...settings, groups: [] },
-      { ...settings, keeneticPolicy: { enabled: true } },
-      { ...settings, httpWeb: { ...settings.httpWeb, skin: "other" } },
-      { ...settings, netfilter: { ...settings.netfilter, startMarkTableIndex: 0 } },
-      {
-        ...settings,
-        netfilter: {
-          ...settings.netfilter,
-          ipset: { additionalTTLSeconds: 0, tablePrefix: "other_" },
-        },
+test("invalid projections and bounds cannot change the model or start an operation", async () => {
+  const { get, put, state } = fixture();
+  const initial = await get();
+  const settings = generalSettings();
+  const invalid = [
+    null,
+    {},
+    { ...settings, groups: [] },
+    { ...settings, keeneticPolicy: { enabled: true } },
+    { ...settings, httpWeb: { ...settings.httpWeb, skin: "other" } },
+    { ...settings, netfilter: { ...settings.netfilter, startMarkTableIndex: 0 } },
+    {
+      ...settings,
+      netfilter: {
+        ...settings.netfilter,
+        ipset: { additionalTTLSeconds: 0, tablePrefix: "other_" },
       },
-      { ...settings, httpWeb: { ...settings.httpWeb, enabled: "true" } },
-      {
-        ...settings,
-        httpWeb: { ...settings.httpWeb, host: { address: "router.example", port: 8080 } },
-      },
-      { ...settings, httpWeb: { ...settings.httpWeb, host: { address: "0.0.0.0", port: 0 } } },
-      { ...settings, httpWeb: { ...settings.httpWeb, host: { address: "0.0.0.0", port: 65536 } } },
-      { ...settings, dnsProxy: { ...settings.dnsProxy, timeoutMs: 0 } },
-      { ...settings, dnsProxy: { ...settings.dnsProxy, timeoutMs: 4294967296 } },
-      { ...settings, dnsProxy: { ...settings.dnsProxy, maxConcurrent: 0 } },
-      { ...settings, dnsProxy: { ...settings.dnsProxy, maxIdleConns: -1 } },
-      { ...settings, dnsProxy: { ...settings.dnsProxy, maxConcurrent: 1.5 } },
-      { ...settings, netfilter: { ...settings.netfilter, ipset: { additionalTTLSeconds: -1 } } },
-      { ...settings, link: ["br0", "br0"] },
-      { ...settings, link: ["interface-too-long"] },
-      { ...settings, link: ["bad/name"] },
-      { ...settings, logLevel: "verbose" },
-    ];
-    for (const value of invalid) {
-      const response = await put({ settings: value, revision: initial.revision });
-      assert.equal(response.status, 400, JSON.stringify(value));
-      assert.equal((await response.json()).code, "SETTINGS_INVALID");
-    }
-    assert.equal((await put({ settings, revision: initial.revision, groups: [] })).status, 400);
-    assert.deepEqual(await get(), initial);
-    assert.equal(state.writes, 0);
-  },
-);
+    },
+    { ...settings, httpWeb: { ...settings.httpWeb, enabled: "true" } },
+    {
+      ...settings,
+      httpWeb: { ...settings.httpWeb, host: { address: "router.example", port: 8080 } },
+    },
+    { ...settings, httpWeb: { ...settings.httpWeb, host: { address: "0.0.0.0", port: 0 } } },
+    { ...settings, httpWeb: { ...settings.httpWeb, host: { address: "0.0.0.0", port: 65536 } } },
+    { ...settings, dnsProxy: { ...settings.dnsProxy, timeoutMs: 0 } },
+    { ...settings, dnsProxy: { ...settings.dnsProxy, timeoutMs: 4294967296 } },
+    { ...settings, dnsProxy: { ...settings.dnsProxy, maxConcurrent: 0 } },
+    { ...settings, dnsProxy: { ...settings.dnsProxy, maxIdleConns: -1 } },
+    { ...settings, dnsProxy: { ...settings.dnsProxy, maxConcurrent: 1.5 } },
+    { ...settings, netfilter: { ...settings.netfilter, ipset: { additionalTTLSeconds: -1 } } },
+    { ...settings, link: ["br0", "br0"] },
+    { ...settings, link: ["interface-too-long"] },
+    { ...settings, link: ["bad/name"] },
+    { ...settings, logLevel: "verbose" },
+  ];
+  for (const value of invalid) {
+    const response = await put({ settings: value, revision: initial.revision });
+    assert.equal(response.status, 400, JSON.stringify(value));
+    assert.equal((await response.json()).code, "SETTINGS_INVALID");
+  }
+  assert.equal((await put({ settings, revision: initial.revision, groups: [] })).status, 400);
+  assert.deepEqual(await get(), initial);
+  assert.equal(state.writes, 0);
+});
 
-Deno.test("settings mock accepts all documented unsigned boundaries", async () => {
+test("settings mock accepts all documented unsigned boundaries", async () => {
   const { get, put } = fixture();
   const initial = await get();
   const settings = generalSettings();
@@ -373,7 +356,7 @@ Deno.test("settings mock accepts all documented unsigned boundaries", async () =
   assert.deepEqual((await get()).settings, settings);
 });
 
-Deno.test("malformed or cross-site requests do not start a mock operation", async () => {
+test("malformed or cross-site requests do not start a mock operation", async () => {
   const { app, get } = fixture();
   const initial = await get();
   const body = JSON.stringify({ settings: initial.settings, revision: initial.revision });
@@ -386,7 +369,7 @@ Deno.test("malformed or cross-site requests do not start a mock operation", asyn
   assert.deepEqual(await get(), initial);
 });
 
-Deno.test("NFQUEUE settings preserve proxy fields and validate the queue range", async () => {
+test("NFQUEUE settings preserve proxy fields and validate the queue range", async () => {
   const { get, put, state } = fixture();
   const initial = await get();
   const draft = settingsToDraft(generalSettings());

@@ -1,8 +1,8 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 // Native rule-list import diagnostics (API fixtures; no router data or writes).
-// Start the same frontend build for each comparison after installing its npm
+// Start the same frontend build for each comparison after installing its Bun
 // dependencies and Playwright browsers:
-// node tools/bench/frontend-rule-list.mjs --url http://127.0.0.1:5196 --out /tmp/rules-before.json
+// bun tools/bench/frontend-rule-list.mjs --url http://127.0.0.1:5196 --out /tmp/rules-before.json
 // Options: --browser chromium|webkit --executable /path/to/browser --profile
 // Optional Chromium --trace-layout also saves a DevTools timeline per phase.
 // --trusted-paste uses real clipboard Ctrl+V (Chromium only); default bulk seed

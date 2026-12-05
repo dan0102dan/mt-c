@@ -1,3 +1,4 @@
+import { test } from "bun:test";
 import { strict as assert } from "node:assert";
 
 import {
@@ -71,7 +72,7 @@ const opts = (extra: Partial<ImportOptions> = {}): ImportOptions => {
   };
 };
 
-Deno.test("export preserves unfinished drafts and all sections", () => {
+test("export preserves unfinished drafts and all sections", () => {
   const state = snapshot();
   state.profiles[0].name = "  Unsaved profile  ";
   state.groups[0].name = "";
@@ -85,7 +86,7 @@ Deno.test("export preserves unfinished drafts and all sections", () => {
   assert.deepEqual(result.settings, { keeneticPolicy: state.settings.keeneticPolicy });
   assert.equal(fingerprint(state), before);
 });
-Deno.test("export strips subscription caches, timestamps and profile usage", () => {
+test("export strips subscription caches, timestamps and profile usage", () => {
   const state = snapshot();
   Object.assign(state.subscriptions[0], {
     rules: Array.from({ length: 1000 }, (_, i) => ({ rule: `${i}.org` })),
@@ -104,7 +105,7 @@ Deno.test("export strips subscription caches, timestamps and profile usage", () 
   assert.equal(result.groups![0].rules.length, 1);
   assert.equal(result.profiles![0].interfaces[0], "wg0");
 });
-Deno.test("export detaches all nested arrays and settings", () => {
+test("export detaches all nested arrays and settings", () => {
   const state = snapshot();
   const result = exportSnapshot(state, { application: "mt-c" });
   state.groups[0].rules[0].enable = false;
@@ -116,7 +117,7 @@ Deno.test("export detaches all nested arrays and settings", () => {
   assert.equal(result.subscriptions![0].overrides![0].enable, false);
   assert.equal(result.settings!.dns, undefined);
 });
-Deno.test("replace distinguishes absent sections from explicitly empty groups", () => {
+test("replace distinguishes absent sections from explicitly empty groups", () => {
   const state = snapshot();
   const result = planImport(state, { groups: [] }, opts({ mode: "replace" }));
   assert.deepEqual(result.next.groups, []);
@@ -125,13 +126,13 @@ Deno.test("replace distinguishes absent sections from explicitly empty groups", 
   assert.deepEqual(result.next.settings, state.settings);
   assert.equal(result.changes.filter((c) => c.kind === "remove").length, 1);
 });
-Deno.test("an unselected empty section never deletes anything", () => {
+test("an unselected empty section never deletes anything", () => {
   const state = snapshot();
   const options = opts({ mode: "replace", selected: new Set() });
   const result = planImport(state, { groups: [] }, options);
   assert.deepEqual(result.next, state);
 });
-Deno.test("every section selection preserves unrelated data in append and replace modes", () => {
+test("every section selection preserves unrelated data in append and replace modes", () => {
   const state = snapshot();
   delete state.groups[0].profile;
   delete state.subscriptions[0].profile;
@@ -173,7 +174,7 @@ Deno.test("every section selection preserves unrelated data in append and replac
   assert.deepEqual(state, originalState);
   assert.deepEqual(imported, originalImport);
 });
-Deno.test("import permits subscription/settings-only snapshots", () => {
+test("import permits subscription/settings-only snapshots", () => {
   const state = snapshot();
   const added = { ...state.subscriptions[0], id: "deadbeef" };
   const input = { subscriptions: [added], settings: { log: "debug" } };
@@ -182,7 +183,7 @@ Deno.test("import permits subscription/settings-only snapshots", () => {
   assert.equal(result.next.subscriptions.length, 2);
   assert.equal(result.next.settings.log, "debug");
 });
-Deno.test("repeat merge is idempotent and retains routing IDs", () => {
+test("repeat merge is idempotent and retains routing IDs", () => {
   const state = snapshot();
   const input = exportSnapshot(state, { application: "mt-c" });
   const first = planImport(state, input, opts());
@@ -191,26 +192,23 @@ Deno.test("repeat merge is idempotent and retains routing IDs", () => {
   assert.deepEqual(again.next, state);
   assert(again.changes.every((c) => c.kind === "unchanged"));
 });
-Deno.test(
-  "portable default spellings do not create conflicts or false changes on repeated import",
-  () => {
-    const state = snapshot();
-    state.subscriptions[0].overrides = [];
-    state.profiles[0].on_unavailable = undefined;
-    Object.assign(state.groups[0].rules[0], { name: undefined });
-    const incoming = copy(state);
-    incoming.subscriptions[0].overrides = undefined;
-    incoming.profiles[0].on_unavailable = "blackhole";
-    incoming.groups[0].rules[0].name = "";
-    for (const mode of ["merge", "replace"] as const) {
-      const plan = planImport(state, incoming, opts({ mode }));
-      assertPlanCurrent(plan, state);
-      assert.deepEqual(plan.conflicts, []);
-      assert(plan.changes.every((change) => change.kind === "unchanged"));
-    }
-  },
-);
-Deno.test("backend color and empty profile spellings compare without rewriting raw drafts", () => {
+test("portable default spellings do not create conflicts or false changes on repeated import", () => {
+  const state = snapshot();
+  state.subscriptions[0].overrides = [];
+  state.profiles[0].on_unavailable = undefined;
+  Object.assign(state.groups[0].rules[0], { name: undefined });
+  const incoming = copy(state);
+  incoming.subscriptions[0].overrides = undefined;
+  incoming.profiles[0].on_unavailable = "blackhole";
+  incoming.groups[0].rules[0].name = "";
+  for (const mode of ["merge", "replace"] as const) {
+    const plan = planImport(state, incoming, opts({ mode }));
+    assertPlanCurrent(plan, state);
+    assert.deepEqual(plan.conflicts, []);
+    assert(plan.changes.every((change) => change.kind === "unchanged"));
+  }
+});
+test("backend color and empty profile spellings compare without rewriting raw drafts", () => {
   for (const [savedColor, importedColor] of [
     ["#aabbcc", "#AABBCC"],
     ["#ffffff", undefined],
@@ -242,7 +240,7 @@ Deno.test("backend color and empty profile spellings compare without rewriting r
     assert.equal(fingerprint(incoming), raw);
   }
 });
-Deno.test("canonical comparisons retain meaningful color and profile changes", () => {
+test("canonical comparisons retain meaningful color and profile changes", () => {
   const state = snapshot();
   const changed = copy(state);
   changed.groups[0].color = "#123456";
@@ -258,13 +256,13 @@ Deno.test("canonical comparisons retain meaningful color and profile changes", (
     ["profile"],
   );
 });
-Deno.test("a shared URL or name is not subscription identity", () => {
+test("a shared URL or name is not subscription identity", () => {
   const state = snapshot();
   const input = { subscriptions: [{ ...state.subscriptions[0], id: "deadbeef" }] };
   const result = planImport(state, input, opts());
   assert.equal(result.next.subscriptions.length, 2);
 });
-Deno.test("conflicts keep current values unless replacement is selected", () => {
+test("conflicts keep current values unless replacement is selected", () => {
   const state = snapshot();
   const input = { groups: [{ ...state.groups[0], name: "Different" }] };
   const kept = planImport(state, input, opts());
@@ -275,7 +273,7 @@ Deno.test("conflicts keep current values unless replacement is selected", () => 
   assert.equal(replaced.next.groups[0].name, "Different");
   assert.equal(replaced.changes[0].fields[0].field, "name");
 });
-Deno.test("subscription conflicts preserve source and exceptions for each explicit choice", () => {
+test("subscription conflicts preserve source and exceptions for each explicit choice", () => {
   const state = snapshot();
   const imported = {
     ...copy(state.subscriptions[0]),
@@ -304,7 +302,7 @@ Deno.test("subscription conflicts preserve source and exceptions for each explic
     );
   }
 });
-Deno.test("copying a group gives its rules distinct stable editor identities", () => {
+test("copying a group gives its rules distinct stable editor identities", () => {
   const state = snapshot();
   const input = { groups: [{ ...copy(state.groups[0]), name: "Copy" }] };
   const before = fingerprint(input);
@@ -323,7 +321,7 @@ Deno.test("copying a group gives its rules distinct stable editor identities", (
   assert.deepEqual(planImport(state, input, options).next, result.next);
   assert.equal(fingerprint(input), before);
 });
-Deno.test("new groups remap colliding rules without changing unique or saved identities", () => {
+test("new groups remap colliding rules without changing unique or saved identities", () => {
   const state = snapshot();
   const rule = state.groups[0].rules[0];
   const input = {
@@ -359,7 +357,7 @@ Deno.test("new groups remap colliding rules without changing unique or saved ide
   assert.deepEqual(planImport(state, input, options).next, result.next);
   assert.equal(fingerprint(input), before);
 });
-Deno.test("replacement preserves its own rules and remaps collisions with another group", () => {
+test("replacement preserves its own rules and remaps collisions with another group", () => {
   const state = snapshot();
   state.groups.push({
     ...copy(state.groups[0]),
@@ -380,7 +378,7 @@ Deno.test("replacement preserves its own rules and remaps collisions with anothe
   assert.notEqual(result.next.groups[0].rules[1].id, "facefeed");
   assert.deepEqual(result.next.groups[1], state.groups[1]);
 });
-Deno.test("allocated rule IDs cannot collide with existing or later imported objects", () => {
+test("allocated rule IDs cannot collide with existing or later imported objects", () => {
   const state = snapshot();
   const input = {
     groups: [
@@ -400,7 +398,7 @@ Deno.test("allocated rule IDs cannot collide with existing or later imported obj
     assert.throws(() => assertPlanCurrent(result, state), /Allocated rule ID already exists/);
   }
 });
-Deno.test("an imported root cannot reuse a retained rule ID or rewrite its saved owner", () => {
+test("an imported root cannot reuse a retained rule ID or rewrite its saved owner", () => {
   const state = snapshot();
   const input = { groups: [{ ...copy(state.groups[0]), id: "aabbccdd", rules: [] }] };
   const result = planImport(state, input, opts());
@@ -408,7 +406,7 @@ Deno.test("an imported root cannot reuse a retained rule ID or rewrite its saved
   assert.throws(() => assertPlanCurrent(result, state), /Group\/rule ID collision/);
   assert.deepEqual(result.next.groups[0], state.groups[0]);
 });
-Deno.test("copying a profile remaps groups and subscriptions together", () => {
+test("copying a profile remaps groups and subscriptions together", () => {
   const state = snapshot();
   const input = {
     groups: [{ ...state.groups[0], id: "deadbeef" }],
@@ -424,7 +422,7 @@ Deno.test("copying a profile remaps groups and subscriptions together", () => {
   assert.equal(result.next.groups[0].profile, "vpn");
   assert.equal(result.next.profiles.length, 3);
 });
-Deno.test("selected groups bring their profile definitions as dependencies", () => {
+test("selected groups bring their profile definitions as dependencies", () => {
   const state = snapshot();
   const input = {
     groups: [{ ...state.groups[0], id: "deadbeef", profile: "new_profile" }],
@@ -435,22 +433,19 @@ Deno.test("selected groups bring their profile definitions as dependencies", () 
   assert.equal(result.next.profiles.length, 3);
   assert.deepEqual(result.problems, []);
 });
-Deno.test(
-  "selected routes resolve dependencies from current definitions absent from the file",
-  () => {
-    const state = snapshot();
-    for (const section of ["groups", "subscriptions"] as const) {
-      const result = planImport(
-        state,
-        { [section]: [{ ...copy(state[section][0]), id: "deadbeef" }] },
-        opts({ selected: new Set([section]) }),
-      );
-      assertPlanCurrent(result, state);
-      assert.deepEqual(result.includedDependencies, ["vpn"]);
-    }
-  },
-);
-Deno.test("resolved current dependencies follow the selected conflict choice", () => {
+test("selected routes resolve dependencies from current definitions absent from the file", () => {
+  const state = snapshot();
+  for (const section of ["groups", "subscriptions"] as const) {
+    const result = planImport(
+      state,
+      { [section]: [{ ...copy(state[section][0]), id: "deadbeef" }] },
+      opts({ selected: new Set([section]) }),
+    );
+    assertPlanCurrent(result, state);
+    assert.deepEqual(result.includedDependencies, ["vpn"]);
+  }
+});
+test("resolved current dependencies follow the selected conflict choice", () => {
   const state = snapshot();
   state.profiles.push({ id: "unfinished", name: "Unfinished", interfaces: [] });
   for (const section of ["groups", "subscriptions"] as const) {
@@ -477,7 +472,7 @@ Deno.test("resolved current dependencies follow the selected conflict choice", (
     }
   }
 });
-Deno.test("selected unchanged routes cannot retain a missing dependency", () => {
+test("selected unchanged routes cannot retain a missing dependency", () => {
   const state = snapshot();
   state.profiles = [];
   for (const section of ["groups", "subscriptions"] as const) {
@@ -491,7 +486,7 @@ Deno.test("selected unchanged routes cannot retain a missing dependency", () => 
     }
   }
 });
-Deno.test("an unselected unfinished profile does not block importing valid groups", () => {
+test("an unselected unfinished profile does not block importing valid groups", () => {
   const state = snapshot();
   const added = { ...state.groups[0], id: "deadbeef", profile: undefined };
   const input = {
@@ -503,7 +498,7 @@ Deno.test("an unselected unfinished profile does not block importing valid group
   assert.equal(result.next.groups.at(-1)?.id, added.id);
   assert.deepEqual(result.next.profiles, state.profiles);
 });
-Deno.test("invalid accepted profile definitions block application with their identity", () => {
+test("invalid accepted profile definitions block application with their identity", () => {
   const state = snapshot();
   for (const profile of [
     { id: "unfinished", name: "", interfaces: ["wg0"] },
@@ -523,7 +518,7 @@ Deno.test("invalid accepted profile definitions block application with their ide
     assert.throws(() => assertPlanCurrent(result, state), /Invalid routing profile: unfinished:/);
   }
 });
-Deno.test("unfinished required profile blocks its selected consumers", () => {
+test("unfinished required profile blocks its selected consumers", () => {
   const state = snapshot();
   const input = {
     groups: [{ ...state.groups[0], id: "deadbeef", profile: "unfinished" }],
@@ -536,27 +531,24 @@ Deno.test("unfinished required profile blocks its selected consumers", () => {
   ]);
   assert.throws(() => assertPlanCurrent(result, state), /Add at least one interface/);
 });
-Deno.test(
-  "keeping a valid current profile does not import its unfinished conflicting draft",
-  () => {
-    const state = snapshot();
-    const input = {
-      groups: [{ ...state.groups[0], id: "deadbeef" }],
-      profiles: [{ ...state.profiles[0], name: "", interfaces: [] }],
-    };
-    const kept = planImport(state, input, opts());
-    assertPlanCurrent(kept, state);
-    assert.deepEqual(kept.next.profiles, state.profiles);
-    assert.equal(kept.next.groups.at(-1)?.interface, "wg0");
-    const replaced = planImport(
-      state,
-      input,
-      opts({ choices: new Map([["profiles:vpn", "replace"]]) }),
-    );
-    assert.throws(() => assertPlanCurrent(replaced, state), /Invalid routing profile: vpn:/);
-  },
-);
-Deno.test("profile changes expose effects on retained consumers", () => {
+test("keeping a valid current profile does not import its unfinished conflicting draft", () => {
+  const state = snapshot();
+  const input = {
+    groups: [{ ...state.groups[0], id: "deadbeef" }],
+    profiles: [{ ...state.profiles[0], name: "", interfaces: [] }],
+  };
+  const kept = planImport(state, input, opts());
+  assertPlanCurrent(kept, state);
+  assert.deepEqual(kept.next.profiles, state.profiles);
+  assert.equal(kept.next.groups.at(-1)?.interface, "wg0");
+  const replaced = planImport(
+    state,
+    input,
+    opts({ choices: new Map([["profiles:vpn", "replace"]]) }),
+  );
+  assert.throws(() => assertPlanCurrent(replaced, state), /Invalid routing profile: vpn:/);
+});
+test("profile changes expose effects on retained consumers", () => {
   const state = snapshot();
   const input = {
     profiles: [{ ...state.profiles[0], interfaces: ["wg1", "wg0"] }, state.profiles[1]],
@@ -568,46 +560,40 @@ Deno.test("profile changes expose effects on retained consumers", () => {
   const changed = result.changes.filter((c) => c.kind === "update").map((c) => c.section);
   assert.deepEqual(changed, ["groups", "subscriptions", "profiles"]);
 });
-Deno.test("removing a referenced profile prevents application", () => {
+test("removing a referenced profile prevents application", () => {
   const state = snapshot();
   const options = opts({ selected: new Set(["profiles"]), mode: "replace" });
   const plan = planImport(state, { profiles: [] }, options);
   assert(plan.problems.some((p) => p.includes("Missing routing profile")));
   assert.throws(() => assertPlanCurrent(plan, state), /Missing routing profile/);
 });
-Deno.test(
-  "replace may remove a profile only when all of its consumers are replaced together",
-  () => {
-    const state = snapshot();
-    const incoming = {
-      groups: [{ ...copy(state.groups[0]), interface: "tun0", profile: undefined }],
-      subscriptions: [{ ...copy(state.subscriptions[0]), interface: "tun0", profile: undefined }],
-      profiles: [],
-    };
-    const groupOnly = planImport(
-      state,
-      incoming,
-      opts({ mode: "replace", selected: new Set(["groups", "profiles"]) }),
-    );
-    assert.throws(() => assertPlanCurrent(groupOnly, state), /Missing routing profile: vpn/);
-    const subscriptionsOnly = planImport(
-      state,
-      incoming,
-      opts({ mode: "replace", selected: new Set(["subscriptions", "profiles"]) }),
-    );
-    assert.throws(
-      () => assertPlanCurrent(subscriptionsOnly, state),
-      /Missing routing profile: vpn/,
-    );
-    const all = planImport(state, incoming, opts({ mode: "replace" }));
-    assertPlanCurrent(all, state);
-    assert.deepEqual(all.next.profiles, []);
-    assert.equal(all.next.groups[0].profile, undefined);
-    assert.equal(all.next.subscriptions[0].profile, undefined);
-    assert.equal(all.next.groups[0].interface, "tun0");
-  },
-);
-Deno.test("direct foreign interfaces survive import while missing profile definitions fail", () => {
+test("replace may remove a profile only when all of its consumers are replaced together", () => {
+  const state = snapshot();
+  const incoming = {
+    groups: [{ ...copy(state.groups[0]), interface: "tun0", profile: undefined }],
+    subscriptions: [{ ...copy(state.subscriptions[0]), interface: "tun0", profile: undefined }],
+    profiles: [],
+  };
+  const groupOnly = planImport(
+    state,
+    incoming,
+    opts({ mode: "replace", selected: new Set(["groups", "profiles"]) }),
+  );
+  assert.throws(() => assertPlanCurrent(groupOnly, state), /Missing routing profile: vpn/);
+  const subscriptionsOnly = planImport(
+    state,
+    incoming,
+    opts({ mode: "replace", selected: new Set(["subscriptions", "profiles"]) }),
+  );
+  assert.throws(() => assertPlanCurrent(subscriptionsOnly, state), /Missing routing profile: vpn/);
+  const all = planImport(state, incoming, opts({ mode: "replace" }));
+  assertPlanCurrent(all, state);
+  assert.deepEqual(all.next.profiles, []);
+  assert.equal(all.next.groups[0].profile, undefined);
+  assert.equal(all.next.subscriptions[0].profile, undefined);
+  assert.equal(all.next.groups[0].interface, "tun0");
+});
+test("direct foreign interfaces survive import while missing profile definitions fail", () => {
   const state = snapshot();
   for (const section of ["groups", "subscriptions"] as const) {
     const incoming = {
@@ -631,32 +617,29 @@ Deno.test("direct foreign interfaces survive import while missing profile defini
     assert.throws(() => assertPlanCurrent(missing, state), /Missing routing profile: missing/);
   }
 });
-Deno.test(
-  "unselected existing missing profiles do not invalidate a no-op or unrelated import",
-  () => {
-    const state = snapshot();
-    state.profiles = [];
-    const input = exportSnapshot(state, { application: "mt-c" });
-    const empty = planImport(state, input, opts({ selected: new Set() }));
-    assert.deepEqual(empty.problems, []);
-    assert.deepEqual(empty.next, state);
-    const unrelated = planImport(
-      state,
-      { settings: { log: "debug" } },
-      opts({ selected: new Set(["settings"]) }),
-    );
-    assert.deepEqual(unrelated.problems, []);
-    assert.deepEqual(unrelated.next.groups, state.groups);
-    assert.deepEqual(unrelated.next.subscriptions, state.subscriptions);
-    const changed = planImport(
-      state,
-      { groups: [{ ...state.groups[0], name: "Changed" }] },
-      opts({ choices: new Map([["groups:11223344", "replace"]]) }),
-    );
-    assert(changed.problems.includes("Missing routing profile: vpn"));
-  },
-);
-Deno.test("interface mapping preserves order and rejects duplicate results", () => {
+test("unselected existing missing profiles do not invalidate a no-op or unrelated import", () => {
+  const state = snapshot();
+  state.profiles = [];
+  const input = exportSnapshot(state, { application: "mt-c" });
+  const empty = planImport(state, input, opts({ selected: new Set() }));
+  assert.deepEqual(empty.problems, []);
+  assert.deepEqual(empty.next, state);
+  const unrelated = planImport(
+    state,
+    { settings: { log: "debug" } },
+    opts({ selected: new Set(["settings"]) }),
+  );
+  assert.deepEqual(unrelated.problems, []);
+  assert.deepEqual(unrelated.next.groups, state.groups);
+  assert.deepEqual(unrelated.next.subscriptions, state.subscriptions);
+  const changed = planImport(
+    state,
+    { groups: [{ ...state.groups[0], name: "Changed" }] },
+    opts({ choices: new Map([["groups:11223344", "replace"]]) }),
+  );
+  assert(changed.problems.includes("Missing routing profile: vpn"));
+});
+test("interface mapping preserves order and rejects duplicate results", () => {
   const state = snapshot();
   const input = { profiles: state.profiles };
   const options = opts({
@@ -676,7 +659,7 @@ Deno.test("interface mapping preserves order and rejects duplicate results", () 
   assert(invalid.problems.some((p) => p.includes("duplicate interfaces")));
 });
 
-Deno.test("import maps download devices independently from profile routing", () => {
+test("import maps download devices independently from profile routing", () => {
   const state = snapshot();
   const incoming = {
     subscriptions: [{ ...state.subscriptions[0], fetchInterface: "eth0" }],
@@ -697,7 +680,7 @@ Deno.test("import maps download devices independently from profile routing", () 
   assert.deepEqual(mapped.next.profiles, state.profiles);
   assert.equal(incoming.subscriptions[0].fetchInterface, "eth0");
 });
-Deno.test("duplicate IDs and cross-section route collisions are reported", () => {
+test("duplicate IDs and cross-section route collisions are reported", () => {
   const state = snapshot();
   const duplicateInput = { groups: [state.groups[0], state.groups[0]] };
   const duplicate = planImport(state, duplicateInput, opts());
@@ -708,7 +691,7 @@ Deno.test("duplicate IDs and cross-section route collisions are reported", () =>
   const collision = planImport(state, collisionInput, opts());
   assert(collision.problems.some((p) => p.includes("ID collision")));
 });
-Deno.test("allocated copy IDs cannot collide with existing definitions", () => {
+test("allocated copy IDs cannot collide with existing definitions", () => {
   const state = snapshot();
   const input = { profiles: [{ ...state.profiles[0], name: "New" }] };
   const options = opts({
@@ -718,7 +701,7 @@ Deno.test("allocated copy IDs cannot collide with existing definitions", () => {
   const result = planImport(state, input, options);
   assert(result.problems.some((p) => p.includes("already exists")));
 });
-Deno.test("nested settings survive and policy mapping is explicit", () => {
+test("nested settings survive and policy mapping is explicit", () => {
   const state = snapshot();
   const input = {
     settings: {
@@ -734,12 +717,12 @@ Deno.test("nested settings survive and policy mapping is explicit", () => {
     mode: "exclude",
   });
 });
-Deno.test("settings overlays reject prototype mutation keys", () => {
+test("settings overlays reject prototype mutation keys", () => {
   const input = { settings: JSON.parse('{"__proto__":{"polluted":true}}') };
   assert.throws(() => planImport(snapshot(), input, opts()), /Invalid settings key/);
   assert.equal(({} as { polluted?: boolean }).polluted, undefined);
 });
-Deno.test("foreign policy IDs follow backend UTF-8 byte and control character limits", () => {
+test("foreign policy IDs follow backend UTF-8 byte and control character limits", () => {
   const state = snapshot();
   const input = (policyId: string, enabled = true) => ({
     settings: { keeneticPolicy: { enabled, policyId, mode: "include" } },
@@ -772,7 +755,7 @@ Deno.test("foreign policy IDs follow backend UTF-8 byte and control character li
     assert.deepEqual(deselected.next.settings, state.settings);
   }
 });
-Deno.test("preview is bound to draft values, not object property order", () => {
+test("preview is bound to draft values, not object property order", () => {
   const state = snapshot();
   const plan = planImport(state, { groups: [] }, opts());
   assertPlanCurrent(plan, copy(state));
@@ -781,7 +764,7 @@ Deno.test("preview is bound to draft values, not object property order", () => {
   assert.equal(fingerprint({ a: 1, b: 2 }), fingerprint({ b: 2, a: 1 }));
   assert.notEqual(fingerprint(["wg0", "wg1"]), fingerprint(["wg1", "wg0"]));
 });
-Deno.test("planning never mutates either input", () => {
+test("planning never mutates either input", () => {
   const state = snapshot();
   const input = exportSnapshot(state, { application: "mt-c" });
   const a = fingerprint(state);
@@ -791,7 +774,7 @@ Deno.test("planning never mutates either input", () => {
   assert.equal(fingerprint(state), a);
   assert.equal(fingerprint(input), b);
 });
-Deno.test("overrides use patterns and do not recreate removed source rules", () => {
+test("overrides use patterns and do not recreate removed source rules", () => {
   const fresh = [{ id: "new-id", rule: "present.org", enable: true, type: "namespace" }];
   const overrides = [
     { rule: "present.org", enable: false, type: "domain" },
@@ -808,12 +791,12 @@ Deno.test("overrides use patterns and do not recreate removed source rules", () 
     /Duplicate override/,
   );
 });
-Deno.test("type-only overrides do not change enabled state", () => {
+test("type-only overrides do not change enabled state", () => {
   const fresh = [{ rule: "example.org", type: "namespace", enable: false }];
   const result = applyRuleOverrides(fresh, [{ rule: "example.org", type: "domain" }]);
   assert.equal(result.rules[0].enable, false);
 });
-Deno.test("diff reports deletions and ordered interface changes", () => {
+test("diff reports deletions and ordered interface changes", () => {
   const before = snapshot();
   const after = copy(before);
   after.groups = [];
@@ -823,41 +806,36 @@ Deno.test("diff reports deletions and ordered interface changes", () => {
   const profileChanges = changes.filter((c) => c.section === "profiles");
   assert(profileChanges.some((c) => c.fields.some((f) => f.field === "interfaces")));
 });
-Deno.test(
-  "replace detects collection order changes even when every definition is unchanged",
-  () => {
-    for (const section of ["groups", "subscriptions", "profiles"] as const) {
-      const state = snapshot();
-      if (section === "groups") {
-        state.groups.push({ ...copy(state.groups[0]), id: "deadbeef", rules: [] });
-      } else if (section === "subscriptions") {
-        state.subscriptions.push({ ...copy(state.subscriptions[0]), id: "deadbeef" });
-      }
-      const incoming = { [section]: copy(state[section]).reverse() };
-      const result = planImport(
-        state,
-        incoming,
-        opts({ mode: "replace", selected: new Set([section]) }),
-      );
-      assertPlanCurrent(result, state);
-      assert.deepEqual(
-        result.next[section].map((item) => item.id),
-        state[section].map((item) => item.id).reverse(),
-      );
-      assert(
-        result.changes.some((change) => change.section === section && change.kind === "update"),
-      );
-      const repeated = planImport(
-        result.next,
-        incoming,
-        opts({ mode: "replace", selected: new Set([section]) }),
-      );
-      assert.deepEqual(repeated.next, result.next);
-      assert(repeated.changes.every((change) => change.kind === "unchanged"));
+test("replace detects collection order changes even when every definition is unchanged", () => {
+  for (const section of ["groups", "subscriptions", "profiles"] as const) {
+    const state = snapshot();
+    if (section === "groups") {
+      state.groups.push({ ...copy(state.groups[0]), id: "deadbeef", rules: [] });
+    } else if (section === "subscriptions") {
+      state.subscriptions.push({ ...copy(state.subscriptions[0]), id: "deadbeef" });
     }
-  },
-);
-Deno.test("replace can reuse rule IDs from removed groups without changing them on repeat", () => {
+    const incoming = { [section]: copy(state[section]).reverse() };
+    const result = planImport(
+      state,
+      incoming,
+      opts({ mode: "replace", selected: new Set([section]) }),
+    );
+    assertPlanCurrent(result, state);
+    assert.deepEqual(
+      result.next[section].map((item) => item.id),
+      state[section].map((item) => item.id).reverse(),
+    );
+    assert(result.changes.some((change) => change.section === section && change.kind === "update"));
+    const repeated = planImport(
+      result.next,
+      incoming,
+      opts({ mode: "replace", selected: new Set([section]) }),
+    );
+    assert.deepEqual(repeated.next, result.next);
+    assert(repeated.changes.every((change) => change.kind === "unchanged"));
+  }
+});
+test("replace can reuse rule IDs from removed groups without changing them on repeat", () => {
   const state = snapshot();
   const imported = { ...copy(state.groups[0]), id: "deadbeef", name: "Replacement" };
   const input = { groups: [imported] };
@@ -870,51 +848,45 @@ Deno.test("replace can reuse rule IDs from removed groups without changing them 
   assert(repeated.changes.every((change) => change.kind === "unchanged"));
   assert.deepEqual(state.groups[0].id, "11223344");
 });
-Deno.test(
-  "replace can move a rule between replaced groups while retaining other identities",
-  () => {
-    const state = snapshot();
-    state.groups.push({ ...copy(state.groups[0]), id: "deadbeef", rules: [] });
-    const input = { groups: copy(state.groups) };
-    input.groups[1].rules = input.groups[0].rules;
-    input.groups[0].rules = [];
-    const result = planImport(state, input, opts({ mode: "replace" }));
-    assertPlanCurrent(result, state);
-    assert.deepEqual(result.next.groups, input.groups);
-    assert.equal(state.groups[0].rules.length, 1);
-  },
-);
-Deno.test(
-  "repeat replace restores edited content and rule order without changing identities",
-  () => {
-    const state = snapshot();
-    const incoming = { groups: copy(state.groups) };
-    incoming.groups[0].rules.push({
-      ...incoming.groups[0].rules[0],
-      id: "facefeed",
-      rule: "second.example",
-    });
-    const options = opts({ mode: "replace", selected: new Set(["groups"]) });
-    const first = planImport(state, incoming, options);
-    const edited = copy(first.next);
-    edited.groups[0].name = "Edited after import";
-    edited.groups[0].interface = "changed0";
-    edited.groups[0].profile = undefined;
-    edited.groups[0].rules.reverse();
-    edited.groups[0].rules[0].enable = false;
-    edited.groups[0].rules[1].rule = "edited.example";
-    edited.groups[0].rules.push({ ...edited.groups[0].rules[0], id: "12345678" });
-    const repeated = planImport(edited, incoming, options);
-    assertPlanCurrent(repeated, edited);
-    assert.deepEqual(repeated.next, first.next);
-    assert(
-      repeated.changes.some((change) => change.section === "groups" && change.kind === "update"),
-    );
-    const unchanged = planImport(repeated.next, incoming, options);
-    assert(unchanged.changes.every((change) => change.kind === "unchanged"));
-  },
-);
-Deno.test("export works with frozen editor data without mutations", () => {
+test("replace can move a rule between replaced groups while retaining other identities", () => {
+  const state = snapshot();
+  state.groups.push({ ...copy(state.groups[0]), id: "deadbeef", rules: [] });
+  const input = { groups: copy(state.groups) };
+  input.groups[1].rules = input.groups[0].rules;
+  input.groups[0].rules = [];
+  const result = planImport(state, input, opts({ mode: "replace" }));
+  assertPlanCurrent(result, state);
+  assert.deepEqual(result.next.groups, input.groups);
+  assert.equal(state.groups[0].rules.length, 1);
+});
+test("repeat replace restores edited content and rule order without changing identities", () => {
+  const state = snapshot();
+  const incoming = { groups: copy(state.groups) };
+  incoming.groups[0].rules.push({
+    ...incoming.groups[0].rules[0],
+    id: "facefeed",
+    rule: "second.example",
+  });
+  const options = opts({ mode: "replace", selected: new Set(["groups"]) });
+  const first = planImport(state, incoming, options);
+  const edited = copy(first.next);
+  edited.groups[0].name = "Edited after import";
+  edited.groups[0].interface = "changed0";
+  edited.groups[0].profile = undefined;
+  edited.groups[0].rules.reverse();
+  edited.groups[0].rules[0].enable = false;
+  edited.groups[0].rules[1].rule = "edited.example";
+  edited.groups[0].rules.push({ ...edited.groups[0].rules[0], id: "12345678" });
+  const repeated = planImport(edited, incoming, options);
+  assertPlanCurrent(repeated, edited);
+  assert.deepEqual(repeated.next, first.next);
+  assert(
+    repeated.changes.some((change) => change.section === "groups" && change.kind === "update"),
+  );
+  const unchanged = planImport(repeated.next, incoming, options);
+  assert(unchanged.changes.every((change) => change.kind === "unchanged"));
+});
+test("export works with frozen editor data without mutations", () => {
   const state = snapshot();
   Object.freeze(state.groups[0].rules[0]);
   Object.freeze(state.groups[0].rules);
@@ -923,14 +895,14 @@ Deno.test("export works with frozen editor data without mutations", () => {
   const result = exportSnapshot(state, { application: "mt-c" });
   assert.equal(result.groups![0].rules[0].rule, "example.org");
 });
-Deno.test("no-op imports do not normalize unrelated unfinished route drafts", () => {
+test("no-op imports do not normalize unrelated unfinished route drafts", () => {
   const state = snapshot();
   state.groups[0].interface = "unfinished0";
   const result = planImport(state, {}, opts({ selected: new Set() }));
   assert.deepEqual(result.next, state);
   assert(result.changes.every((change) => change.kind === "unchanged"));
 });
-Deno.test("missing, false, zero, empty string and null are distinct settings", () => {
+test("missing, false, zero, empty string and null are distinct settings", () => {
   const state = snapshot();
   const input = { settings: { disabled: false, zero: 0, text: "", reset: null } };
   const result = planImport(state, input, opts());
@@ -940,14 +912,14 @@ Deno.test("missing, false, zero, empty string and null are distinct settings", (
   assert.equal(result.next.settings.reset, null);
   assert.equal(result.changes.filter((change) => change.section === "settings").length, 4);
 });
-Deno.test("settings diff identifies changed leaf fields", () => {
+test("settings diff identifies changed leaf fields", () => {
   const state = snapshot();
   const result = planImport(state, { settings: { dns: { port: 5354 } } }, opts());
   const changes = result.changes.filter((change) => change.section === "settings");
   assert.equal(changes.length, 1);
   assert.deepEqual(changes[0].fields, [{ field: "dns.port", before: 5353, after: 5354 }]);
 });
-Deno.test("prototype keys are rejected in new settings objects and arrays", () => {
+test("prototype keys are rejected in new settings objects and arrays", () => {
   for (const json of [
     '{"new":{"__proto__":{"polluted":true}}}',
     '{"list":[{"constructor":{"prototype":{"polluted":true}}}]}',
@@ -956,7 +928,7 @@ Deno.test("prototype keys are rejected in new settings objects and arrays", () =
     assert.throws(() => planImport(snapshot(), input, opts()), /Invalid settings key/);
   }
 });
-Deno.test("subscription rule cache size never changes portable export", () => {
+test("subscription rule cache size never changes portable export", () => {
   const state = snapshot();
   const date = "2026-10-15T00:00:00Z";
   const small = JSON.stringify(exportSnapshot(state, { application: "mt-c" }, date));

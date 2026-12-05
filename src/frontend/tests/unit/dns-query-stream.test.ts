@@ -1,3 +1,4 @@
+import { test } from "bun:test";
 import assert from "node:assert/strict";
 
 import {
@@ -26,7 +27,7 @@ const snapshot = () => event("snapshot", { queries: [row()], capacity: 1000 });
 const frame = (ev: StreamEvent) => `event: ${ev.event}\ndata: ${ev.data}\n\n`;
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-Deno.test("SSE handles every split, CRLF, multiline data and comments", () => {
+test("SSE handles every split, CRLF, multiline data and comments", () => {
   const wire =
     ": comment\r\nevent: query\r\ndata: first\r\ndata: second\r\n\r\nevent: clear\rdata: {}\r\r";
   for (let split = 0; split <= wire.length; split++) {
@@ -47,7 +48,7 @@ Deno.test("SSE handles every split, CRLF, multiline data and comments", () => {
   assert.equal(events.length, 2, "EOF never dispatches a partial event");
 });
 
-Deno.test("SSE preserves split UTF-8 and bounds each event, not the full stream", () => {
+test("SSE preserves split UTF-8 and bounds each event, not the full stream", () => {
   const events: StreamEvent[] = [];
   const parse = createEventParser((ev) => events.push(ev));
   const decode = new TextDecoder();
@@ -57,7 +58,9 @@ Deno.test("SSE preserves split UTF-8 and bounds each event, not the full stream"
   assert.throws(() => parse("x".repeat(MAX_EVENT_SIZE + 1)));
 });
 
-Deno.test("a history exceeding 2 MiB arrives in bounded chunks and commits only at end", () => {
+// This fixture feeds more than 2 MiB through 101-character network fragments.
+// Its timeout guards a stuck test; elapsed time is not part of the stream contract.
+test("a history exceeding 2 MiB arrives in bounded chunks and commits only at end", () => {
   const receive = createSnapshotReceiver();
   const completed: StreamEvent[] = [];
   const parse = createEventParser((ev) => {
@@ -91,27 +94,24 @@ Deno.test("a history exceeding 2 MiB arrives in bounded chunks and commits only 
   assert.equal(state.queries.at(-1)?.id, 1);
   state = applyDnsEvent(state, event("query", row(3001)));
   assert.equal(state.queries.at(-1)?.id, 2);
+}, 30_000);
+
+test("clear or a replacement begin discards partial snapshots without mixing generations", () => {
+  const receive = createSnapshotReceiver();
+  receive(event("snapshot_begin", { capacity: 1000, count: 2, through: 2 }));
+  receive(event("snapshot_chunk", { offset: 0, queries: [row(1)] }));
+  receive(event("snapshot_begin", { capacity: 1000, count: 1, through: 9 }));
+  receive(event("snapshot_chunk", { offset: 0, queries: [row(9)] }));
+  const complete = receive(event("snapshot_end", { through: 9 }));
+  assert.deepEqual(complete?.snapshot?.queries, [row(9)]);
+  receive(event("snapshot_begin", { capacity: 1000, count: 1, through: 10 }));
+  assert.equal(receive(event("clear", {}))?.event, "clear");
+  assert.throws(() => receive(event("snapshot_end", { through: 10 })));
+  receive(event("snapshot_begin", { capacity: 1000, count: 0, through: 10 }));
+  assert.deepEqual(receive(event("snapshot_end", { through: 10 }))?.snapshot?.queries, []);
 });
 
-Deno.test(
-  "clear or a replacement begin discards partial snapshots without mixing generations",
-  () => {
-    const receive = createSnapshotReceiver();
-    receive(event("snapshot_begin", { capacity: 1000, count: 2, through: 2 }));
-    receive(event("snapshot_chunk", { offset: 0, queries: [row(1)] }));
-    receive(event("snapshot_begin", { capacity: 1000, count: 1, through: 9 }));
-    receive(event("snapshot_chunk", { offset: 0, queries: [row(9)] }));
-    const complete = receive(event("snapshot_end", { through: 9 }));
-    assert.deepEqual(complete?.snapshot?.queries, [row(9)]);
-    receive(event("snapshot_begin", { capacity: 1000, count: 1, through: 10 }));
-    assert.equal(receive(event("clear", {}))?.event, "clear");
-    assert.throws(() => receive(event("snapshot_end", { through: 10 })));
-    receive(event("snapshot_begin", { capacity: 1000, count: 0, through: 10 }));
-    assert.deepEqual(receive(event("snapshot_end", { through: 10 }))?.snapshot?.queries, []);
-  },
-);
-
-Deno.test("malformed, reordered, oversized and incomplete snapshot batches fail closed", () => {
+test("malformed, reordered, oversized and incomplete snapshot batches fail closed", () => {
   for (const bad of [
     event("snapshot_chunk", { offset: 1, queries: [row(1)] }),
     event("snapshot_chunk", { offset: 0, queries: [row(2)] }),
@@ -134,81 +134,75 @@ Deno.test("malformed, reordered, oversized and incomplete snapshot batches fail 
   }
 });
 
-Deno.test(
-  "finite snapshots replace, live queries deduplicate and eviction honors server capacity",
-  () => {
-    let state = applyDnsEvent({ queries: [], capacity: 1000 }, snapshot());
-    state = applyDnsEvent(state, event("query", row()));
-    assert.equal(state.queries.length, 1);
-    for (let id = 2; id <= 1010; id++) state = applyDnsEvent(state, event("query", row(id)));
-    assert.equal(state.queries.length, 1000);
-    assert.equal(state.queries.at(-1)?.id, 11);
-    state = applyDnsEvent(state, event("clear", {}));
-    assert.equal(state.queries.length, 0);
-    assert.throws(() => applyDnsEvent(state, event("query", {})));
-    assert.throws(() => applyDnsEvent(state, event("snapshot", {})));
-  },
-);
+test("finite snapshots replace, live queries deduplicate and eviction honors server capacity", () => {
+  let state = applyDnsEvent({ queries: [], capacity: 1000 }, snapshot());
+  state = applyDnsEvent(state, event("query", row()));
+  assert.equal(state.queries.length, 1);
+  for (let id = 2; id <= 1010; id++) state = applyDnsEvent(state, event("query", row(id)));
+  assert.equal(state.queries.length, 1000);
+  assert.equal(state.queries.at(-1)?.id, 11);
+  state = applyDnsEvent(state, event("clear", {}));
+  assert.equal(state.queries.length, 0);
+  assert.throws(() => applyDnsEvent(state, event("query", {})));
+  assert.throws(() => applyDnsEvent(state, event("snapshot", {})));
+});
 
-Deno.test(
-  "one authenticated fetch stages history then delivers live events; stop aborts it",
-  async () => {
-    let reads = 0,
-      aborted = false;
-    let stream!: ReadableStreamDefaultController<Uint8Array>;
-    const events: StreamEvent[] = [];
-    const fakeFetch: typeof fetch = async (url, init) => {
-      reads++;
-      assert.equal(url, "/api/v1/system/dns/stream");
-      assert.equal(new Headers(init?.headers).get("Authorization"), "Bearer test-token");
-      return new Response(
-        new ReadableStream<Uint8Array>({
-          start(controller) {
-            stream = controller;
-            init?.signal?.addEventListener(
-              "abort",
-              () => {
-                aborted = true;
-                controller.error(new Error("aborted"));
-              },
-              { once: true },
-            );
-          },
-        }),
-        { headers: { "Content-Type": "text/event-stream" } },
-      );
-    };
-    const stop = subscribeDnsQueries({
-      url: "/api/v1/system/dns/stream",
-      token: "test-token",
-      onEvent: (ev) => events.push(ev),
-      onState: () => {},
-      onUnauthorized: () => assert.fail("unauthorized"),
-      fetch: fakeFetch,
-    });
-    const send = async (ev: StreamEvent) => {
-      stream.enqueue(new TextEncoder().encode(frame(ev)));
-      await tick();
-    };
-    try {
-      await tick();
-      await send(event("snapshot_begin", { capacity: 1000, count: 1, through: 1 }));
-      await send(event("snapshot_chunk", { offset: 0, queries: [row()] }));
-      assert.equal(events.length, 0);
-      await send(event("snapshot_end", { through: 1 }));
-      await send(event("query", row(2)));
-      assert.equal(reads, 1);
-      assert.equal(events.length, 2);
-      assert.deepEqual(events[0].snapshot?.queries, [row()]);
-    } finally {
-      stop();
-      await tick();
-    }
-    assert.equal(aborted, true);
-  },
-);
+test("one authenticated fetch stages history then delivers live events; stop aborts it", async () => {
+  let reads = 0,
+    aborted = false;
+  let stream!: ReadableStreamDefaultController<Uint8Array>;
+  const events: StreamEvent[] = [];
+  const fakeFetch: typeof fetch = async (url, init) => {
+    reads++;
+    assert.equal(url, "/api/v1/system/dns/stream");
+    assert.equal(new Headers(init?.headers).get("Authorization"), "Bearer test-token");
+    return new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          stream = controller;
+          init?.signal?.addEventListener(
+            "abort",
+            () => {
+              aborted = true;
+              controller.error(new Error("aborted"));
+            },
+            { once: true },
+          );
+        },
+      }),
+      { headers: { "Content-Type": "text/event-stream" } },
+    );
+  };
+  const stop = subscribeDnsQueries({
+    url: "/api/v1/system/dns/stream",
+    token: "test-token",
+    onEvent: (ev) => events.push(ev),
+    onState: () => {},
+    onUnauthorized: () => assert.fail("unauthorized"),
+    fetch: fakeFetch,
+  });
+  const send = async (ev: StreamEvent) => {
+    stream.enqueue(new TextEncoder().encode(frame(ev)));
+    await tick();
+  };
+  try {
+    await tick();
+    await send(event("snapshot_begin", { capacity: 1000, count: 1, through: 1 }));
+    await send(event("snapshot_chunk", { offset: 0, queries: [row()] }));
+    assert.equal(events.length, 0);
+    await send(event("snapshot_end", { through: 1 }));
+    await send(event("query", row(2)));
+    assert.equal(reads, 1);
+    assert.equal(events.length, 2);
+    assert.deepEqual(events[0].snapshot?.queries, [row()]);
+  } finally {
+    stop();
+    await tick();
+  }
+  assert.equal(aborted, true);
+});
 
-Deno.test("401 ends the subscription and never falls back to unauthenticated polling", async () => {
+test("401 ends the subscription and never falls back to unauthenticated polling", async () => {
   let calls = 0,
     unauthorized = 0;
   const stop = subscribeDnsQueries({

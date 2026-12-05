@@ -113,18 +113,18 @@ single-threaded-netfilter rule without touching the lock-free DNS hot path.
 
 ```sh
 cd src/frontend
-npm install
-npm run dev:frontend    # Vite dev server (needs separate backend or mock)
-npm run dev:backend     # Deno mock backend (API mock for local UI dev)
-npm run build           # production build → dist/
-npm run check           # svelte-check + tsc type check
-npm run format          # Prettier format
-npm run format:check    # Prettier check (CI)
-npm run test:e2e        # Playwright end-to-end tests
-npm run test:unit       # Deno unit tests
+bun install --frozen-lockfile
+bun run dev:frontend    # Vite dev server (needs separate backend or mock)
+bun run dev:backend     # Bun mock backend (API mock for local UI dev)
+bun run build           # production build → dist/
+bun run check           # svelte-check + tsc type check
+bun run format          # Prettier format
+bun run format:check    # Prettier check (CI)
+bun run test:e2e        # Playwright end-to-end tests
+bun run test:unit       # Bun unit tests
 ```
 
-For local development, run both `dev:backend` (Deno mock at `dev/backend-mock.ts`) and `dev:frontend` in separate terminals.
+For local development, run both `dev:backend` (Bun mock at `dev/backend-mock.ts`) and `dev:frontend` in separate terminals.
 
 Built frontend is placed into the package at `usr/share/magitrickle/skins/default/` and served by the HTTP server. The active skin is set by `HTTPWeb.Skin` config (default: `"default"`).
 

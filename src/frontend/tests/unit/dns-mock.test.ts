@@ -1,3 +1,4 @@
+import { test } from "bun:test";
 import assert from "node:assert/strict";
 import { Hono } from "hono";
 
@@ -19,7 +20,7 @@ function fixture() {
   return { app, capture, save };
 }
 
-Deno.test("DNS mock supports explicit capture, idempotent start, clear and stop", async () => {
+test("DNS mock supports explicit capture, idempotent start, clear and stop", async () => {
   const { app, capture, save } = fixture();
   assert.equal((await capture()).enabled, false);
   assert.deepEqual((await (await app.request(`${base}/queries`)).json()).queries, []);
@@ -52,7 +53,7 @@ Deno.test("DNS mock supports explicit capture, idempotent start, clear and stop"
   assert.equal(stopped.count, 0);
 });
 
-Deno.test("DNS mock rejects invalid capture requests without changing state", async () => {
+test("DNS mock rejects invalid capture requests without changing state", async () => {
   const { app, capture, save } = fixture();
   for (const body of [null, [], {}, { enabled: "true" }, { enabled: true, extra: 1 }])
     assert.equal((await save(body)).status, 400);
@@ -63,7 +64,7 @@ Deno.test("DNS mock rejects invalid capture requests without changing state", as
     assert.equal((await app.request(`${base}/queries?${query}`)).status, 400);
 });
 
-Deno.test("DNS mock streams capture changes to connected viewers", async () => {
+test("DNS mock streams capture changes to connected viewers", async () => {
   const { app, capture, save } = fixture();
   const response = await app.request(`${base}/stream`);
   const reader = response.body!.getReader();
@@ -97,7 +98,7 @@ Deno.test("DNS mock streams capture changes to connected viewers", async () => {
   }
 });
 
-Deno.test("DNS mock releases subscriber slots when requests are aborted", async () => {
+test("DNS mock releases subscriber slots when requests are aborted", async () => {
   const { app } = fixture();
   const readers: ReadableStreamDefaultReader<Uint8Array>[] = [];
   const controllers: AbortController[] = [];
@@ -123,7 +124,7 @@ Deno.test("DNS mock releases subscriber slots when requests are aborted", async 
   }
 });
 
-Deno.test("DNS mock history covers multiple pages, dates, devices and record types", async () => {
+test("DNS mock history covers multiple pages, dates, devices and record types", async () => {
   const { app, save } = fixture();
   const state = parseCaptureState(await (await save({ enabled: true })).json());
   const rows: Array<{

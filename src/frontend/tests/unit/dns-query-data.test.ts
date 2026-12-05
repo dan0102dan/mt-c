@@ -1,3 +1,4 @@
+import { test } from "bun:test";
 import assert from "node:assert/strict";
 
 import {
@@ -13,7 +14,7 @@ const rows: DnsQuery[] = [
   { id: 1, time_ms: 100, client: "192.168.1.2", domain: "another.org", qtype: 65, protocol: "udp" },
 ];
 
-Deno.test("DNS journal filters clients and domain search together", () => {
+test("DNS journal filters clients and domain search together", () => {
   assert.deepEqual(
     filterDnsQueries(rows, "EXAMPLE", "192.168.1.2").map((row) => row.id),
     [3],
@@ -25,7 +26,7 @@ Deno.test("DNS journal filters clients and domain search together", () => {
   assert.equal(filterDnsQueries(rows, "", "").length, 3);
 });
 
-Deno.test("grouping counts all matching queries and distinct clients", () => {
+test("grouping counts all matching queries and distinct clients", () => {
   const grouped = groupDnsQueries(rows);
   assert.equal(grouped.length, 2);
   assert.equal(grouped[0].count, 2);
@@ -34,7 +35,7 @@ Deno.test("grouping counts all matching queries and distinct clients", () => {
   assert.equal(groupDnsQueries(filterDnsQueries(rows, "example", "192.168.1.2"))[0].count, 1);
 });
 
-Deno.test("all unknown DNS record types keep their numeric label", () => {
+test("all unknown DNS record types keep their numeric label", () => {
   assert.equal(dnsQueryType(28), "AAAA");
   assert.equal(dnsQueryType(65), "HTTPS");
   assert.equal(dnsQueryType(65535), "TYPE65535");

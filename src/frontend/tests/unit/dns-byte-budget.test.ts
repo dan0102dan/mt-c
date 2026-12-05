@@ -1,3 +1,4 @@
+import { test } from "bun:test";
 import assert from "node:assert/strict";
 
 import { DNS_HISTORY_MEMORY_LIMIT, MAX_DNS_CAPACITY } from "../../src/modules/settings/dns/data";
@@ -16,7 +17,7 @@ const row = (id: number) => ({
   qtype: 1,
   protocol: "udp",
 });
-Deno.test("byte-derived validation accepts histories past both obsolete row ceilings", () => {
+test("byte-derived validation accepts histories past both obsolete row ceilings", () => {
   const capture = {
     enabled: true,
     memory_limit: DNS_HISTORY_MEMORY_LIMIT,
@@ -31,7 +32,7 @@ Deno.test("byte-derived validation accepts histories past both obsolete row ceil
     parseCaptureState({ ...capture, memory_limit: DNS_HISTORY_MEMORY_LIMIT + 1 }),
   );
 });
-Deno.test("large chunked snapshot and live byte eviction preserve every retained ID", () => {
+test("large chunked snapshot and live byte eviction preserve every retained ID", () => {
   const h = createDnsHistory({ queries: [], capacity: 1, capture: null, clientNames: new Map() });
   const receive = createSnapshotReceiver();
   h.ingest(
