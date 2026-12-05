@@ -1,0 +1,373 @@
+import { strict as assert } from "node:assert";
+
+import type { ServerConfig } from "../../src/modules/config-transfer/adapter";
+import {
+  projectImportDraft,
+  rebaseImportDraft,
+  stageImportDraft,
+} from "../../src/modules/config-transfer/draft";
+import { ImportPlannerSession } from "../../src/modules/config-transfer/import-planner";
+import {
+  copy,
+  exportSnapshot,
+  planImport,
+  type ImportOptions,
+  type Snapshot,
+} from "../../src/modules/config-transfer/model";
+import type { HostsConfig } from "../../src/modules/hosts/hosts-data";
+import { installSvelteRunesMocks } from "../mocks/setup-svelte-runes";
+
+installSvelteRunesMocks();
+const { assertImportApplied, configForApply, decodePortable, snapshotFromServer } =
+  await import("../../src/modules/config-transfer/adapter");
+
+const hosts = (): HostsConfig => ({
+  groups: [
+    {
+      id: "11111111",
+      name: "Telegram",
+      color: "#42bdf9",
+      enable: true,
+      priority: 300,
+      ipv4: "149.154.167.220",
+      ipv6: "",
+      rules: [{ id: "22222222", name: "", type: "domain", rule: "my.telegram.org", enable: true }],
+    },
+  ],
+  subscriptions: [
+    {
+      id: "33333333",
+      name: "Hosts",
+      url: "https://example.org/hosts",
+      enable: true,
+      priority: 100,
+      interval: 86400,
+      lastUpdate: 1700000000,
+      rules: [{ id: "44444444", rule: "example.org", address: "2001:db8::1", enable: false }],
+      overrides: [{ rule: "absent.example.org", address: "192.0.2.1", enable: false }],
+    },
+  ],
+});
+const snapshot = (): Snapshot => ({
+  groups: [],
+  subscriptions: [],
+  profiles: [],
+  settings: {},
+  hosts: hosts(),
+});
+const options = (extra: Partial<ImportOptions> = {}): ImportOptions => {
+  let id = 0xaaaaaa00;
+  return {
+    mode: "merge",
+    selected: new Set(["hosts"]),
+    newId: () => (++id).toString(16),
+    ...extra,
+  };
+};
+const server = (): ServerConfig => ({
+  configVersion: "test",
+  app: {},
+  groups: [],
+  profiles: [],
+  subscriptions: [],
+  hosts: {
+    groups: hosts().groups,
+    subscriptions: hosts().subscriptions.map(({ lastUpdate, ...item }) => ({
+      ...item,
+      last_update: lastUpdate,
+    })),
+  },
+});
+
+Deno.test(
+  "hosts portable export preserves IPv6, all domain addresses and missing-source overrides",
+  () => {
+    const current = snapshot();
+    current.hosts!.subscriptions[0].rules.push({
+      id: "55555555",
+      rule: "example.org",
+      address: "192.0.2.2",
+      enable: true,
+    });
+    const imported = decodePortable(
+      JSON.stringify(exportSnapshot(current, { application: "mt-c" })),
+    );
+    assert.equal(imported.hosts!.subscriptions[0].lastUpdate, 0);
+    assert.equal(imported.hosts!.subscriptions[0].rules.length, 2);
+    assert.deepEqual(
+      imported.hosts!.subscriptions[0].overrides,
+      current.hosts!.subscriptions[0].overrides,
+    );
+    assert.equal(imported.hosts!.groups[0].ipv4, "149.154.167.220");
+    assert.equal("interface" in imported.hosts!.groups[0], false);
+    assert.equal(current.hosts!.subscriptions[0].lastUpdate, 1700000000);
+  },
+);
+
+Deno.test(
+  "older routing-only imports preserve hosts and do not save unrelated hosts drafts",
+  () => {
+    const before = snapshot();
+    const plan = planImport(
+      before,
+      { groups: [] },
+      options({ mode: "replace", selected: new Set(["groups"]) }),
+    );
+    assert.deepEqual(plan.next.hosts, before.hosts);
+    const staged = stageImportDraft(before, before, plan);
+    const draft = copy(plan.next);
+    draft.hosts!.groups[0].ipv4 = "192.0.2.50";
+    assert.deepEqual(projectImportDraft(staged, draft, ["groups"]).hosts, before.hosts);
+    assert.equal(projectImportDraft(staged, draft, ["hosts"]).hosts!.groups[0].ipv4, "192.0.2.50");
+  },
+);
+
+Deno.test("hosts typed patterns survive portable transfer and canonical acknowledgement", () => {
+  const current = snapshot();
+  current.hosts!.groups[0].rules = [
+    { id: "22222221", name: "", type: "domain", rule: "example.org", enable: true },
+    { id: "22222222", name: "", type: "namespace", rule: "example.org", enable: true },
+    { id: "22222223", name: "", type: "wildcard", rule: "*.EXAMPLE.ORG", enable: true },
+    { id: "22222224", name: "", type: "regex", rule: "(?-i)API\\D{1,3}#Example\\.", enable: false },
+  ];
+  const original = copy(current.hosts!.groups[0].rules);
+  const imported = decodePortable(JSON.stringify(exportSnapshot(current, { application: "mt-c" })));
+  assert.deepEqual(imported.hosts!.groups[0].rules, original);
+  const empty = { ...snapshot(), hosts: { groups: [], subscriptions: [] } };
+  const plan = planImport(empty, imported, options());
+  assert.deepEqual(plan.problems, []);
+  assert.deepEqual(plan.next.hosts!.groups[0].rules, original);
+  const payload = configForApply(server(), plan.next);
+  assert.deepEqual(
+    payload.hosts!.groups[0].rules.map(({ type }) => type),
+    ["domain", "namespace", "wildcard", "regex"],
+  );
+  assert.equal(payload.hosts!.groups[0].rules[2].rule, "*.example.org");
+  assert.equal(payload.hosts!.groups[0].rules[3].rule, "(?-i)API\\D{1,3}#Example\\.");
+  const canonical = snapshotFromServer(payload);
+  assert.deepEqual(canonical.hosts!.groups, payload.hosts!.groups);
+  assert.doesNotThrow(() => assertImportApplied(plan.next, payload));
+  const downgraded = copy(payload);
+  downgraded.hosts!.groups[0].rules[1].type = "domain";
+  assert.throws(() => assertImportApplied(plan.next, downgraded));
+});
+
+Deno.test("hosts import keeps, replaces and copies sources with separate child identities", () => {
+  const current = snapshot();
+  const incoming = hosts();
+  incoming.groups[0].ipv4 = "192.0.2.10";
+  const keep = planImport(current, { hosts: incoming }, options());
+  assert.equal(keep.conflicts.length, 1);
+  assert.equal(keep.next.hosts!.groups[0].ipv4, "149.154.167.220");
+  const replace = planImport(
+    current,
+    { hosts: incoming },
+    options({ choices: new Map([["hosts:group:11111111", "replace"]]) }),
+  );
+  assert.equal(replace.next.hosts!.groups[0].ipv4, "192.0.2.10");
+  const copied = planImport(
+    current,
+    { hosts: incoming },
+    options({ choices: new Map([["hosts:group:11111111", "copy"]]) }),
+  );
+  assert.deepEqual(copied.problems, []);
+  assert.equal(copied.next.hosts!.groups.length, 2);
+  assert.equal(copied.next.hosts!.groups[0].rules[0].id, "22222222");
+  assert.notEqual(copied.next.hosts!.groups[0].id, copied.next.hosts!.groups[1].id);
+  assert.notEqual(
+    copied.next.hosts!.groups[0].rules[0].id,
+    copied.next.hosts!.groups[1].rules[0].id,
+  );
+  assert.deepEqual(current, snapshot());
+});
+
+for (const collection of ["groups", "subscriptions"] as const) {
+  Deno.test(
+    `hosts merge allocates stable incoming ${collection} row IDs without changing retained rows`,
+    () => {
+      const current = snapshot();
+      const incoming: HostsConfig = { groups: [], subscriptions: [] };
+      if (collection === "groups") {
+        const item = copy(current.hosts!.groups[0]);
+        item.id = "55555555";
+        item.rules[0].rule = "imported.example";
+        incoming.groups.push(item);
+      } else {
+        const item = copy(current.hosts!.subscriptions[0]);
+        item.id = "55555555";
+        item.url = "https://example.org/another-hosts";
+        item.rules[0].rule = "imported.example";
+        incoming.subscriptions.push(item);
+      }
+      const planner = new ImportPlannerSession(current, { hosts: incoming });
+      const selection = { version: 1, mode: "merge" as const, excluded: [], choices: [] };
+      assert.deepEqual(planner.preview(selection).problems, []);
+      const first = planner.apply(1).next.hosts![collection];
+      assert.equal(first.length, 2);
+      assert.deepEqual(first[0].rules, current.hosts![collection][0].rules);
+      assert.notEqual(first[1].rules[0].id, first[0].rules[0].id);
+      assert.equal(first[1].id, "55555555");
+      assert.equal(first[1].rules[0].rule, "imported.example");
+      planner.preview({ ...selection, version: 2 });
+      assert.equal(planner.apply(2).next.hosts![collection][1].rules[0].id, first[1].rules[0].id);
+      assert.equal(incoming[collection][0].rules[0].id, current.hosts![collection][0].rules[0].id);
+      assert.deepEqual(current, snapshot());
+    },
+  );
+}
+
+Deno.test(
+  "hosts replacing a source repairs collisions with retained sources and preserves its own IDs",
+  () => {
+    const current = snapshot();
+    const retained = copy(current.hosts!.groups[0]);
+    retained.id = "55555555";
+    retained.rules[0].id = "66666666";
+    retained.rules[0].rule = "retained.example";
+    current.hosts!.groups.push(retained);
+    const incoming = hosts();
+    incoming.groups[0].rules.push({
+      id: "66666666",
+      name: "",
+      type: "domain",
+      rule: "imported.example",
+      enable: true,
+    });
+    const plan = planImport(
+      current,
+      { hosts: incoming },
+      options({ choices: new Map([["hosts:group:11111111", "replace"]]) }),
+    );
+    assert.deepEqual(plan.problems, []);
+    assert.equal(plan.next.hosts!.groups[0].id, "11111111");
+    assert.equal(plan.next.hosts!.groups[0].rules[0].id, "22222222");
+    assert.notEqual(plan.next.hosts!.groups[0].rules[1].id, "66666666");
+    assert.deepEqual(plan.next.hosts!.groups[1], retained);
+  },
+);
+
+Deno.test("hosts copying a subscription remaps both root and reused child identities", () => {
+  const current = snapshot();
+  const incoming = hosts();
+  incoming.subscriptions[0].url = "https://example.org/copied-hosts";
+  const plan = planImport(
+    current,
+    { hosts: incoming },
+    options({ choices: new Map([["hosts:subscription:33333333", "copy"]]) }),
+  );
+  assert.deepEqual(plan.problems, []);
+  const subscriptions = plan.next.hosts!.subscriptions;
+  assert.equal(subscriptions.length, 2);
+  assert.equal(subscriptions[0].id, "33333333");
+  assert.equal(subscriptions[0].rules[0].id, "44444444");
+  assert.notEqual(subscriptions[1].id, subscriptions[0].id);
+  assert.notEqual(subscriptions[1].rules[0].id, subscriptions[0].rules[0].id);
+});
+
+Deno.test("explicit empty hosts replace clears only hosts", () => {
+  const current = snapshot();
+  const planner = new ImportPlannerSession(current, { hosts: { groups: [], subscriptions: [] } });
+  planner.preview({ version: 1, mode: "replace", excluded: [], choices: [] });
+  const plan = planner.apply(1);
+  assert.deepEqual(plan.selected, ["hosts"]);
+  assert.deepEqual(plan.next.hosts, { groups: [], subscriptions: [] });
+  assert.equal(
+    plan.changes.filter((change) => change.section === "hosts" && change.kind === "remove").length,
+    2,
+  );
+});
+
+Deno.test("hosts planner respects individual group and subscription selection", () => {
+  const planner = new ImportPlannerSession(
+    { groups: [], subscriptions: [], profiles: [], settings: {} },
+    { hosts: hosts() },
+  );
+  planner.preview({ version: 1, mode: "merge", excluded: ["hosts:1"], choices: [] });
+  const plan = planner.apply(1);
+  assert.equal(plan.next.hosts!.groups.length, 1);
+  assert.equal(plan.next.hosts!.subscriptions.length, 0);
+});
+
+Deno.test("hosts snapshot adapter preserves cache metadata and absent-source overrides", () => {
+  const saved = server();
+  const editor = snapshotFromServer(saved);
+  assert.equal(editor.hosts!.subscriptions[0].lastUpdate, 1700000000);
+  const imported = decodePortable(JSON.stringify(exportSnapshot(editor, { application: "mt-c" })));
+  const plan = planImport(editor, imported, options({ mode: "replace" }));
+  const applied = configForApply(saved, plan.next);
+  assert.equal(applied.hosts!.subscriptions[0].last_update, 1700000000);
+  assert.deepEqual(
+    applied.hosts!.subscriptions[0].overrides,
+    saved.hosts!.subscriptions[0].overrides,
+  );
+  assertImportApplied(plan.next, applied);
+  assert.deepEqual(saved, server());
+});
+
+Deno.test("hosts acknowledgement retains edits made while saving", () => {
+  const submitted = snapshot();
+  const editor = copy(submitted);
+  editor.hosts!.groups[0].ipv4 = "192.0.2.90";
+  const confirmed = copy(submitted);
+  confirmed.hosts!.groups[0].name = "Canonical name";
+  const retained = rebaseImportDraft(submitted, editor, confirmed);
+  assert.equal(retained.hosts!.groups[0].name, "Canonical name");
+  assert.equal(retained.hosts!.groups[0].ipv4, "192.0.2.90");
+  assert.equal(confirmed.hosts!.groups[0].ipv4, "149.154.167.220");
+});
+
+Deno.test(
+  "hosts acknowledgement accepts canonical exceptions and rejects a lost disabled pair",
+  () => {
+    const expected = snapshot();
+    const canonical = configForApply(server(), expected);
+    canonical.hosts!.subscriptions[0].overrides!.push({
+      rule: "example.org",
+      address: "2001:db8::1",
+      enable: false,
+    });
+    canonical.hosts!.subscriptions[0].overrides!.reverse();
+    assertImportApplied(expected, canonical);
+    canonical.hosts!.subscriptions[0].rules[0].enable = true;
+    assert.throws(() => assertImportApplied(expected, canonical), /not confirmed/);
+
+    const noExceptions = snapshot();
+    noExceptions.hosts!.subscriptions[0].rules[0].enable = true;
+    delete noExceptions.hosts!.subscriptions[0].overrides;
+    const acknowledged = configForApply(server(), noExceptions);
+    acknowledged.hosts!.subscriptions[0].overrides = [];
+    assertImportApplied(noExceptions, acknowledged);
+  },
+);
+
+Deno.test("hosts acknowledgement treats libc and browser IPv4-mapped IPv6 formats equally", () => {
+  const expected = snapshot();
+  expected.hosts!.groups[0].ipv6 = "::ffff:c000:201";
+  expected.hosts!.subscriptions[0].rules[0].address = "::ffff:c000:201";
+  const canonical = configForApply(server(), expected);
+  canonical.hosts!.groups[0].ipv6 = "::ffff:192.0.2.1";
+  canonical.hosts!.subscriptions[0].rules[0].address = "::ffff:192.0.2.1";
+  canonical.hosts!.subscriptions[0].overrides!.push({
+    rule: "example.org",
+    address: "::ffff:192.0.2.1",
+    enable: false,
+  });
+  assertImportApplied(expected, canonical);
+});
+
+Deno.test(
+  "a partial Hosts editor preserves drafts when the other collection has not loaded",
+  () => {
+    const saved = server();
+    const groups = hosts().groups;
+    groups[0].name = "Unsaved local edit";
+    const editor = snapshotFromServer(saved, { hosts: { groups } });
+    assert.equal(editor.hosts!.groups[0].name, "Unsaved local edit");
+    assert.deepEqual(editor.hosts!.subscriptions, hosts().subscriptions);
+    const expected = snapshotFromServer(saved);
+    const retained = rebaseImportDraft(expected, editor, expected, editor);
+    assert.equal(retained.hosts!.groups[0].name, "Unsaved local edit");
+    assert.deepEqual(retained.hosts!.subscriptions, hosts().subscriptions);
+    assert.equal(saved.hosts!.groups[0].name, "Telegram");
+  },
+);

@@ -1,4 +1,11 @@
 import type { Group, Profile, Subscription } from "../../types";
+import {
+  decodeHostsConfig,
+  hostsValidationError,
+  type HostGroup,
+  type HostsConfig,
+  type HostSubscription,
+} from "../hosts/hosts-data";
 import { profileError } from "../settings/profiles-data";
 import { webSettings } from "./web-settings";
 
@@ -18,14 +25,21 @@ export type SubscriptionDefinition = Pick<
   | "interval"
 > & { overrides?: RuleOverride[] };
 export type ProfileDefinition = Omit<Profile, "usage">;
-export type Section = "groups" | "subscriptions" | "profiles" | "settings";
-export const sections: readonly Section[] = ["groups", "subscriptions", "profiles", "settings"];
+export type Section = "groups" | "subscriptions" | "profiles" | "hosts" | "settings";
+export const sections: readonly Section[] = [
+  "groups",
+  "subscriptions",
+  "profiles",
+  "hosts",
+  "settings",
+];
 export type Collections = {
   groups: Group[];
   subscriptions: SubscriptionDefinition[];
   profiles: ProfileDefinition[];
 };
-export type Snapshot = Collections & { settings: Settings };
+export type Snapshot = Collections & { settings: Settings; hosts?: HostsConfig };
+export type ImportCollection = keyof Collections | "hosts";
 export type PortableConfig = Partial<Snapshot> & {
   format?: "mt-c-config";
   schemaVersion?: 1;
@@ -83,8 +97,77 @@ export function exportSnapshot(
       interfaces: [...interfaces],
       on_unavailable,
     })),
+    ...(snapshot.hosts ? { hosts: portableHosts(snapshot.hosts) } : {}),
     ...(Object.keys(settings).length ? { settings: copy(settings) } : {}),
   };
+}
+
+export function portableHosts(config: HostsConfig): HostsConfig {
+  return {
+    groups: copy(config.groups),
+    subscriptions: config.subscriptions.map((item) => ({ ...copy(item), lastUpdate: 0 })),
+  };
+}
+
+export type HostsImportItem = {
+  id: string;
+  name: string;
+  kind: "group" | "subscription";
+  value: HostGroup | HostSubscription;
+};
+
+export function hostsImportItems(config?: HostsConfig): HostsImportItem[] {
+  if (!config) return [];
+  const data = portableHosts(config);
+  return [
+    ...data.groups.map((value) => ({
+      id: `group:${value.id}`,
+      name: value.name,
+      kind: "group" as const,
+      value,
+    })),
+    ...data.subscriptions.map((value) => ({
+      id: `subscription:${value.id}`,
+      name: value.name,
+      kind: "subscription" as const,
+      value,
+    })),
+  ];
+}
+
+export function selectedHosts(
+  config: HostsConfig | undefined,
+  excluded: ReadonlySet<string>,
+): HostsConfig | undefined {
+  if (!config) return;
+  return {
+    groups: config.groups.filter((_, index) => !excluded.has(`hosts:${index}`)),
+    subscriptions: config.subscriptions.filter(
+      (_, index) => !excluded.has(`hosts:${config.groups.length + index}`),
+    ),
+  };
+}
+
+function hostsItemId(item: HostsImportItem): string {
+  return item.id.includes(":") ? item.id.slice(item.id.indexOf(":") + 1) : item.id;
+}
+
+function hostsFromImportItems(
+  items: HostsImportItem[],
+  newId: ImportOptions["newId"],
+): HostsConfig {
+  const result: HostsConfig = { groups: [], subscriptions: [] };
+  for (const item of items) {
+    const value = copy(item.value);
+    const id = hostsItemId(item);
+    if (id !== value.id) {
+      value.id = id;
+      for (const rule of value.rules) rule.id = newId("hosts", `rule:${id}:${rule.id}`);
+    }
+    if (item.kind === "group") result.groups.push(value as HostGroup);
+    else result.subscriptions.push(value as HostSubscription);
+  }
+  return result;
 }
 
 export function copy<T>(value: T): T {
@@ -159,7 +242,7 @@ export type Change = {
   kind: "add" | "update" | "remove" | "unchanged";
   fields: FieldChange[];
 };
-export type Conflict = { section: keyof Collections; id: string; name: string };
+export type Conflict = { section: ImportCollection; id: string; name: string };
 export type Choice = "keep" | "replace" | "copy";
 export type ImportOptions = {
   mode: "merge" | "replace";
@@ -169,7 +252,7 @@ export type ImportOptions = {
   policyId?: string;
   /** IDs are allocated by the import session, not on every reactive preview.
    * Rule identities use `rule:<group ID>:<rule ID>:<occurrence>` in groups. */
-  newId: (section: keyof Collections, originalId: string) => string;
+  newId: (section: ImportCollection, originalId: string) => string;
 };
 export type ImportPlan = {
   baseline: string;
@@ -180,11 +263,11 @@ export type ImportPlan = {
   problems: string[];
   includedDependencies: string[];
 };
-export const conflictKey = (section: keyof Collections, id: string) => `${section}:${id}`;
+export const conflictKey = (section: ImportCollection, id: string) => `${section}:${id}`;
 
 function avoidImportedRuleIdCollisions(
-  current: Group[],
-  next: Group[],
+  current: { id: string; rules: { id: string }[] }[],
+  next: { id: string; rules: { id: string }[] }[],
   acceptedIds: ReadonlySet<string>,
   newId: ImportOptions["newId"],
   problems: string[],
@@ -247,7 +330,8 @@ function changedFields(before: object, after: object): FieldChange[] {
 
 /** These spellings describe the same backend values. Keep raw editor/export
  * data untouched while avoiding conflicts with older portable files. */
-export function comparableItem(section: keyof Collections, item: object): object {
+export function comparableItem(section: ImportCollection, item: object): object {
+  if (section === "hosts") return item;
   if (section === "groups") {
     const group = item as Group;
     return {
@@ -318,6 +402,25 @@ export function diffSnapshots(before: Snapshot, after: Snapshot): Change[] {
       changes.push({ section, id: item.id, name: item.name, kind: "remove", fields: [] });
     }
   }
+  const previousHosts = new Map(
+    hostsImportItems(before.hosts).map((item, index) => [item.id, { item, index }]),
+  );
+  for (const [index, item] of hostsImportItems(after.hosts).entries()) {
+    const old = previousHosts.get(item.id);
+    const fields = old ? changedFields(old.item, item) : [];
+    if (old && old.index !== index)
+      fields.push({ field: "position", before: old.index, after: index });
+    changes.push({
+      section: "hosts",
+      id: item.id,
+      name: item.name,
+      kind: old ? (fields.length ? "update" : "unchanged") : "add",
+      fields,
+    });
+    previousHosts.delete(item.id);
+  }
+  for (const { item } of previousHosts.values())
+    changes.push({ section: "hosts", id: item.id, name: item.name, kind: "remove", fields: [] });
   for (const field of changedSettings(before.settings, after.settings)) {
     changes.push({
       section: "settings",
@@ -346,6 +449,7 @@ export function planImport(
   const includedDependencies = new Set<string>();
   const profileIds = new Map<string, string>();
   const acceptedGroupIds = new Set<string>();
+  const acceptedHostsIds = new Set<string>();
   const selectedRouteIds = { groups: new Set<string>(), subscriptions: new Set<string>() };
   const definitionIds = new Set<string>();
   const remap = (name: string) => options.interfaceMap?.get(name) ?? name;
@@ -361,7 +465,7 @@ export function planImport(
   }
 
   function merge<T extends { id: string; name: string }>(
-    section: keyof Collections,
+    section: ImportCollection,
     previous: T[],
     imported: T[],
     replaceSection: boolean,
@@ -381,6 +485,7 @@ export function planImport(
       if (index < 0) {
         result.push(item);
         if (section === "groups") acceptedGroupIds.add(item.id);
+        if (section === "hosts") acceptedHostsIds.add(item.id);
       } else if (
         fingerprint(comparableItem(section, result[index])) !==
         fingerprint(comparableItem(section, item))
@@ -390,6 +495,7 @@ export function planImport(
         if (choice === "replace") {
           result[index] = item;
           if (section === "groups") acceptedGroupIds.add(item.id);
+          if (section === "hosts") acceptedHostsIds.add(item.id);
         }
         if (choice === "copy") {
           const oldId = item.id;
@@ -403,9 +509,11 @@ export function planImport(
           if (section === "profiles") profileIds.set(oldId, item.id);
           result.push(item);
           if (section === "groups") acceptedGroupIds.add(item.id);
+          if (section === "hosts") acceptedHostsIds.add(item.id);
         }
       }
-      if (section !== "profiles") selectedRouteIds[section].add(item.id);
+      if (section === "groups" || section === "subscriptions")
+        selectedRouteIds[section].add(item.id);
     }
     return result;
   }
@@ -459,6 +567,39 @@ export function planImport(
         options.mode === "replace",
       );
     }
+  }
+  if (selected("hosts")) {
+    const items = merge(
+      "hosts",
+      hostsImportItems(current.hosts),
+      hostsImportItems(incoming.hosts),
+      options.mode === "replace",
+    );
+    next.hosts = hostsFromImportItems(items, options.newId);
+    for (const kind of ["group", "subscription"] as const) {
+      const collection = kind === "group" ? "groups" : "subscriptions";
+      const accepted = new Set(
+        items
+          .filter((item) => item.kind === kind && acceptedHostsIds.has(item.id))
+          .map(hostsItemId),
+      );
+      // The reused editor tracker owns one identity map for each collection.
+      // Keep existing rows stable and repair only accepted incoming collisions.
+      avoidImportedRuleIdCollisions(
+        current.hosts?.[collection] ?? [],
+        next.hosts[collection],
+        accepted,
+        (_, originalId) => options.newId("hosts", `${kind}:${originalId}`),
+        problems,
+      );
+    }
+    try {
+      decodeHostsConfig(next.hosts);
+    } catch {
+      problems.push("Duplicate or invalid hosts identifiers");
+    }
+    const error = hostsValidationError(next.hosts);
+    if (error) problems.push(error);
   }
   // A partial file may reference a definition supplied only by the editor.
   // Follow the resolved keep/replace/copy result, so a discarded incoming

@@ -155,6 +155,17 @@ static bool settings_fields_supported(const cJSON *existing, const cJSON *reques
  * and URL. An explicit empty array means reset. The web client therefore
  * sends a small metadata-only request even with very large subscriptions. */
 static bool inherit_cached_subscriptions(cJSON *candidate, const cJSON *current) {
+    /* Older clients know only routing. Omitting this newer section must not
+     * delete independent domain addresses while importing their settings. */
+    if (!cJSON_GetObjectItemCaseSensitive(candidate, "hosts")) {
+        const cJSON *previous_hosts = cJSON_GetObjectItemCaseSensitive(current, "hosts");
+        if (previous_hosts) {
+            cJSON *hosts = cJSON_Duplicate(previous_hosts, 1);
+            if (!hosts || !cJSON_AddItemToObject(candidate, "hosts", hosts)) {
+                cJSON_Delete(hosts); return false;
+            }
+        }
+    }
     cJSON *next = cJSON_GetObjectItemCaseSensitive(candidate, "subscriptions");
     const cJSON *before = cJSON_GetObjectItemCaseSensitive(current, "subscriptions");
     if (!cJSON_IsArray(next) || !cJSON_IsArray(before)) return false;

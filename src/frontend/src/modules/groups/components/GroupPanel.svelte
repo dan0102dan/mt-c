@@ -1,6 +1,6 @@
 <script lang="ts">
   import { Collapsible } from "bits-ui";
-  import { createEventDispatcher, getContext, onMount, tick, untrack } from "svelte";
+  import { createEventDispatcher, getContext, onMount, tick, untrack, type Snippet } from "svelte";
 
   import Button from "../../../components/ui/Button.svelte";
   import DropdownMenu from "../../../components/ui/DropdownMenu.svelte";
@@ -34,6 +34,10 @@
   import { type SortDirection, type SortField } from "../../../utils/rule-sorter";
 
   type Props = {
+    destination?: Snippet;
+    ruleTypes?: { value: string; label: string }[];
+    groupScope?: string;
+    ruleScope?: string;
     group_index: number;
     active?: boolean;
     ruleEstimate: number;
@@ -44,6 +48,10 @@
   };
 
   let {
+    destination,
+    ruleTypes,
+    groupScope = "group",
+    ruleScope = "rule",
     group_index,
     active = true,
     ruleEstimate,
@@ -267,7 +275,7 @@
         color: group.color,
         count: group.rules.length,
       } as GroupDnD,
-      scope: "group",
+      scope: groupScope,
       handle: ".group-grip",
       effects: { effectAllowed: "move", dropEffect: "move" },
       dragImage: (node) =>
@@ -285,7 +293,7 @@
         data-group-index={group_index}
         use:droppable={{
           data: { rule_id: "", rule_index: 0, group_id: group.id, group_index },
-          scope: "rule",
+          scope: ruleScope,
           canDrop: (src) => src.group_id !== group.id || src.rule_index !== 0,
           onDrop: (source) =>
             store.changeRuleIndex(source.group_index, source.rule_index, group_index, 0),
@@ -350,7 +358,11 @@
         </div>
 
         <div class="group-actions">
-          <RouteSelect bind:interface={group.interface} bind:profile={group.profile} />
+          {#if destination}
+            {@render destination()}
+          {:else}
+            <RouteSelect bind:interface={group.interface} bind:profile={group.profile} />
+          {/if}
 
           <Tooltip value={t(group.enable ? "Disable Group" : "Enable Group")}>
             <Switch class="enable-group" bind:checked={group.enable} />
@@ -504,6 +516,8 @@
                       {@const originalIndex = originalIndexAt(index)}
                       {@const rule = group.rules[originalIndex]}
                       <RuleRow
+                        {ruleTypes}
+                        dragScope={ruleScope}
                         key={rule.id}
                         bind:rule={group.rules[originalIndex]}
                         rule_index={originalIndex}

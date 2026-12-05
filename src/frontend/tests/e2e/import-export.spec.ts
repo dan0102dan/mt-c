@@ -51,6 +51,13 @@ async function showPage(page: Page, name: string) {
   await expect(menu).toBeAttached();
   if ((await menu.isVisible()) && (await menu.getAttribute("aria-expanded")) !== "true")
     await menu.click();
+  if (["Groups", "Subscriptions", "Группы", "Подписки"].includes(name))
+    await page
+      .getByRole("tab", {
+        name: name === "Группы" || name === "Подписки" ? "Маршрутизация" : "Routing",
+        exact: true,
+      })
+      .click();
   await page.getByRole("tab", { name, exact: true }).click();
 }
 
@@ -465,7 +472,7 @@ test.describe("Import/Export", () => {
     const dialog = await openTransfer(page, { groups: [makeGroup("55667788", "Imported")] });
     await dialog.getByRole("button", { name: "Import", exact: true }).click();
     await expect(dialog).toHaveCount(0);
-    await expect(page.locator(".group-list")).toBeVisible();
+    await expect(page.locator(".groups-page .group-list")).toBeVisible();
     await expectInputValues(page.locator("input.group-name"), ["Unsaved name", "Imported"]);
     await expect(page.locator(".rule .name input")).toHaveValue("Unsaved rule");
     expect(serverGroups[0].name).toBe("Existing");
@@ -541,7 +548,7 @@ test.describe("Import/Export", () => {
     await page.getByRole("option", { name: "Create a copy", exact: true }).click();
     await dialog.getByRole("button", { name: "Import", exact: true }).click();
     await expect(dialog).toHaveCount(0);
-    await expect(page.locator(".group-list")).toBeVisible();
+    await expect(page.locator(".groups-page .group-list")).toBeVisible();
     expect(serverGroups).toHaveLength(1);
     expect(applied).toBe(0);
     const pendingExport = page.waitForEvent("download");
@@ -615,7 +622,7 @@ test.describe("Import/Export", () => {
     });
     await dialog.getByRole("button", { name: "Import", exact: true }).click();
     await expect(dialog).toHaveCount(0);
-    await expect(page.locator(".subscription-list")).toBeVisible();
+    await expect(page.locator(".subscription-list:visible")).toBeVisible();
     await expectInputValues(page.locator(".subscription-name"), [
       "Unsaved subscription",
       "Imported subscription",
@@ -699,7 +706,7 @@ test.describe("Import/Export", () => {
 
     serverGroups = [];
     await page.reload();
-    await page.getByRole("tab", { name: "Groups", exact: true }).click();
+    await showPage(page, "Groups");
     const dialog = await openTransfer(page, payload);
     await expect(dialog.getByRole("button", { name: "Import", exact: true })).toBeEnabled();
     await dialog.getByRole("tab", { name: "Settings", exact: true }).click();
@@ -882,7 +889,7 @@ test.describe("Import/Export", () => {
       expect(payload.config.app.logLevel).toBe("info");
       expect(payload.config.profiles).toHaveLength(source === "settings" ? 1 : 0);
       await expect(dialog).toHaveCount(0);
-      await page.getByRole("tab", { name: "Groups", exact: true }).click();
+      await showPage(page, "Groups");
       await expect(page.locator("input.group-name")).toHaveValue("Unsaved name");
     });
   }

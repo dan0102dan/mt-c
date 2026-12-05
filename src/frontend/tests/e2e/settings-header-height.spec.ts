@@ -258,9 +258,20 @@ for (const width of [390, 1280]) {
       await page.setViewportSize({ width, height: 844 });
       await page.emulateMedia({ reducedMotion: "no-preference" });
       await setup(page, dnsUrl, "en");
+      // Remember the target collection before measuring one main-tab change.
+      // Settings -> Routing (Groups) -> Subscriptions is two transitions:
+      // the intermediate Groups toolbar already changes the shared icon mode
+      // to Add, so the following Add -> Add switch has no morph to measure.
+      for (const name of ["Routing", section, "Settings"]) {
+        if (name !== section) {
+          const menu = page.getByRole("button", { name: "Open menu", exact: true });
+          if (await menu.isVisible()) await menu.click();
+        }
+        await page.getByRole("tab", { name, exact: true }).click();
+      }
       await page.getByRole("tab", { name: "DNS queries", exact: true }).click();
       const activeRow = page.locator(
-        '.app-tab-content[data-state="active"] .page-controls-actions',
+        '.app-tab-content[data-state="active"] .page-controls-actions:visible',
       );
       await expect(
         activeRow.getByRole("button", { name: "Start recording", exact: true }),
@@ -282,9 +293,11 @@ for (const width of [390, 1280]) {
             const until = performance.now() + 450;
             while (performance.now() < until) {
               await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-              const row = document.querySelector(
-                '.app-tab-content[data-state="active"] .page-controls-actions',
-              )!;
+              const row = Array.from(
+                document.querySelectorAll<HTMLElement>(
+                  '.app-tab-content[data-state="active"] .page-controls-actions',
+                ),
+              ).find((element) => element.getClientRects().length > 0)!;
               frames.push({
                 positions: Array.from(
                   row.querySelectorAll("button"),
@@ -299,7 +312,9 @@ for (const width of [390, 1280]) {
             }
             return frames;
           }),
-          page.getByRole("tab", { name, exact: true }).click(),
+          page
+            .getByRole("tab", { name: name === "Settings" ? "Settings" : "Routing", exact: true })
+            .click(),
         ]);
         for (const frame of frames) {
           expect(frame.count).toBe(4);
@@ -311,6 +326,19 @@ for (const width of [390, 1280]) {
         // The same pair of rounded bars changes width, instead of swapping a path and a dot.
         expect(frames.some((frame) => frame.barWidth > 4.1 && frame.barWidth < 9.9)).toBe(true);
         expect(frames.at(-1)!.barWidth).toBeCloseTo(name === "Settings" ? 4 : 10, 1);
+        // The mobile menu closes on selection; check the selected trigger
+        // without requiring it to remain visible, then verify the visible mini-tab.
+        const selectedTop = page.locator('main nav [data-tabs-trigger][data-state="active"]');
+        await expect(selectedTop).toHaveText(name === "Settings" ? "Settings" : "Routing");
+        await expect(selectedTop).toHaveAttribute("aria-selected", "true");
+        if (width <= 700)
+          await expect(page.locator(".mobile-dropdown-btn")).toHaveAttribute(
+            "aria-expanded",
+            "false",
+          );
+        await expect(
+          page.getByRole("tab", { name: name === "Settings" ? "DNS queries" : name, exact: true }),
+        ).toHaveAttribute("aria-selected", "true");
       }
 
       await switchSection(section);

@@ -160,13 +160,13 @@ test("create profiles in Settings, select one in groups and subscriptions, save 
   await create(page);
   expect(state.profiles).toHaveLength(1);
   expect(state.profiles[0].interfaces).toEqual(["tun0", "tun1", "tun2"]);
-  await page.getByRole("tab", { name: "Groups", exact: true }).click();
+  await navigate(page, "Groups");
   await page.locator(".group-header").locator('[data-select-trigger][aria-label="Route"]').click();
   await page.getByRole("option", { name: "VPN with fallback", exact: true }).click();
   await page.locator("#save-changes").click();
   await expect.poll(() => state.groups[0].profile).toBe(state.profiles[0].id);
   expect(state.groups[0].interface).toBe("tun0");
-  await page.getByRole("tab", { name: "Subscriptions", exact: true }).click();
+  await navigate(page, "Subscriptions");
   await page
     .locator(".subscription-actions")
     .locator('[data-select-trigger][aria-label="Route"]')
@@ -204,7 +204,7 @@ test("reorder profile changes compatibility primary; direct selection clears pro
   await expect(page.locator("#save-settings")).toBeDisabled();
   expect(state.groups[0].interface).toBe("tun1");
   expect(state.subscriptions[0].interface).toBe("tun1");
-  await page.getByRole("tab", { name: "Groups", exact: true }).click();
+  await navigate(page, "Groups");
   await page.locator(".group-header").locator('[data-select-trigger][aria-label="Route"]').click();
   await page.getByRole("option", { name: "blackhole", exact: true }).click();
   await page.locator("#save-changes").click();
@@ -219,7 +219,7 @@ test("draft survives tab navigation without a footer; invalid empty chain cannot
   await page.goto("/");
   await create(page);
   await page.getByLabel("Profile name", { exact: true }).fill("Unsaved rename");
-  await page.getByRole("tab", { name: "Groups", exact: true }).click();
+  await navigate(page, "Groups");
   await openSettings(page);
   await expect(page.getByLabel("Profile name", { exact: true })).toHaveValue("Unsaved rename");
   await expect(page.getByRole("button", { name: "Cancel", exact: true })).toHaveCount(0);
@@ -435,9 +435,9 @@ test("page controls and first cards stay aligned when switching tabs", async ({ 
     ["Settings", ".profiles-settings .profile"],
     ["Groups", ".group-wrapper:not(.is-hidden) .group"],
   ] as const) {
-    await page.getByRole("tab", { name: tab, exact: true }).click();
+    await navigate(page, tab);
     const active = page.locator('.app-tab-content[data-state="active"]');
-    const toolbar = active.locator(".page-controls");
+    const toolbar = active.locator(".page-controls:visible");
     const card = active.locator(cardSelector).first();
     await expect(toolbar).toBeVisible();
     await expect(card).toBeVisible();
@@ -505,6 +505,13 @@ async function navigate(page: Page, name: string) {
   const menu = page.locator(".mobile-dropdown-btn");
   if ((await menu.isVisible()) && (await menu.getAttribute("aria-expanded")) !== "true")
     await menu.click();
+  if (["Groups", "Subscriptions", "Группы", "Подписки"].includes(name))
+    await page
+      .getByRole("tab", {
+        name: name === "Группы" || name === "Подписки" ? "Маршрутизация" : "Routing",
+        exact: true,
+      })
+      .click();
   await page.getByRole("tab", { name, exact: true }).click();
 }
 

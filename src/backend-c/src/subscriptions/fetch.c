@@ -14,6 +14,28 @@ void mt_sub_fetch_global_init(void) { curl_global_init(CURL_GLOBAL_DEFAULT); }
 
 void mt_sub_fetch_global_cleanup(void) { curl_global_cleanup(); }
 
+mt_err_t mt_sub_fetch_hosts_url(const char *url, char **out) {
+    if (!url || !out) { return MT_ERR_INVAL; }
+    *out = strdup(url);
+    if (!*out) { return MT_ERR_NOMEM; }
+    char *path = NULL;
+    static const char https[] = "https://github.com/", http[] = "http://github.com/";
+    if (!strncasecmp(*out, https, sizeof(https) - 1)) { path = *out + sizeof(https) - 1; }
+    else if (!strncasecmp(*out, http, sizeof(http) - 1)) { path = *out + sizeof(http) - 1; }
+    if (!path || !*path) { return MT_OK; }
+    char *owner_end = strchr(path, '/');
+    if (!owner_end || owner_end == path) { return MT_OK; }
+    char *repo = owner_end + 1, *repo_end = strchr(repo, '/');
+    if (!repo_end || repo_end == repo || strncmp(repo_end, "/blob/", 6) || !repo_end[6]) { return MT_OK; }
+    const char *suffix = strpbrk(path, "?#");
+    if (suffix && suffix <= repo_end + 6) { return MT_OK; }
+    /* Keep the complete ref/path suffix, including branches containing '/'.
+     * Redirect handling and HTTP(S)-only validation stay in the shared fetch. */
+    memcpy(repo_end + 1, "raw", 3);
+    memmove(repo_end + 4, repo_end + 5, strlen(repo_end + 5) + 1);
+    return MT_OK;
+}
+
 static bool url_is_supported(const char *url) {
     CURLU *cu = curl_url();
     if (!cu) { return false; }

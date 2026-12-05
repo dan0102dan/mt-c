@@ -15,6 +15,7 @@ import {
   withPriorityDefault,
 } from "../src/utils/priority.ts";
 import { registerMockDnsRoutes } from "./dns-mock.ts";
+import { registerMockHostsRoutes } from "./hosts-mock.ts";
 import { registerMockPolicyRoutes } from "./keenetic-policy-mock.ts";
 import { registerMockLogRoutes } from "./logs-mock.ts";
 import { registerMockSettingsRoutes } from "./settings-mock.ts";
@@ -74,7 +75,7 @@ const SUBSCRIPTIONS: Subscription[] = [
 
 const PORT = Number(Deno.env.get("MOCK_PORT") ?? 6969);
 const STATIC_TOKEN = "magitrickle_mock_token_2026";
-const AUTH_ENABLED = true;
+const AUTH_ENABLED = Deno.env.get("MOCK_AUTH_ENABLED") !== "false";
 
 const app = new Hono();
 
@@ -97,6 +98,7 @@ app.use(`${API_BASE}/*`, async (c, next) => {
 });
 
 registerMockDnsRoutes(app);
+const mockHosts = registerMockHostsRoutes(app);
 
 app.get(`${API_BASE}/auth`, async (c) => {
   return c.json({ enabled: mockAuthEnabled() }, 200);
@@ -395,11 +397,19 @@ function mockAuthEnabled() {
   return !!auth && typeof auth === "object" && !Array.isArray(auth) && auth.enabled === true;
 }
 function mockConfig(): ServerConfig {
+  const hosts = mockHosts.get();
   return {
     configVersion: "0.8.5",
     app: structuredClone(appSettings),
     groups: structuredClone(DATA.groups),
     profiles: structuredClone(PROFILES),
+    hosts: {
+      groups: hosts.groups,
+      subscriptions: hosts.subscriptions.map(({ lastUpdate, ...item }) => ({
+        ...item,
+        last_update: lastUpdate,
+      })),
+    },
     subscriptions: SUBSCRIPTIONS.map(({ fetchInterface, ...sub }) => ({
       ...structuredClone(sub),
       ...(fetchInterface ? { fetch_interface: fetchInterface } : {}),
@@ -436,6 +446,15 @@ function applyMockConfig(value: unknown) {
   )
     throw new Error("missing profile");
   const before = new Map(SUBSCRIPTIONS.map((sub) => [sub.id, sub]));
+  const hosts = candidate.hosts
+    ? mockHosts.prepare({
+        groups: candidate.hosts.groups,
+        subscriptions: candidate.hosts.subscriptions.map(({ last_update, ...item }) => ({
+          ...item,
+          lastUpdate: last_update ?? 0,
+        })),
+      })
+    : mockHosts.get();
   const subscriptions = candidate.subscriptions.map((sub) => {
     const cached = before.get(sub.id);
     const retained = cached?.url === sub.url ? cached : undefined;
@@ -453,6 +472,7 @@ function applyMockConfig(value: unknown) {
   DATA.groups = structuredClone(candidate.groups);
   SUBSCRIPTIONS.splice(0, SUBSCRIPTIONS.length, ...subscriptions);
   appSettings = structuredClone(candidate.app);
+  mockHosts.replace(hosts);
 }
 app.get(`${API_BASE}/system/config/snapshot`, (c) =>
   c.json({ revision: mockRevision(), config: mockConfig() }),

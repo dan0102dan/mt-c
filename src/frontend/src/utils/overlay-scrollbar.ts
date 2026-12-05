@@ -110,21 +110,22 @@ export const initOverlayScrollbar = (options: OverlayScrollbarOptions = {}) => {
   const resizeObserver = new ResizeObserver(() => update());
   resizeObserver.observe(document.documentElement);
 
+  const firstVisible = (selector: string) =>
+    Array.from(document.querySelectorAll<HTMLElement>(selector)).find((candidate) => {
+      const style = window.getComputedStyle(candidate);
+      if (style.display === "none" || style.visibility === "hidden") return false;
+      const rect = candidate.getBoundingClientRect();
+      return rect.height > 0 && rect.width > 0;
+    }) ?? null;
+
   const resolveTarget = () => {
     if (!options.targetSelector) return;
 
-    const targets = Array.from(document.querySelectorAll<HTMLElement>(options.targetSelector));
-    const target =
-      targets.find((candidate) => {
-        const style = window.getComputedStyle(candidate);
-        if (style.display === "none" || style.visibility === "hidden") return false;
-        const rect = candidate.getBoundingClientRect();
-        return rect.height > 0 && rect.width > 0;
-      }) ?? null;
+    const target = firstVisible(options.targetSelector);
 
-    const header = options.headerSelector
-      ? document.querySelector<HTMLElement>(options.headerSelector)
-      : null;
+    // Nested tabs retain inactive toolbars in the active top-level panel.
+    // Resolve the visible header just as we resolve the visible collection.
+    const header = options.headerSelector ? firstVisible(options.headerSelector) : null;
     if (target !== state.targetElement || header !== state.headerElement) {
       if (state.targetElement) resizeObserver.unobserve(state.targetElement);
       if (state.headerElement) resizeObserver.unobserve(state.headerElement);

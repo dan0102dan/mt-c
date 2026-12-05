@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { getContext, tick } from "svelte";
+  import { getContext, tick, type Snippet } from "svelte";
 
   import Select from "../../../components/ui/Select.svelte";
   import Switch from "../../../components/ui/Switch.svelte";
@@ -11,13 +11,24 @@
   import { subscriptionRulePattern } from "../../../utils/subscription-pattern";
 
   type Props = {
+    ruleTypeCell?: Snippet<[SubscriptionRule]>;
+    typeColumnLabel?: string;
+    address?: string;
     rule: SubscriptionRule;
     rule_index: number;
     subscription_index: number;
     [key: string]: any;
   };
 
-  let { rule = $bindable(), rule_index, subscription_index, ...rest }: Props = $props();
+  let {
+    rule = $bindable(),
+    rule_index,
+    subscription_index,
+    ruleTypeCell,
+    typeColumnLabel,
+    address,
+    ...rest
+  }: Props = $props();
   const store = getContext<SubscriptionsStore>(SUBSCRIPTIONS_STORE_CONTEXT);
   if (!store) {
     throw new Error("SubscriptionsStore context is missing");
@@ -42,7 +53,7 @@
   data-subscription-index={subscription_index}
   {...rest}
 >
-  <div class="subscription-rule-row">
+  <div class="subscription-rule-row" class:has-address={address !== undefined}>
     <div class="subscription-rule-number">{rule_index + 1}</div>
     <div class="subscription-rule-pattern">
       <div class="label">{t("Pattern")}</div>
@@ -51,14 +62,24 @@
       </div>
     </div>
     <div class="subscription-rule-type">
-      <div class="label">{t("Type")}</div>
-      <Select
-        options={RULE_TYPES}
-        bind:selected={rule.type}
-        onValueChange={handleTypeChange}
-        invalid={patternInvalid}
-      />
+      <div class="label">{typeColumnLabel ?? t("Type")}</div>
+      {#if ruleTypeCell}
+        {@render ruleTypeCell(rule)}
+      {:else}
+        <Select
+          options={RULE_TYPES}
+          bind:selected={rule.type}
+          onValueChange={handleTypeChange}
+          invalid={patternInvalid}
+        />
+      {/if}
     </div>
+    {#if address !== undefined}
+      <div class="subscription-rule-address">
+        <div class="label">{t("IP address")}</div>
+        <span class="host-rule-address" title={address}>{address}</span>
+      </div>
+    {/if}
     <div class="subscription-rule-actions">
       <Tooltip value={t(rule.enable ? "Disable Rule" : "Enable Rule")}>
         <Switch bind:checked={rule.enable} />
@@ -74,7 +95,7 @@
 
   .subscription-rule-row {
     display: grid;
-    grid-template-columns: 2.5rem 5.5fr 1fr 0.6fr;
+    grid-template-columns: var(--subscription-rules-columns, 2.5rem 5.5fr 1fr 0.6fr);
     gap: 0.5rem;
     padding: 0.1rem 0;
     background: inherit;
@@ -98,6 +119,15 @@
   .subscription-rule-actions {
     grid-column: 4;
   }
+  .subscription-rule-address {
+    grid-column: 4;
+  }
+  .has-address {
+    font-size: 1rem;
+  }
+  .has-address .subscription-rule-actions {
+    grid-column: 5;
+  }
 
   .subscription-rule-value {
     border: none;
@@ -118,6 +148,7 @@
 
   .subscription-rule-type,
   .subscription-rule-pattern,
+  .subscription-rule-address,
   .subscription-rule-actions {
     display: flex;
     align-items: center;
@@ -128,6 +159,13 @@
 
   .subscription-rule-type {
     justify-content: flex-end;
+  }
+
+  .host-rule-address {
+    font: 400 1rem var(--font);
+    white-space: nowrap;
+    overflow-wrap: normal;
+    flex-shrink: 0;
   }
 
   .subscription-rule-actions {
@@ -164,6 +202,7 @@
 
     .subscription-rule-type,
     .subscription-rule-pattern,
+    .subscription-rule-address,
     .subscription-rule-actions {
       grid-column: auto;
     }
@@ -173,7 +212,8 @@
     }
 
     .subscription-rule-type,
-    .subscription-rule-pattern {
+    .subscription-rule-pattern,
+    .subscription-rule-address {
       display: grid;
       grid-template-columns: 3.2rem minmax(0, 1fr);
       align-items: center;
@@ -183,7 +223,8 @@
     }
 
     .subscription-rule-pattern .label,
-    .subscription-rule-type .label {
+    .subscription-rule-type .label,
+    .subscription-rule-address .label {
       justify-self: end;
       text-align: right;
       position: static;
@@ -202,6 +243,11 @@
       justify-content: center;
       align-items: center;
       align-self: stretch;
+    }
+
+    .has-address .subscription-rule-actions {
+      grid-column: 2;
+      grid-row: 1 / span 3;
     }
   }
 </style>

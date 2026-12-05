@@ -12,14 +12,14 @@
   } from "../../data/profiles.svelte";
   import ConfigTransferDialog from "../../modules/config-transfer/ConfigTransferDialog.svelte";
   import { notifyGroupSave, type GroupsStore } from "../../modules/groups/groups.svelte";
-  import GroupsView from "../../modules/groups/GroupsView.svelte";
+  import RoutingView from "../../modules/groups/RoutingView.svelte";
+  import HostsView from "../../modules/hosts/HostsView.svelte";
   // import LogsPanel from "../../modules/logs/LogsPanel.svelte";
   import SettingsPanel from "../../modules/settings/SettingsPanel.svelte";
   import {
     validateSubscriptionUrl,
     type SubscriptionsStore,
   } from "../../modules/subscriptions/subscriptions.svelte";
-  import SubscriptionsView from "../../modules/subscriptions/SubscriptionsView.svelte";
   import { persistedState } from "../../utils/persisted-state.svelte";
   import Overlay from "../feedback/Overlay.svelte";
   import ScrollToTop from "../feedback/ScrollToTop.svelte";
@@ -41,6 +41,7 @@
   import {
     CONFIG_TRANSFER_CONTEXT,
     type ConfigTransferControls,
+    type HostsDraftSource,
     type ImportSaveSection,
     type PolicyDraftSource,
   } from "../../modules/config-transfer/context";
@@ -61,20 +62,33 @@
     type Snapshot,
   } from "../../modules/config-transfer/model";
   import { countBlankGroupRules } from "../../modules/groups/group-payload";
+  import { hostsValidationError } from "../../modules/hosts/hosts-data";
   import { cleanProfiles, profileError } from "../../modules/settings/profiles-data";
   import type { Subscription } from "../../types";
   import { overlay, toast } from "../../utils/events";
   import { fetcher } from "../../utils/fetcher";
   import { HttpError } from "../../utils/http-error";
   import { isValidPriority } from "../../utils/priority";
-  import { LayoutList, Menu, RSS, Settings } from "../ui/icons";
+  import { Globe, LayoutList, Menu, Settings } from "../ui/icons";
   import { PAGE_CONTROLS_MOTION, type PageControlsMotion } from "./page-controls-motion";
 
   let { active = true }: { active?: boolean } = $props();
   setContext<PageControlsMotion>(PAGE_CONTROLS_MOTION, {});
 
-  const lastActiveTab = persistedState("active_tab", "groups");
-  let active_tab = $state(lastActiveTab.current);
+  const lastActiveTab = persistedState("active_tab", "routing");
+  const lastRoutingTab = persistedState("routing_tab", "groups");
+  // Preserve the page selected before Groups/Subscriptions became nested tabs.
+  let routing_tab = $state(
+    lastActiveTab.current === "subscriptions" ||
+      (lastActiveTab.current !== "groups" && lastRoutingTab.current === "subscriptions")
+      ? "subscriptions"
+      : "groups",
+  );
+  let active_tab = $state(
+    ["routing", "hosts", "settings"].includes(lastActiveTab.current)
+      ? lastActiveTab.current
+      : "routing",
+  );
   let isMenuOpen = $state(false);
   let isRenderCompleteGroups = $state(false);
   let isRenderCompleteSubscriptions = $state(false);
@@ -82,6 +96,7 @@
 
   $effect(() => {
     lastActiveTab.current = active_tab;
+    lastRoutingTab.current = routing_tab;
     // Tab content stays mounted. onMount alone cannot refresh usage after
     // Groups/Subscriptions have saved a different profile assignment.
     if (active && active_tab === "settings") {
@@ -92,6 +107,7 @@
   let groupsStore = $state.raw<GroupsStore>();
   let subscriptionsStore = $state.raw<SubscriptionsStore>();
   let policySource = $state.raw<PolicyDraftSource>();
+  let hostsSource = $state.raw<HostsDraftSource>();
 
   let importPreview = $state.raw<{
     file: PortableConfig;
@@ -111,7 +127,7 @@
     const names = new Map(profiles.list.map((profile) => [profile.id, profile.name]));
     const profileDraftChanged =
       profilesDirty() || profiles.draft.some((profile) => names.get(profile.id) !== profile.name);
-    return snapshotFromServer(server.config, {
+    const snapshot = snapshotFromServer(server.config, {
       ...(groupsStore?.dataLoaded && groupsStore.tracker.isDirty
         ? { groups: $state.snapshot(groupsStore.data) }
         : {}),
@@ -126,6 +142,16 @@
         ? { policy: policySource.get() as TransferPolicy }
         : {}),
     });
+    if (hostsSource?.dirty()) {
+      // Rebase local fields against the fresh download cache before planning
+      // an atomic import, including partially loaded Hosts editors.
+      const draft = hostsSource.get(snapshot.hosts);
+      snapshot.hosts = {
+        groups: draft.groups ?? snapshot.hosts?.groups ?? [],
+        subscriptions: draft.subscriptions ?? snapshot.hosts?.subscriptions ?? [],
+      };
+    }
+    return snapshot;
   }
 
   async function fetchSnapshot(): Promise<ServerSnapshot> {
@@ -257,7 +283,8 @@
       groupsStore?.saving ||
       subscriptionsStore?.saving ||
       profiles.saving ||
-      policySource?.saving(),
+      policySource?.saving() ||
+      hostsSource?.saving(),
     );
   }
 
@@ -268,6 +295,7 @@
   function canSaveImport(section: ImportSaveSection): boolean {
     if (!pendingImport || transferBusy || savingInProgress()) return false;
     const selected = new Set([...pendingImport.sections, ...saveSections(section)]);
+    if (selected.has("hosts") && (!hostsSource?.loaded() || !hostsSource.valid())) return false;
     if (selected.has("groups") && !groupsStore?.canSave) return false;
     if (selected.has("subscriptions") && !subscriptionsStore?.canSave) return false;
     const importedProfiles = new Set(pendingImport.implicit.profiles.map((item) => item.id));
@@ -345,6 +373,10 @@
             subscriptions,
           )
         : undefined;
+      if (plan.selected.includes("hosts") && hostsSource && !hostsSource.loaded())
+        await hostsSource.load();
+      if (plan.selected.includes("hosts") && (!hostsSource || !hostsSource.loaded()))
+        throw new Error("Domain addresses have not loaded");
       // A background refresh or other editor mutation must not be overwritten
       // while preparation yields to the browser.
       preparedGroups?.validate();
@@ -353,6 +385,11 @@
         throw new Error(t("Configuration changed; refresh the import preview"));
       preparedGroups?.commit();
       preparedSubscriptions?.commit();
+      if (changed.has("hosts"))
+        hostsSource!.stage(
+          saved.hosts ?? { groups: [], subscriptions: [] },
+          next.hosts ?? { groups: [], subscriptions: [] },
+        );
       if (changed.has("subscriptions")) subscriptionRuleBaseline = copy(subscriptions);
       if (changed.has("profiles"))
         stageProfileImport(
@@ -386,6 +423,10 @@
     }
     if (snapshot.subscriptions.some((item) => !validateSubscriptionUrl(item.url)))
       throw new Error("Invalid URL");
+    if (snapshot.hosts) {
+      const error = hostsValidationError(snapshot.hosts);
+      if (error) throw new Error(error);
+    }
     policySettings(snapshot);
   }
 
@@ -405,6 +446,12 @@
       savedSubs,
       subscriptionsStore ? copy(subscriptionsStore.data) : [],
     );
+    if (saved.hosts || retained.hosts)
+      hostsSource?.accept(
+        saved.hosts ?? { groups: [], subscriptions: [] },
+        retained.hosts ?? { groups: [], subscriptions: [] },
+        { persisted },
+      );
     groupsStore?.acceptImport(copy(saved.groups), retained.groups, { persisted });
     subscriptionsStore?.acceptImport(savedSubs, retainedSubs, { persisted });
     const acceptedProfiles = profilesWithUsage(confirmed.config.profiles ?? [], saved);
@@ -500,6 +547,12 @@
         if (subscriptionsStore === store) subscriptionsStore = undefined;
       };
     },
+    registerHosts(source) {
+      hostsSource = source;
+      return () => {
+        if (hostsSource === source) hostsSource = undefined;
+      };
+    },
     registerPolicy(source) {
       policySource = source;
       return () => {
@@ -510,6 +563,8 @@
       transferBusy ||
       !!(groupsStore && !groupsStore.dataLoaded) ||
       !!(subscriptionsStore && !subscriptionsStore.dataLoaded) ||
+      !!hostsSource?.dirty() ||
+      !!hostsSource?.saving() ||
       !!groupsStore?.hasUnsavedChanges ||
       !!subscriptionsStore?.hasUnsavedChanges ||
       !!groupsStore?.saving ||
@@ -574,11 +629,13 @@
 {#each importPreview ? [importPreview] : [] as preview (preview)}
   <ConfigTransferDialog
     open={true}
-    initialSection={active_tab === "subscriptions"
-      ? "subscriptions"
-      : active_tab === "settings"
-        ? "settings"
-        : "groups"}
+    initialSection={active_tab === "hosts"
+      ? "hosts"
+      : active_tab === "routing" && routing_tab === "subscriptions"
+        ? "subscriptions"
+        : active_tab === "settings"
+          ? "settings"
+          : "groups"}
     imported={preview.file}
     current={preview.current}
     policies={targetPolicies}
@@ -617,14 +674,14 @@
         <!-- Tabs container -->
         <div class="tabs-panel" class:open={isMenuOpen}>
           <Tabs.List>
-            <Tabs.Trigger value="groups" onclick={closeMenu}>
+            <Tabs.Trigger value="routing" onclick={closeMenu}>
               <span class="tab-icon"><LayoutList size={24} /></span>
-              {t("Groups")}
+              {t("Routing")}
             </Tabs.Trigger>
 
-            <Tabs.Trigger value="subscriptions" onclick={closeMenu}>
-              <span class="tab-icon"><RSS size={24} strokeWidth={3} /></span>
-              {t("Subscriptions")}
+            <Tabs.Trigger value="hosts" onclick={closeMenu}>
+              <span class="tab-icon"><Globe size={24} /></span>
+              {t("Domain addresses")}
             </Tabs.Trigger>
 
             <Tabs.Trigger value="settings" onclick={closeMenu}>
@@ -641,17 +698,16 @@
     </nav>
 
     <article>
-      <Tabs.Content value="groups" class="app-tab-content">
-        <GroupsView
-          active={active && active_tab === "groups"}
-          onRenderComplete={() => (isRenderCompleteGroups = true)}
+      <Tabs.Content value="routing" class="app-tab-content">
+        <RoutingView
+          bind:selected={routing_tab}
+          active={active && active_tab === "routing"}
+          onGroupsReady={() => (isRenderCompleteGroups = true)}
+          onSubscriptionsReady={() => (isRenderCompleteSubscriptions = true)}
         />
       </Tabs.Content>
-      <Tabs.Content value="subscriptions" class="app-tab-content">
-        <SubscriptionsView
-          active={active && active_tab === "subscriptions"}
-          onRenderComplete={() => (isRenderCompleteSubscriptions = true)}
-        />
+      <Tabs.Content value="hosts" class="app-tab-content">
+        <HostsView active={active && active_tab === "hosts"} />
       </Tabs.Content>
       <Tabs.Content value="settings" class="app-tab-content"
         ><SettingsPanel active={active && active_tab === "settings"} /></Tabs.Content
@@ -682,11 +738,17 @@
 
   nav {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
+    gap: 0.5rem;
     width: 100%;
     max-width: 1000px;
     position: relative;
+  }
+
+  .header-settings {
+    margin-left: auto;
   }
 
   .nav-left {

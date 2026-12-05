@@ -114,9 +114,14 @@ async function backend(page: Page, initial: Subscription[]) {
 }
 
 async function openSubscriptions(page: Page) {
-  if ((page.viewportSize()?.width ?? 1280) <= 700)
-    await page.getByRole("button", { name: "Open menu", exact: true }).click();
-  await page.getByRole("tab", { name: "Подписки", exact: true }).click();
+  const menu = page.locator(".mobile-dropdown-btn");
+  if ((await menu.isVisible()) && (await menu.getAttribute("aria-expanded")) !== "true")
+    await menu.click();
+  await page.getByRole("tab", { name: "Маршрутизация", exact: true }).click();
+  await page
+    .getByRole("tablist", { name: "Маршрутизация", exact: true })
+    .getByRole("tab", { name: "Подписки", exact: true })
+    .click();
   await expect(page.getByRole("button", { name: "Добавить подписку", exact: true })).toBeVisible();
 }
 

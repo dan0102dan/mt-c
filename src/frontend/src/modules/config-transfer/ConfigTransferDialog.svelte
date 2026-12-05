@@ -16,7 +16,9 @@
   import type { ImportPreview, PlannerRequest, PlannerResponse } from "./import-planner";
   import {
     conflictKey,
+    hostsImportItems,
     sections,
+    selectedHosts,
     type Choice,
     type ImportPlan,
     type PortableConfig,
@@ -24,8 +26,8 @@
     type Snapshot,
   } from "./model";
 
-  type ImportTab = "groups" | "subscriptions" | "settings";
-  const tabs: ImportTab[] = ["groups", "subscriptions", "settings"];
+  type ImportTab = "groups" | "subscriptions" | "hosts" | "settings";
+  const tabs: ImportTab[] = ["groups", "subscriptions", "hosts", "settings"];
   const tabFor = (section: Section): ImportTab => (section === "profiles" ? "settings" : section);
   type ChoiceMap = Record<string, Choice>;
   type Props = {
@@ -56,6 +58,7 @@
     subscriptions: t("Subscriptions"),
     profiles: t("Profiles"),
     settings: t("Settings"),
+    hosts: t("Domain addresses"),
   });
   const settingNames: Record<string, string> = $derived({
     keeneticPolicy: t("Routing policy"),
@@ -82,7 +85,8 @@
             name: settingNames[field] ?? field,
             meta: "",
           }));
-        const items = imported[section] ?? [];
+        const items =
+          section === "hosts" ? hostsImportItems(imported.hosts) : (imported[section] ?? []);
         // An explicit empty collection is an importable instruction in Replace
         // mode. Give it a checkbox; an absent section still has no entry.
         if (!items.length)
@@ -101,11 +105,15 @@
           index,
           name: item.name || `${names[section]} ${index + 1}`,
           meta:
-            section === "groups"
-              ? `#${imported.groups![index].rules.length}`
-              : section === "profiles"
-                ? imported.profiles![index].interfaces.join(" → ")
-                : visibleValue(imported.subscriptions![index].url, "url"),
+            section === "hosts"
+              ? "kind" in item && item.kind === "group"
+                ? t("Groups")
+                : t("Subscriptions")
+              : section === "groups"
+                ? `#${imported.groups![index].rules.length}`
+                : section === "profiles"
+                  ? imported.profiles![index].interfaces.join(" → ")
+                  : visibleValue(imported.subscriptions![index].url, "url"),
         }));
       },
     ),
@@ -131,7 +139,12 @@
   );
   const visibleEntries = $derived(entries.filter((entry) => tabFor(entry.section) === activeTab));
   const selectedCounts = $derived.by(() => {
-    const counts: Record<ImportTab, number> = { groups: 0, subscriptions: 0, settings: 0 };
+    const counts: Record<ImportTab, number> = {
+      groups: 0,
+      subscriptions: 0,
+      hosts: 0,
+      settings: 0,
+    };
     for (const entry of entries) {
       if (!excluded.has(entry.key)) counts[tabFor(entry.section)]++;
     }
@@ -168,6 +181,7 @@
     );
     return {
       ...imported,
+      hosts: selected.has("hosts") ? selectedHosts(imported.hosts, excluded) : undefined,
       settings:
         imported.settings === undefined
           ? undefined

@@ -227,7 +227,7 @@ test("syncing subscription rules preserves its unsaved priority", async ({ page 
 
 test("a new group starts with priority 300", async ({ page }) => {
   await editor(page, "groups", 450);
-  await page.locator('[data-value="Add Group"] button').click();
+  await page.locator('.groups-page [data-value="Add Group"] button').click();
   await expect(page.locator(".priority-trigger")).toHaveCount(2);
   await expect(page.locator(".priority-trigger").first()).toHaveText("300");
 });

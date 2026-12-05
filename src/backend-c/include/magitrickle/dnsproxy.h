@@ -16,8 +16,9 @@
  *
  * Hooks mirror dns.go: request hook may answer a single-PTR query locally
  * (fake PTR), response hook strips AAAA and invokes the message callback
- * for cache/ipset population. The callback receives the parsed upstream
- * response; wiring it to cache/rules is Phase 4.
+ * for cache/ipset population. An optional local resolver adds explicit Hosts
+ * answers, which retain their configured AAAA records and use that same
+ * callback before delivery.
  */
 #ifndef MAGITRICKLE_DNSPROXY_H
 #define MAGITRICKLE_DNSPROXY_H
@@ -60,6 +61,14 @@ mt_err_t mt_dnsproxy_resolve_upstream(const char *address, uint16_t port,
 typedef void (*mt_dnsproxy_msg_cb)(const mt_dns_msg_t *msg,
                                    const char *client_addr,
                                    const char *network, void *ud);
+
+/* Optional loop-thread-only lookup before forwarding. MT_ERR_NOENT means
+ * continue upstream; MT_OK transfers an owned reply to the proxy. Other
+ * errors drop this request, never bypass a configured override upstream. */
+typedef mt_err_t (*mt_dnsproxy_local_cb)(const mt_dns_msg_t *request,
+                                         mt_dns_msg_t **reply, void *ud);
+void mt_dnsproxy_set_local_resolver(mt_dnsproxy_t *p,
+                                    mt_dnsproxy_local_cb resolver, void *ud);
 
 mt_err_t mt_dnsproxy_create(const mt_dnsproxy_config_t *cfg, mt_loop_t *loop,
                             mt_dnsproxy_msg_cb cb, void *cb_ud,

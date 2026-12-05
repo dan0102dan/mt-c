@@ -353,6 +353,10 @@ static void maybe_apply(mt_settings_t *s)
     mt_err_t err = json ? mt_settings_parse(json, &s->config->app, &s->candidate, field) : MT_ERR_NOMEM;
     cJSON_Delete(json);
     if (err != MT_OK) { fail_operation(s, "Cannot prepare settings"); return; }
+    if (s->candidate.dns_proxy.mode == MT_DNS_MODE_NFQUEUE && mt_hosts_config_active(&s->config->hosts)) {
+        mt_app_config_clear(&s->candidate); memset(&s->candidate, 0, sizeof(s->candidate));
+        fail_operation(s, "Domain addresses require DNS proxy mode; disable them before selecting NFQUEUE"); return;
+    }
     if (!restart) {
         /* A WebUI disable destroys the HTTP server that delivered this ACK.
          * Defer all live mutations until its on_sent callback unwinds, or
@@ -568,6 +572,10 @@ static bool read_settings_request(mt_http_req_t *req, mt_http_res_t *res,
     if (err != MT_OK) {
         api_error(res, err == MT_ERR_INVAL ? 400 : 503, err == MT_ERR_INVAL ? "SETTINGS_INVALID" : "SETTINGS_UNAVAILABLE",
                    err == MT_ERR_INVAL ? "Invalid settings field" : "Cannot prepare settings", field); return false;
+    }
+    if (out->candidate.dns_proxy.mode == MT_DNS_MODE_NFQUEUE && mt_hosts_config_active(&s->config->hosts)) {
+        mt_app_config_clear(&out->candidate);
+        api_error(res, 409, "HOSTS_REQUIRE_PROXY", "Domain addresses require DNS proxy mode; disable them before selecting NFQUEUE", "dnsProxy.mode"); return false;
     }
     if (mt_settings_revision(&out->candidate, out->target_revision) != MT_OK ||
         needs_dns_restart(s, &effective, &out->candidate, out->revision,

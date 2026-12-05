@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { getContext, onDestroy, onMount, setContext, tick } from "svelte";
+  import { getContext, onDestroy, onMount, setContext, tick, type Snippet } from "svelte";
 
   import BulkActions from "../../components/bulk/BulkActions.svelte";
   import SelectionFrame from "../../components/bulk/SelectionFrame.svelte";
+  import CollectionNavigation from "../../components/layout/CollectionNavigation.svelte";
   import PageControls from "../../components/layout/PageControls.svelte";
   import Placeholder from "../../components/ui/Placeholder.svelte";
   import VirtualList from "../../components/ui/VirtualList.svelte";
@@ -28,6 +29,7 @@
   } from "../rules/save-validation";
 
   type Props = {
+    navigation?: Snippet;
     active?: boolean;
     onRenderComplete?: () => void;
   };
@@ -41,7 +43,7 @@
     interval: number;
   };
 
-  let { active = true, onRenderComplete }: Props = $props();
+  let { active = true, onRenderComplete, navigation }: Props = $props();
 
   const store = new SubscriptionsStore({
     onRenderComplete: () => onRenderComplete?.(),
@@ -174,7 +176,9 @@
   <PageControls
     {active}
     actionsClass="subscription-controls-actions"
-    controlsClass="subscription-controls"
+    controlsClass={navigation
+      ? "subscription-controls collection-controls"
+      : "subscription-controls"}
     addLabel={t("Add Subscription")}
     hasUnsavedChanges={store.hasUnsavedChanges}
     saveBusy={store.saving || (transfer.pending() && transfer.busy())}
@@ -193,7 +197,9 @@
     saveLabel={t("Save Changes")}
   >
     {#snippet search()}
-      <SubscriptionSearch />
+      <CollectionNavigation {navigation}>
+        {#snippet search()}<SubscriptionSearch />{/snippet}
+      </CollectionNavigation>
     {/snippet}
   </PageControls>
 

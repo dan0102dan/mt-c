@@ -38,6 +38,8 @@ struct mt_dnsproxy {
     mt_loop_t *loop;
     mt_dnsproxy_msg_cb cb;
     void *cb_ud;
+    mt_dnsproxy_local_cb local_resolver;
+    void *local_ud;
     mt_dns_query_log_t *query_log; /* borrowed; only touched by the loop */
 
     int udp_fd;
@@ -686,7 +688,60 @@ typedef enum request_disp {
     REQ_FORWARD,      /* send upstream */
 } request_disp_t;
 
-/* Decide: fake-PTR local reply, drop (malformed), or forward. */
+static size_t local_udp_limit(const mt_dns_msg_t *request)
+{
+    for (size_t i = 0; i < request->n_additional; i++) {
+        const mt_dns_rr_t *opt = &request->additional[i];
+        if (opt->rtype == MT_DNS_TYPE_OPT && !(opt->ttl & UINT32_C(0x00ff0000))) {
+            return opt->rclass < 512 ? 512 : opt->rclass;
+        }
+    }
+    return 512;
+}
+
+/* Configured A/AAAA are delivered directly: upstream AAAA filtering does not
+ * delete the address the user explicitly supplied. Oversized UDP replies
+ * advertise truncation so the client can retry the complete set over TCP. */
+static request_disp_t deliver_local_response(mt_dnsproxy_t *p, exchange_t *ex,
+                                             const mt_dns_msg_t *request,
+                                             const mt_dns_msg_t *answer)
+{
+    uint8_t *packed = NULL;
+    size_t length = 0;
+    mt_err_t err = mt_dns_msg_pack(answer, &packed, &length);
+    if (err != MT_OK || length > MT_DNS_MAX_MSG) { free(packed); return REQ_DROP; }
+    mt_dns_msg_t truncated;
+    const mt_dns_msg_t *delivered = answer;
+    if (!ex->is_tcp && length > local_udp_limit(request)) {
+        free(packed);
+        packed = NULL;
+        truncated = *answer;
+        truncated.flags |= MT_DNS_FLAG_TC;
+        truncated.n_answers = 0;
+        truncated.n_authority = 0;
+        delivered = &truncated;
+        if (mt_dns_msg_pack(delivered, &packed, &length) != MT_OK) { return REQ_DROP; }
+    }
+    if (ex->is_tcp) {
+        ex->out = malloc(length + 2);
+        if (!ex->out) { free(packed); return REQ_DROP; }
+        ex->out[0] = (uint8_t)(length >> 8);
+        ex->out[1] = (uint8_t)length;
+        memcpy(ex->out + 2, packed, length);
+        ex->out_len = length + 2;
+        ex->out_sent = 0;
+        free(packed);
+        if (mt_loop_mod_fd(p->loop, ex->client_fd, EPOLLOUT) != MT_OK) { return REQ_DROP; }
+        if (p->cb) { p->cb(delivered, NULL, "tcp", p->cb_ud); }
+        return REQ_REPLIED_ASYNC;
+    }
+    if (p->cb) { p->cb(delivered, NULL, "udp", p->cb_ud); }
+    udp_reply(p, ex, packed, length);
+    free(packed);
+    return REQ_DROP; /* UDP reply is synchronous; caller releases exchange. */
+}
+
+/* Decide: configured Hosts/fake-PTR reply, drop (malformed), or forward. */
 static request_disp_t handle_request_common(mt_dnsproxy_t *p, exchange_t *ex)
 {
     if (mt_log_level() <= MT_LOG_DEBUG) {
@@ -721,6 +776,18 @@ static request_disp_t handle_request_common(mt_dnsproxy_t *p, exchange_t *ex)
     }
     bool single_ptr = req_msg->n_questions == 1 &&
                       req_msg->questions[0].qtype == MT_DNS_TYPE_PTR;
+    if (p->local_resolver) {
+        mt_dns_msg_t *answer = NULL;
+        mt_err_t local = p->local_resolver(req_msg, &answer, p->local_ud);
+        if (local != MT_ERR_NOENT) {
+            request_disp_t result = local == MT_OK && answer
+                ? deliver_local_response(p, ex, req_msg, answer) : REQ_DROP;
+            mt_dns_msg_free(answer);
+            mt_dns_msg_free(req_msg);
+            return result;
+        }
+        mt_dns_msg_free(answer);
+    }
     mt_dns_msg_free(req_msg);
 
     if (!p->cfg.disable_fake_ptr && single_ptr) {
@@ -1155,6 +1222,12 @@ uint16_t mt_dnsproxy_listen_port(const mt_dnsproxy_t *p) { return p ? p->cfg.lis
 void mt_dnsproxy_set_query_log(mt_dnsproxy_t *p, mt_dns_query_log_t *log)
 {
     if (p) { p->query_log = log; }
+}
+
+void mt_dnsproxy_set_local_resolver(mt_dnsproxy_t *p,
+                                    mt_dnsproxy_local_cb resolver, void *ud)
+{
+    if (p) { p->local_resolver = resolver; p->local_ud = ud; }
 }
 
 void mt_dnsproxy_destroy(mt_dnsproxy_t *p)

@@ -18,6 +18,8 @@
   import { RULE_TYPES, type Rule } from "../../../types";
 
   type Props = {
+    ruleTypes?: { value: string; label: string }[];
+    dragScope?: string;
     rule: Rule;
     rule_index: number;
     group_index: number;
@@ -29,6 +31,8 @@
   };
 
   let {
+    ruleTypes = RULE_TYPES,
+    dragScope = "rule",
     rule = $bindable(),
     rule_index,
     group_index,
@@ -89,7 +93,7 @@
   }
 
   function updateDropIntent(event: DragEvent) {
-    if (dnd_state.source_scope !== "rule") return;
+    if (dnd_state.source_scope !== dragScope) return;
     const target = event.currentTarget as HTMLElement | null;
     if (!target) return;
     const rect = target.getBoundingClientRect();
@@ -172,7 +176,7 @@
   {...rest}
   use:draggable={{
     data: { rule_id, rule_index, group_id, group_index, name: rule.name } as DnDTransferData,
-    scope: "rule",
+    scope: dragScope,
     handle: ".grip",
     effects: { effectAllowed: "move", dropEffect: "move" },
     dragImage: (node) =>
@@ -180,7 +184,7 @@
   }}
   use:droppable={{
     data: dropData,
-    scope: "rule",
+    scope: dragScope,
     canDrop: (src, tgt) => src.rule_id !== tgt.rule_id || src.group_id !== tgt.group_id,
     dropEffect: "move",
     onDrop: handlerDrop,
@@ -222,7 +226,7 @@
     </div>
     <div class="type">
       <div class="label">{t("Type")}</div>
-      <Select options={RULE_TYPES} bind:selected={rule.type} onValueChange={patternValidation} />
+      <Select options={ruleTypes} bind:selected={rule.type} onValueChange={patternValidation} />
     </div>
     <div class="pattern">
       <div class="label">{t("Pattern")}</div>

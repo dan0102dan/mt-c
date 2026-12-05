@@ -72,6 +72,8 @@ for (const viewport of [
       await expect(page.locator(".group-list.visible")).toBeVisible();
       if (tab !== "Groups") {
         if (viewport.width < 700) await page.locator(".mobile-dropdown-btn").click();
+        if (tab === "Subscriptions")
+          await page.getByRole("tab", { name: "Routing", exact: true }).click();
         await page.getByRole("tab", { name: tab, exact: true }).click();
       }
       const content =
@@ -80,12 +82,13 @@ for (const viewport of [
           : tab === "Subscriptions"
             ? ".subscription-list"
             : '.settings-page .settings-content[data-state="active"]';
-      await expect(page.locator(content)).toBeVisible();
+      const editor = page.getByRole("tabpanel", { name: tab, exact: true });
+      await expect(editor.locator(content)).toBeVisible();
       await expectDocumentScrolling(page);
       const toolbar = page.locator(
         tab === "Settings"
           ? ".settings-toolbar"
-          : '.app-tab-content[data-state="active"] .page-controls',
+          : '.app-tab-content[data-state="active"] .page-controls:visible',
       );
       await page.mouse.move(viewport.width / 2, viewport.height / 2);
       await page.mouse.wheel(0, 500);
@@ -103,13 +106,13 @@ for (const viewport of [
       await expectDocumentEdge(page, "start");
 
       if (viewport.width < 700 && tab !== "Settings") {
-        const search = page.locator('[data-tabs-content][data-state="active"] [data-page-search]');
+        const search = editor.locator("[data-page-search]");
         await search.focus();
         await expectDocumentScrolling(page);
         await search.blur();
       }
       if (tab === "Groups") {
-        const list = page.locator(content);
+        const list = editor.locator(content);
         const before = await list.boundingBox();
         expect(before).not.toBeNull();
         async function expectUnshiftedContent() {
@@ -151,7 +154,7 @@ for (const viewport of [
         const after = await toolbar.boundingBox();
         expect(Math.abs(after!.width - before!.width)).toBeLessThan(1);
         await page.getByRole("tab", { name: "Profiles", exact: true }).click();
-        await expect(page.locator(content)).toBeVisible();
+        await expect(editor.locator(content)).toBeVisible();
         await expectDocumentScrolling(page);
       }
       // Retain the original shortened track and its pointer capture: dragging
@@ -163,7 +166,7 @@ for (const viewport of [
         .poll(async () => {
           const trackBox = await track.boundingBox();
           const toolbarBox = await toolbar.boundingBox();
-          const contentBox = await page.locator(content).boundingBox();
+          const contentBox = await editor.locator(content).boundingBox();
           return trackBox && toolbarBox && contentBox
             ? Math.abs(trackBox.y - Math.max(8, toolbarBox.y + toolbarBox.height, contentBox.y))
             : Infinity;

@@ -59,6 +59,8 @@ async function backend(page: Page, groups: Group[] = [], subscriptions: Subscrip
 async function openTab(page: Page, name: string) {
   const menu = page.locator(".mobile-dropdown-btn");
   if (await menu.isVisible()) await menu.click();
+  if (name === "Groups" || name === "Subscriptions")
+    await page.getByRole("tab", { name: "Routing", exact: true }).click();
   await page.getByRole("tab", { name, exact: true }).click();
 }
 
@@ -275,7 +277,9 @@ for (const width of [1280, 390]) {
     await expect(page.locator("input.group-name").first()).toHaveValue("Virtual group 1");
     await expect(page.locator("#save-changes")).toBeEnabled();
     await expect.poll(() => page.locator(".group-wrapper").count()).toBeLessThan(30);
-    await expect(page.getByText("Loading groups...", { exact: true })).toHaveCount(0);
+    await expect(
+      page.locator(".groups-page").getByText("Loading groups...", { exact: true }),
+    ).toHaveCount(0);
     await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
     await expect(page.locator("input.group-name").last()).toHaveValue("Virtual group 100");
     const result = await exported(page);
@@ -293,7 +297,7 @@ test("search mounts a matching offscreen panel and route popup stays above virtu
   );
   await page.goto("/");
   await expect(page.locator("input.group-name").first()).toHaveValue("Virtual group 1");
-  const search = page.locator(".group-controls-search .search-input");
+  const search = page.locator(".groups-page .group-controls-search .search-input");
   await search.fill("Virtual group 999");
   await expect(page.locator("input.group-name").first()).toHaveValue("Virtual group 999");
   await search.fill("");
@@ -454,7 +458,7 @@ test("yellow Save cycles through invalid rules in collapsed groups outside the s
   await backend(page, groups);
   await page.goto("/");
   await page.locator("input.group-name").first().fill("Dirty draft");
-  const search = page.locator(".group-controls-search .search-input");
+  const search = page.locator(".groups-page .group-controls-search .search-input");
   await search.fill("Dirty draft");
   await expect(page.locator(".group")).toHaveCount(1);
   const save = page.locator("#save-changes");

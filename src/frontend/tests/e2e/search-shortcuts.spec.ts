@@ -29,8 +29,9 @@ for (const tab of ["Groups", "Subscriptions"]) {
     await page.goto("/");
     await page.getByRole("tab", { name: tab, exact: true }).click();
 
-    const search = page.locator('[data-tabs-content][data-state="active"] .search-input');
-    const wrapper = page.locator('[data-tabs-content][data-state="active"] .input-wrapper');
+    const editor = page.getByRole("tabpanel", { name: tab, exact: true });
+    const search = editor.locator(".search-input");
+    const wrapper = editor.locator(".input-wrapper");
     await expect(search).toHaveCSS("opacity", "1");
     await expect.poll(async () => (await wrapper.boundingBox())?.width ?? 0).toBeGreaterThan(100);
 
@@ -51,7 +52,7 @@ for (const tab of ["Groups", "Subscriptions"]) {
     await page.setViewportSize({ width: 390, height: 844 });
     await expect(wrapper).toHaveCSS("width", "0px");
     await expect(search).toHaveCSS("opacity", "0");
-    await page.locator('[data-tabs-content][data-state="active"] .search-container').click();
+    await editor.locator(".search-container").click();
     await expect(search).toBeFocused();
     await expect(search).toHaveCSS("opacity", "1");
     await search.fill("query");

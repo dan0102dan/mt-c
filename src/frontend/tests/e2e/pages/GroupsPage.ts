@@ -10,16 +10,13 @@ export class GroupsPage {
 
   constructor(page: Page) {
     this.page = page;
+    const editor = page.locator(".groups-page");
     this.saveButton = page.locator("#save-changes");
-    this.groupList = page.locator(".group-list");
+    this.groupList = editor.locator(".group-list");
     // Select the wrapper that contains the tooltip text "Add Group", then find the button inside it.
-    this.addGroupButton = page.locator('[data-value="Add Group"]').locator("button");
-    this.searchContainer = page.locator(
-      '[data-tabs-content][data-state="active"] .group-controls-search .search-container',
-    );
-    this.searchInput = page.locator(
-      '[data-tabs-content][data-state="active"] .group-controls-search .search-input',
-    );
+    this.addGroupButton = editor.locator('[data-value="Add Group"]').locator("button");
+    this.searchContainer = editor.locator(".group-controls-search .search-container");
+    this.searchInput = editor.locator(".group-controls-search .search-input");
   }
 
   async goto() {
@@ -36,11 +33,11 @@ export class GroupsPage {
   }
 
   async getGroup(index: number) {
-    return this.page.locator(`.group-wrapper`).nth(index);
+    return this.groupList.locator(`.group-wrapper`).nth(index);
   }
 
   async getGroupHeader(index: number) {
-    return this.page.locator(`.group-header[data-group-index="${index}"]`);
+    return this.groupList.locator(`.group-header[data-group-index="${index}"]`);
   }
 
   async setGroupName(index: number, name: string) {

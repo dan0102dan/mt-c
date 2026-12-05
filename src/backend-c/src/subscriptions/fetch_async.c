@@ -25,7 +25,9 @@ typedef struct fetch_job {
     mt_err_t err;
     mt_sub_fetch_done_fn done;
     mt_sub_rules_done_fn rules_done;
+    mt_hosts_fetch_done_fn hosts_done;
     mt_sub_rule_t **rules;
+    mt_hosts_record_t **hosts;
     size_t n_rules;
     void *ud;
 } fetch_job_t;
@@ -62,7 +64,10 @@ static fetch_job_t *pop_job(fetch_job_t **head, fetch_job_t **tail) {
 
 static void finish_job(fetch_job_t *j, bool is_canceled) {
     mt_err_t err = is_canceled ? MT_ERR_CANCELED : j->err;
-    if (j->rules_done) {
+    if (j->hosts_done) {
+        if (err != MT_OK) { mt_hosts_records_free(j->hosts, j->n_rules); j->hosts = NULL; j->n_rules = 0; }
+        j->hosts_done(j->ud, err, j->hosts, j->n_rules);
+    } else if (j->rules_done) {
         if (err != MT_OK) { mt_sub_rules_free(j->rules, j->n_rules); j->rules = NULL; j->n_rules = 0; }
         j->rules_done(j->ud, err, j->rules, j->n_rules);
     } else { j->done(j->ud, err, j->body, j->len); }
@@ -88,9 +93,12 @@ static void *fetch_worker(void *ud) {
         double start = monotonic_ms();
         j->err = mt_sub_fetch_list_cancel(j->url, j->iface, &j->body, &j->len, &f->stopping);
         double fetched = monotonic_ms();
-        if (j->rules_done) {
+        if (j->rules_done || j->hosts_done) {
             if (j->err == MT_OK) {
-                j->err = mt_sub_parse_rules_cancel(j->body, &j->rules, &j->n_rules, &f->stopping);
+                if (j->hosts_done) {
+                    j->err = memchr(j->body, '\0', j->len) ? MT_ERR_PROTO :
+                        mt_hosts_parse(j->body, &j->hosts, &j->n_rules, &f->stopping);
+                } else { j->err = mt_sub_parse_rules_cancel(j->body, &j->rules, &j->n_rules, &f->stopping); }
             } else if (j->err != MT_ERR_CANCELED && j->err != MT_ERR_LIMIT) {
                 j->err = MT_ERR_UPSTREAM;
             }
@@ -120,7 +128,7 @@ static void fetch_ready(mt_loop_t *loop, int fd, uint32_t events, void *ud) {
     for (;;) {
         pthread_mutex_lock(&f->mu);
         fetch_job_t *j = pop_job(&f->done_head, &f->done_tail);
-        if (j) { f->pending--; if (j->rules_done) { f->rules_pending--; } }
+        if (j) { f->pending--; if (j->rules_done || j->hosts_done) { f->rules_pending--; } }
         pthread_mutex_unlock(&f->mu);
         if (!j) { break; }
         finish_job(j, false);
@@ -165,22 +173,27 @@ fail:
 }
 
 static mt_err_t submit(mt_sub_fetcher_t *f, const char *url, const char *iface,
-                        mt_sub_fetch_done_fn done, mt_sub_rules_done_fn rules_done, void *ud) {
-    if (!f || !url || (!done && !rules_done)) { return MT_ERR_INVAL; }
+                        mt_sub_fetch_done_fn done, mt_sub_rules_done_fn rules_done,
+                        mt_hosts_fetch_done_fn hosts_done, void *ud) {
+    if (!f || !url || (!done && !rules_done && !hosts_done)) { return MT_ERR_INVAL; }
     if (!mt_subscription_fetch_interface_valid(iface)) { return MT_ERR_INVAL; }
     fetch_job_t *j = calloc(1, sizeof(*j));
     if (!j) { return MT_ERR_NOMEM; }
-    j->url = strdup(url);
+    mt_err_t prepared = hosts_done ? mt_sub_fetch_hosts_url(url, &j->url) : MT_OK;
+    if (!hosts_done) { j->url = strdup(url); }
     j->iface = strdup(iface ? iface : "");
-    if (!j->url || !j->iface) { free(j->url); free(j->iface); free(j); return MT_ERR_NOMEM; }
-    j->done = done; j->rules_done = rules_done; j->ud = ud;
+    if (prepared != MT_OK || !j->url || !j->iface) {
+        free(j->url); free(j->iface); free(j);
+        return prepared != MT_OK ? prepared : MT_ERR_NOMEM;
+    }
+    j->done = done; j->rules_done = rules_done; j->hosts_done = hosts_done; j->ud = ud;
     pthread_mutex_lock(&f->mu);
     mt_err_t err = atomic_load(&f->stopping) ? MT_ERR_STATE :
-        ((f->pending >= FETCH_LIMIT || (rules_done && f->rules_pending >= MT_SUB_FETCH_RULE_JOBS))
+        ((f->pending >= FETCH_LIMIT || ((rules_done || hosts_done) && f->rules_pending >= MT_SUB_FETCH_RULE_JOBS))
             ? MT_ERR_LIMIT : MT_OK);
     if (err == MT_OK) {
         f->pending++;
-        if (rules_done) { f->rules_pending++; }
+        if (rules_done || hosts_done) { f->rules_pending++; }
         append_job(&f->queue_head, &f->queue_tail, j);
         pthread_cond_signal(&f->cv);
     }
@@ -192,13 +205,18 @@ static mt_err_t submit(mt_sub_fetcher_t *f, const char *url, const char *iface,
 mt_err_t mt_sub_fetcher_submit(mt_sub_fetcher_t *f, const char *url,
                                const char *iface,
                                mt_sub_fetch_done_fn done, void *ud) {
-    return submit(f, url, iface, done, NULL, ud);
+    return submit(f, url, iface, done, NULL, NULL, ud);
 }
 
 mt_err_t mt_sub_fetcher_submit_rules(mt_sub_fetcher_t *f, const char *url,
                                      const char *iface,
                                      mt_sub_rules_done_fn done, void *ud) {
-    return submit(f, url, iface, NULL, done, ud);
+    return submit(f, url, iface, NULL, done, NULL, ud);
+}
+
+mt_err_t mt_sub_fetcher_submit_hosts(mt_sub_fetcher_t *f, const char *url,
+                                     mt_hosts_fetch_done_fn done, void *ud) {
+    return submit(f, url, NULL, NULL, NULL, done, ud);
 }
 
 void mt_sub_fetcher_destroy(mt_sub_fetcher_t *f) {

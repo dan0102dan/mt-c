@@ -578,7 +578,6 @@
     gap: var(--space-4) var(--space-6);
   }
   .endpoint-grid {
-    margin-top: var(--space-4);
     grid-template-columns: minmax(0, 3fr) minmax(8rem, 1fr);
   }
   .interface-picker :global([data-select-trigger]:disabled),
