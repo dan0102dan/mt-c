@@ -98,7 +98,7 @@ test_browser:
         VITE_ENTWARE_KN: '1'
         SHARD: '1/1'
   script:
-    - bun x --bun --no-install playwright install --with-deps chromium
+    - bun x --bun --no-install playwright install --with-deps --only-shell chromium
     - export PW_PREVIEW_DIR="../../.build/frontend-$VARIANT"
     - |
       if [ "$VARIANT" = keenetic ]; then

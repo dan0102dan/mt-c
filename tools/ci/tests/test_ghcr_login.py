@@ -158,7 +158,7 @@ class WorkflowContract(unittest.TestCase):
     def test_packages_read_is_job_scoped_and_cleanup_is_unconditional(self):
         before_jobs = self.workflow.split('jobs:\n', 1)[0]
         self.assertNotIn('packages:', before_jobs)
-        self.assertIn('    permissions:\n      contents: write\n      packages: read\n', self.build)
+        self.assertIn('    permissions:\n      contents: read\n      packages: read\n', self.build)
         # runner.temp cannot be used at jobs.<job_id>.env level.
         job_header = self.build.split('    strategy:\n', 1)[0]
         self.assertNotIn('DOCKER_CONFIG', job_header)

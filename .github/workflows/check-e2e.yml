@@ -46,7 +46,15 @@ jobs:
           path: src/frontend/dist
       - name: Install Playwright Chromium
         working-directory: src/frontend
-        run: bun x --bun --no-install playwright install --with-deps chromium
+        run: bun x --bun --no-install playwright install --with-deps --only-shell chromium
       - name: Run browser tests
         working-directory: src/frontend
         run: bun run test:e2e ${{ matrix.grep }} --shard=${{ matrix.shard }} --workers=4
+      - name: Preserve failing browser results
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: playwright-${{ matrix.variant }}-${{ strategy.job-index }}
+          path: src/frontend/node_modules/.playwright-results
+          if-no-files-found: ignore
+          retention-days: 7
