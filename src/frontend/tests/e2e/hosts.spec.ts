@@ -275,6 +275,7 @@ const writesToRouting = (state: Awaited<ReturnType<typeof backend>>) =>
 
 async function openMainTab(page: Page, name: string) {
   const menu = page.locator(".mobile-dropdown-btn");
+  await expect(menu).toBeAttached();
   if ((await menu.isVisible()) && (await menu.getAttribute("aria-expanded")) !== "true")
     await menu.click();
   await mainTabs(page).getByRole("tab", { name, exact: true }).click();
@@ -601,6 +602,7 @@ test("hosts URL preview and Add remain a draft until the explicit Save button", 
   const save = page.locator("#save-host-subscriptions");
   await save.click();
   await expect.poll(() => state.subscriptionWrites.length).toBe(1);
+  await expect(save).toHaveAttribute("aria-busy", "false");
   await expect(save).toBeDisabled();
   const sent = state.subscriptionWrites[0].subscriptions[0];
   expect(sent).toMatchObject({
@@ -654,6 +656,7 @@ test("hosts sync uses a one-off interface and keeps it unsaved until Save", asyn
 
   await save.click();
   await expect.poll(() => state.subscriptionWrites.length).toBe(1);
+  await expect(save).toHaveAttribute("aria-busy", "false");
   await expect(save).toBeDisabled();
   expect(state.subscriptionWrites[0].subscriptions[0].fetchInterface).toBe("br0");
   expect(state.subscriptions[0].fetchInterface).toBe("br0");
@@ -678,12 +681,15 @@ test("hosts mobile download failure keeps cached addresses and draft before clea
   await expand(card);
   await selectDownload(page, card, "br0");
   const save = page.locator("#save-host-subscriptions");
-  const sync = card.locator(".action.sync button");
+  const sync = async () => {
+    await card.locator(".action.delete [data-dropdown-menu-trigger]").click();
+    await page.getByRole("button", { name: "Sync", exact: true }).click();
+  };
   const previousUpdate = state.subscriptions[0].lastUpdate;
   state.downloadFailure = "Could not download through interface br0";
-  await sync.click();
+  await sync();
   await expect(
-    page.getByText("Could not download through interface br0", { exact: true }),
+    page.getByText("Request failed: Could not download through interface br0", { exact: true }),
   ).toBeVisible();
   await expect(card.locator(".subscription-rule")).toHaveCount(2);
   await expect(downloadSelect(card)).toContainText("br0");
@@ -694,7 +700,7 @@ test("hosts mobile download failure keeps cached addresses and draft before clea
 
   await selectDownload(page, card, "System routing");
   state.source = [sourceRules()[1]];
-  await sync.click();
+  await sync();
   await expect.poll(() => state.syncs).toBe(2);
   await expect(card.locator(".subscription-rule")).toHaveCount(1);
   expect(state.syncInterfaces).toEqual(["br0", ""]);
@@ -707,6 +713,7 @@ test("hosts mobile download failure keeps cached addresses and draft before clea
   await save.click();
   await expect.poll(() => state.subscriptionWrites.length).toBe(1);
   expect(state.subscriptionWrites[0].subscriptions[0].fetchInterface).toBe("");
+  await expect(save).toHaveAttribute("aria-busy", "false");
   await expect(save).toBeDisabled();
   await page.reload();
   const reloaded = await openHosts(page, "subscriptions");
