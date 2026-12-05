@@ -239,3 +239,23 @@ Deno.test(
     assert.deepEqual(retained.overrides, []);
   },
 );
+
+Deno.test("late per-rule IP edits retain siblings and canonical addresses independently", () => {
+  const submitted = [
+    {
+      id: "10000001",
+      rules: [
+        { id: "20000001", name: "2001:0db8::1", type: "domain", rule: "example.org", enable: true },
+        { id: "20000002", name: "192.0.2.1", type: "domain", rule: "example.org", enable: true },
+      ],
+    },
+  ];
+  const current = structuredClone(submitted);
+  current[0].rules[1].name = "192.0.2.";
+  const confirmed = structuredClone(submitted);
+  confirmed[0].rules[0].name = "2001:db8::1";
+  const retained = retainHostsDraft(submitted, current, confirmed);
+  assert.equal(retained[0].rules[0].name, "2001:db8::1");
+  assert.equal(retained[0].rules[1].name, "192.0.2.");
+  assert.equal(confirmed[0].rules[1].name, "192.0.2.1");
+});

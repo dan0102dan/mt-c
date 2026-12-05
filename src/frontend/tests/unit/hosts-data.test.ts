@@ -5,8 +5,6 @@ import {
   buildHostGroups,
   buildHostSubscriptions,
   decodeHostsConfig,
-  hostAddressesFromInput,
-  hostAddressInputValue,
   hostGroupsSnapshot,
   hostGroupToEditor,
   hostGroupValidationError,
@@ -23,6 +21,7 @@ import {
   parseHostsText,
   readHostGroups,
   readHostSubscriptionRules,
+  serializeHostRules,
   validHostDomain,
   validHostIPv4,
   validHostIPv6,
@@ -39,9 +38,15 @@ const group = (): HostGroup => ({
   color: "#42bdf9",
   enable: true,
   priority: 300,
-  ipv4: "149.154.167.220",
-  ipv6: "",
-  rules: [{ id: "a1000001", name: "", type: "domain", rule: "my.telegram.org", enable: true }],
+  rules: [
+    {
+      id: "a1000001",
+      address: "149.154.167.220",
+      type: "domain",
+      rule: "my.telegram.org",
+      enable: true,
+    },
+  ],
 });
 const subscription = (): HostSubscription => ({
   id: "b0000001",
@@ -90,65 +95,107 @@ Deno.test("hosts IPv6 validates compression and supports embedded IPv4", () => {
   assert.equal(normalizeHostAddress("2001:0DB8:0000:0000:0000:0000:0000:0001"), "2001:db8::1");
 });
 
-Deno.test("a single hosts address selects its family and replaces the previous family", () => {
+Deno.test("a single rule address accepts either family without changing sibling rows", () => {
   const editor = hostGroupToEditor(group());
-  Object.assign(editor, hostAddressesFromInput(" 2001:0DB8::10 "));
-  assert.equal(editor.ipv4, "");
-  assert.equal(editor.ipv6, " 2001:0DB8::10 ");
-  assert.equal(hostAddressInputValue(editor), " 2001:0DB8::10 ");
+  editor.rules.push({ ...editor.rules[0], id: "a1000002", name: "192.0.2.1" });
+  editor.rules[0].name = " 2001:0DB8::10 ";
   assert.deepEqual(
-    buildHostGroups([editor]).map(({ ipv4, ipv6 }) => ({ ipv4, ipv6 })),
-    [{ ipv4: "", ipv6: "2001:db8::10" }],
+    buildHostGroups([editor])[0].rules.map((rule) => rule.address),
+    ["2001:db8::10", "192.0.2.1"],
   );
-  Object.assign(editor, hostAddressesFromInput("192.168.1.10"));
-  assert.equal(editor.ipv4, "192.168.1.10");
-  assert.equal(editor.ipv6, "");
+  editor.rules[0].name = "192.168.1.10";
   assert.equal(hostGroupValidationError(editor), undefined);
+  assert.equal(buildHostGroups([editor])[0].rules[0].address, "192.168.1.10");
+});
+
+Deno.test("incomplete or invalid rule addresses survive draft serialization unchanged", () => {
+  for (const value of [
+    "",
+    "  ",
+    "192.168.",
+    "192.168.1.999",
+    "2001:0DB8:",
+    "::gg",
+    "192.168.1.10, ",
+    "192.168.1.10, 192.168.1.11",
+    "::1, ::2",
+    "192.168.1.10, ::1, ::2",
+  ]) {
+    const editor = hostGroupToEditor(group());
+    editor.rules[0].name = value;
+    const draft = hostGroupsSnapshot([editor]);
+    assert(hostGroupValidationError(editor), value);
+    assert.throws(() => buildHostGroups([editor]), HostsDataError);
+    const restored = decodeHostsConfig({ groups: draft, subscriptions: [] });
+    assert.equal(restored.groups[0].rules[0].address, value);
+  }
 });
 
 Deno.test(
-  "incomplete or invalid hosts address input survives draft serialization unchanged",
+  "legacy groups expand both IP families into independent rows with stable unique IDs",
   () => {
-    for (const value of [
+    const legacy = {
+      ...group(),
+      ipv4: "192.0.2.1",
+      ipv6: "2001:db8::1",
+      rules: [
+        {
+          id: "a1000001",
+          name: "Old label",
+          type: "namespace",
+          rule: "example.org",
+          enable: false,
+        },
+        { id: "00000001", name: "", type: "regex", rule: "(?-i)API\\D", enable: true },
+      ],
+    };
+    const input = { groups: [legacy], subscriptions: [] };
+    const before = structuredClone(input);
+    const first = decodeHostsConfig(input);
+    const second = decodeHostsConfig(input);
+    assert.deepEqual(first, second);
+    assert.deepEqual(input, before);
+    assert.equal(first.groups[0].rules.length, 4);
+    assert.deepEqual(
+      first.groups[0].rules.map((rule) => rule.address),
+      ["192.0.2.1", "2001:db8::1", "192.0.2.1", "2001:db8::1"],
+    );
+    assert.equal(first.groups[0].rules[0].id, "a1000001");
+    assert.equal(first.groups[0].rules[2].id, "00000001");
+    assert.equal(new Set(first.groups[0].rules.map((rule) => rule.id)).size, 4);
+    assert.deepEqual(
+      first.groups[0].rules.map((rule) => [rule.type, rule.enable]),
+      [
+        ["namespace", false],
+        ["namespace", false],
+        ["regex", true],
+        ["regex", true],
+      ],
+    );
+    assert(!("ipv4" in first.groups[0]));
+    assert(first.groups[0].rules.every((rule) => !("name" in rule)));
+    assert.deepEqual(readHostGroups(first.groups), first.groups);
+    const explicit = { ...legacy, rules: [{ ...legacy.rules[0], address: "192.0.2.9" }] };
+    assert.deepEqual(
+      decodeHostsConfig({ groups: [explicit], subscriptions: [] }).groups[0].rules.map(
+        (rule) => rule.address,
+      ),
+      ["192.0.2.9"],
+    );
+    explicit.rules[0].address = "";
+    assert.equal(
+      decodeHostsConfig({ groups: [explicit], subscriptions: [] }).groups[0].rules[0].address,
       "",
-      "  ",
-      "192.168.",
-      "192.168.1.999",
-      "2001:0DB8:",
-      "::gg",
-      "192.168.1.10, ",
-      "192.168.1.10, 192.168.1.11",
-      "::1, ::2",
-      "192.168.1.10, ::1, ::2",
-    ]) {
-      const editor = hostGroupToEditor(group());
-      Object.assign(editor, hostAddressesFromInput(value));
-      const draft = hostGroupsSnapshot([editor]);
-      assert.notDeepEqual(draft, [group()]);
-      assert(hostGroupValidationError(editor), value);
-      assert.throws(() => buildHostGroups([editor]), HostsDataError);
-      const restored = decodeHostsConfig({ groups: draft, subscriptions: [] });
-      assert.equal(hostAddressInputValue(restored.groups[0]), value);
-    }
+    );
+    assert.throws(() => readHostGroups([explicit]));
+    assert.throws(() =>
+      decodeHostsConfig({ groups: [{ ...legacy, ipv4: "::1" }], subscriptions: [] }),
+    );
+    const [onlyV6] = readHostGroups([{ ...legacy, ipv4: "   " }]);
+    assert.equal(onlyV6.rules.length, 2);
+    assert(onlyV6.rules.every((rule) => rule.address === "2001:db8::1"));
   },
 );
-
-Deno.test("existing dual-stack hosts groups round-trip through one comma-separated field", () => {
-  const addresses = { ipv4: "192.168.1.10", ipv6: "fd12:3456:789a::10" };
-  assert.equal(hostAddressInputValue(addresses), "192.168.1.10, fd12:3456:789a::10");
-  assert.deepEqual(hostAddressesFromInput(hostAddressInputValue(addresses)), addresses);
-  assert.deepEqual(hostAddressesFromInput("fd12:3456:789a::10,192.168.1.10"), addresses);
-  const editor = hostGroupToEditor({ ...group(), ...addresses });
-  Object.assign(editor, hostAddressesFromInput(hostAddressInputValue(editor)));
-  assert.equal(hostGroupValidationError(editor), undefined);
-  assert.deepEqual(
-    buildHostGroups([editor]).map(({ ipv4, ipv6 }) => ({ ipv4, ipv6 })),
-    [addresses],
-  );
-  Object.assign(editor, hostAddressesFromInput("::ffff:192.0.2.1"));
-  assert.equal(editor.ipv4, "");
-  assert.equal(editor.ipv6, "::ffff:192.0.2.1");
-});
 
 Deno.test("hosts names are exact normalized ASCII names with DNS label limits", () => {
   assert.equal(normalizeHostDomain(" My.Telegram.ORG. "), "my.telegram.org");
@@ -213,17 +260,23 @@ Deno.test("manual hosts pattern limits count raw UTF-8 bytes before ASCII trimmi
   assert(!validHostRulePattern(`${"é".repeat(2048)} `, "regex"));
 });
 
-Deno.test("hosts duplicate identities combine type and canonical pattern", () => {
-  const value = group();
-  value.rules.push({ ...value.rules[0], id: "a1000002", type: "namespace" });
-  value.rules.push({ ...value.rules[0], id: "a1000003", type: "regex", rule: "\\D" });
-  value.rules.push({ ...value.rules[0], id: "a1000004", type: "regex", rule: "\\d" });
-  assert.equal(hostGroupValidationError(value), undefined);
-  assert.notEqual(hostRuleKey(value.rules[0]), hostRuleKey(value.rules[1]));
-  assert.notEqual(hostRuleKey(value.rules[2]), hostRuleKey(value.rules[3]));
-  value.rules.push({ ...value.rules[0], id: "a1000005", rule: " MY.TELEGRAM.ORG. " });
-  assert.match(hostGroupValidationError(value)!, /Duplicate hosts rule/);
-});
+Deno.test(
+  "hosts duplicate identities combine type, canonical pattern and canonical address",
+  () => {
+    const value = group();
+    value.rules.push({ ...value.rules[0], id: "a1000002", type: "namespace" });
+    value.rules.push({ ...value.rules[0], id: "a1000003", type: "regex", rule: "\\D" });
+    value.rules.push({ ...value.rules[0], id: "a1000004", type: "regex", rule: "\\d" });
+    assert.equal(hostGroupValidationError(value), undefined);
+    assert.notEqual(hostRuleKey(value.rules[0]), hostRuleKey(value.rules[1]));
+    assert.notEqual(hostRuleKey(value.rules[2]), hostRuleKey(value.rules[3]));
+    const firstV6 = { ...value.rules[0], id: "a1000006", address: "2001:db8::1" };
+    assert.notEqual(hostRuleKey(value.rules[0]), hostRuleKey(firstV6));
+    assert.equal(hostRuleKey(firstV6), hostRuleKey({ ...firstV6, address: "2001:0db8:0000::1" }));
+    value.rules.push({ ...value.rules[0], id: "a1000005", rule: " MY.TELEGRAM.ORG. " });
+    assert.match(hostGroupValidationError(value)!, /Duplicate hosts rule/);
+  },
+);
 
 Deno.test(
   "hosts text parser accepts comments aliases CRLF and deduplicates equivalent pairs",
@@ -246,80 +299,123 @@ Deno.test(
   },
 );
 
-Deno.test("group hosts import preserves each domain's address families", () => {
+Deno.test("hosts import creates one row per address and domain, expanding aliases", () => {
   assert.deepEqual(
-    parseHostGroupImport("MY.telegram.org.\nmy.telegram.org\ndesktop.telegram.org", {
-      ipv4: "149.154.167.220",
-      ipv6: "",
-    }),
-    {
-      ipv4: "149.154.167.220",
-      ipv6: "",
-      rules: [
-        { type: "domain", rule: "my.telegram.org" },
-        { type: "domain", rule: "desktop.telegram.org" },
-      ],
-    },
-  );
-  assert.deepEqual(
-    parseHostGroupImport("192.168.1.10 nas.home.arpa\nfd12:3456:789a::10 nas.home.arpa", {
-      ipv4: "",
-      ipv6: "",
-    }),
-    {
-      ipv4: "192.168.1.10",
-      ipv6: "fd12:3456:789a::10",
-      rules: [{ type: "domain", rule: "nas.home.arpa" }],
-    },
+    parseHostGroupImport(
+      "192.0.2.1 a.example b.example\n192.0.2.2 a.example\n2001:db8::1 a.example",
+    ).rules,
+    [
+      { type: "domain", rule: "a.example", address: "192.0.2.1", enable: true },
+      { type: "domain", rule: "b.example", address: "192.0.2.1", enable: true },
+      { type: "domain", rule: "a.example", address: "192.0.2.2", enable: true },
+      { type: "domain", rule: "a.example", address: "2001:db8::1", enable: true },
+    ],
   );
   assert.throws(
-    () => parseHostGroupImport("1.2.3.4 a.example\n2001:db8::1 b.example", { ipv4: "", ipv6: "" }),
-    /separate groups/,
-  );
-  assert.throws(
-    () => parseHostGroupImport("1.2.3.4 a.example\n1.2.3.5 a.example", { ipv4: "", ipv6: "" }),
-    /subscription/,
-  );
-  assert.throws(
-    () => parseHostGroupImport("1.2.3.4 a.example", { ipv4: "1.2.3.5", ipv6: "" }),
-    /do not match/,
+    () => parseHostGroupImport("1.2.3.4 a.example\n1.2.3.999 b.example", "regex"),
+    (error: unknown) => error instanceof HostsDataError && error.line === 2,
   );
 });
 
-Deno.test(
-  "manual pattern imports keep the selected type and regex commas, hashes and escapes",
-  () => {
-    const current = { ipv4: "192.0.2.1", ipv6: "" };
-    assert.deepEqual(
-      parseHostGroupImport("Example.org.,EXAMPLE.org\nother.org", current, "namespace"),
-      {
-        ...current,
-        rules: [
-          { type: "namespace", rule: "example.org" },
-          { type: "namespace", rule: "other.org" },
-        ],
-      },
-    );
-    assert.deepEqual(
-      parseHostGroupImport("*.EXAMPLE.org\n*.example.org", current, "wildcard").rules,
-      [{ type: "wildcard", rule: "*.example.org" }],
-    );
-    const expressions = ["(?-i)^API\\D{1,3}#Example\\.$", "(?#comment)Foo\\S+", "^Example."];
-    assert.deepEqual(parseHostGroupImport(expressions.join("\n"), current, "regex"), {
-      ...current,
-      rules: expressions.map((rule) => ({ rule, type: "regex" })),
-    });
-    assert.deepEqual(parseHostGroupImport("192.0.2.1 Example.org # hosts", current, "regex"), {
-      ...current,
-      rules: [{ type: "domain", rule: "example.org" }],
-    });
-    assert.throws(
-      () => parseHostGroupImport("good.org\n.bad.org", current, "namespace"),
-      (error: unknown) => error instanceof HostsDataError && error.line === 2,
-    );
-    assert.throws(() => parseHostGroupImport("*.example.org.", current, "wildcard"), /valid hosts/);
-  },
-);
+Deno.test("the Discord hosts sample imports and copies all 24 distinct pairs", () => {
+  const names = [
+    "discord.com",
+    "updates.discord.com",
+    "media.discordapp.net",
+    "images-ext-1.discordapp.net",
+    "images-ext-2.discordapp.net",
+    "cdn.discordapp.com",
+  ];
+  const addresses = ["162.159.138.232", "162.159.137.232", "162.159.128.233", "162.159.135.232"];
+  const text = names.flatMap((name) => addresses.map((address) => `${address} ${name}`)).join("\n");
+  const imported = parseHostGroupImport(text);
+  assert.equal(imported.rules.length, 24);
+  const value = {
+    ...group(),
+    rules: imported.rules.map((rule, index) => ({
+      ...rule,
+      id: (index + 1).toString(16).padStart(8, "0"),
+    })),
+  };
+  assert.equal(hostGroupValidationError(value), undefined);
+  assert.equal(serializeHostRules(hostGroupToEditor(value).rules), text);
+  assert.equal(parseHostGroupImport(text + "\n" + text).rules.length, 24);
+});
+
+Deno.test("bare pattern imports remain typed drafts; actual hosts lines always stay Domain", () => {
+  assert.deepEqual(parseHostGroupImport("Example.org.,EXAMPLE.org\nother.org", "namespace"), {
+    rules: [
+      { type: "namespace", rule: "example.org", address: "", enable: true },
+      { type: "namespace", rule: "other.org", address: "", enable: true },
+    ],
+  });
+  assert.deepEqual(parseHostGroupImport("*.EXAMPLE.org\n*.example.org", "wildcard").rules, [
+    { type: "wildcard", rule: "*.example.org", address: "", enable: true },
+  ]);
+  const expressions = [
+    "(?-i)^API\\D{1,3}#Example\\.$",
+    "(?#comment)Foo\\S+",
+    "^Example.",
+    "#literal$",
+  ];
+  assert.deepEqual(
+    parseHostGroupImport(expressions.join("\n"), "regex").rules,
+    expressions.map((rule) => ({ rule, type: "regex", address: "", enable: true })),
+  );
+  assert.deepEqual(parseHostGroupImport("# hosts\n192.0.2.1 Example.org # hosts", "regex").rules, [
+    { type: "domain", rule: "example.org", address: "192.0.2.1", enable: true },
+  ]);
+  assert.throws(
+    () => parseHostGroupImport("good.org\n.bad.org", "namespace"),
+    (error: unknown) => error instanceof HostsDataError && error.line === 2,
+  );
+  assert.throws(() => parseHostGroupImport("*.example.org.", "wildcard"), /valid hosts/);
+});
+
+Deno.test("copy comments preserve typed and disabled rules including regex delimiters", () => {
+  const value = group();
+  value.rules.push(
+    { ...value.rules[0], id: "a1000002", type: "namespace", rule: "example.org" },
+    { ...value.rules[0], id: "a1000003", type: "wildcard", rule: "*.example.org" },
+    {
+      ...value.rules[0],
+      id: "a1000004",
+      type: "regex",
+      rule: "(?-i)^API\\D{1,3} #Comment\\.\n(?x) Next",
+    },
+    { ...value.rules[0], id: "a1000005", address: "::1", enable: false },
+  );
+  const text = serializeHostRules(hostGroupToEditor(value).rules);
+  assert.equal(text.split("\n")[0], "149.154.167.220 my.telegram.org");
+  assert(
+    text
+      .split("\n")
+      .slice(1)
+      .every((line) => line.startsWith("# mt-c: ")),
+  );
+  assert.deepEqual(
+    parseHostGroupImport(text).rules,
+    value.rules.map(({ id: _id, ...rule }) => rule),
+  );
+  assert.throws(
+    () =>
+      parseHostGroupImport(
+        text +
+          '\n# mt-c: {"type":"namespace","rule":"bad..name","address":"192.0.2.1","enable":true}',
+      ),
+    /Invalid hosts line/,
+  );
+  assert.throws(
+    () =>
+      parseHostGroupImport(
+        '# mt-c: {"type":"regex","rule":"abc","address":"not-ip","enable":true}',
+      ),
+    /Invalid hosts line/,
+  );
+  const draft = hostGroupToEditor(value);
+  draft.rules[0].name = "192.0.";
+  assert.throws(() => serializeHostRules(draft.rules), /IPv4 or IPv6/);
+});
 
 Deno.test(
   "hosts payloads isolate routing fields, normalize values and leave drafts untouched",
@@ -328,7 +424,7 @@ Deno.test(
     editor.interface = "wg0";
     editor.profile = "routing-profile";
     editor.name = " Telegram ";
-    editor.ipv4 = " 149.154.167.220 ";
+    editor.rules[0].name = " 149.154.167.220 ";
     editor.color = "#42BDF9";
     editor.rules[0].rule = " MY.Telegram.org. ";
     editor.rules.push({ id: "a1000002", name: " ", rule: " ", type: "domain", enable: true });
@@ -354,8 +450,20 @@ Deno.test(
     const value = group();
     value.rules = [
       { ...value.rules[0], type: "namespace", rule: " Example.ORG. " },
-      { id: "a1000002", name: "", type: "wildcard", rule: " *.EXAMPLE.ORG ", enable: true },
-      { id: "a1000003", name: "", type: "regex", rule: " (?i)\\AAPI\\D{1,3}\\. ", enable: false },
+      {
+        id: "a1000002",
+        address: "149.154.167.220",
+        type: "wildcard",
+        rule: " *.EXAMPLE.ORG ",
+        enable: true,
+      },
+      {
+        id: "a1000003",
+        address: "149.154.167.220",
+        type: "regex",
+        rule: " (?i)\\AAPI\\D{1,3}\\. ",
+        enable: false,
+      },
     ];
     const editor = hostGroupToEditor(value);
     assert.deepEqual(hostGroupsSnapshot([editor]), [value]);
@@ -368,7 +476,7 @@ Deno.test(
     const payload = buildHostGroups([editor]);
     assert.deepEqual(payload[0].rules, expected);
     assert.deepEqual(readHostGroups(payload)[0].rules, expected);
-    assert.deepEqual(editor.rules, value.rules);
+    assert.deepEqual(hostGroupsSnapshot([editor])[0].rules, value.rules);
 
     const legacy = group();
     const { type: _type, ...oldRule } = legacy.rules[0];
@@ -429,7 +537,7 @@ Deno.test(
 Deno.test("portable hosts decoding permits drafts, save validation rejects incomplete data", () => {
   const draft = group();
   draft.name = "";
-  draft.ipv4 = "";
+  draft.rules[0].address = "";
   draft.rules[0].rule = "";
   const decoded = decodeHostsConfig({ groups: [draft], subscriptions: [] });
   assert.deepEqual(decoded.groups[0], draft);
@@ -494,8 +602,11 @@ Deno.test("only a typed stale-subscription response prompts a hosts reload", () 
 Deno.test(
   "hosts validation enforces IP families, priority, UTF-8 names and subscription URLs",
   () => {
-    assert(hostGroupValidationError({ ...group(), ipv4: "", ipv6: "" }));
-    assert(hostGroupValidationError({ ...group(), ipv4: "::1" }));
+    const invalid = group();
+    invalid.rules[0].address = "";
+    assert(hostGroupValidationError(invalid));
+    invalid.rules[0].address = "::gg";
+    assert(hostGroupValidationError(invalid));
     assert(hostGroupValidationError({ ...group(), name: "я".repeat(128) }));
     assert(hostGroupValidationError({ ...group(), priority: 1000 }));
     assert(validHostsUrl("https://example.org/hosts"));

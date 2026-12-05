@@ -33,9 +33,10 @@ typedef struct harness {
     char path[96];
 } harness_t;
 
-static const char *group_body = "{\"groups\":[{\"id\":\"aabbccdd\",\"name\":\"Telegram\",\"enable\":true,"
-    "\"ipv4\":\"149.154.167.220\",\"ipv6\":\"2001:0DB8::1\",\"rules\":[{\"id\":\"00000001\","
-    "\"name\":\"\",\"type\":\"domain\",\"rule\":\"MY.TELEGRAM.ORG.\",\"enable\":true}]}]}";
+static const char *group_body =
+        "{\"groups\":[{\"id\":\"aabbccdd\",\"name\":\"Telegram\",\"enable\":true,\"rules\":[{\"id\":\"00000001\",\"type\":\"do"
+        "main\",\"rule\":\"MY.TELEGRAM.ORG.\",\"address\":\"149.154.167.220\",\"enable\":true},{\"id\":\"00000002\",\"typ"
+        "e\":\"domain\",\"rule\":\"MY.TELEGRAM.ORG.\",\"address\":\"2001:0DB8::1\",\"enable\":true}]}]}";
 
 static void *run_loop(void *ud) { mt_loop_run(((harness_t *)ud)->loop); return NULL; }
 static void observe_dns(const mt_dns_msg_t *message, const char *client, const char *network, void *ud) {
@@ -172,7 +173,8 @@ TEST put_hosts_returns_canonical_data_and_persists_without_routing_changes(void)
     harness_t *h = start(false, false); ASSERT(h); cJSON *out = NULL;
     ASSERT_EQ(200, request(h, "PUT", "/api/v1/hosts/groups", group_body, &out));
     const cJSON *g = cJSON_GetArrayItem(field(out, "groups"), 0);
-    ASSERT_STR_EQ("2001:db8::1", field(g, "ipv6")->valuestring);
+    ASSERT(!field(g, "ipv4")); ASSERT(!field(g, "ipv6"));
+    ASSERT_STR_EQ("2001:db8::1", field(cJSON_GetArrayItem(field(g, "rules"), 1), "address")->valuestring);
     ASSERT_STR_EQ("my.telegram.org", field(cJSON_GetArrayItem(field(g, "rules"), 0), "rule")->valuestring);
     cJSON_Delete(out); out = NULL;
     ASSERT_EQ(200, request(h, "GET", "/api/v1/hosts/groups", NULL, &out)); ASSERT_EQ(1, cJSON_GetArraySize(field(out, "groups")));
@@ -196,7 +198,7 @@ TEST http_edits_immediately_answer_real_loopback_udp_and_tcp_dns(void) {
     ASSERT_EQ(1u, reply->answers[0].rdata[15]); mt_dns_msg_free(reply);
     cJSON *updated = cJSON_Parse(group_body); ASSERT(updated);
     cJSON *g = cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(updated, "groups"), 0);
-    ASSERT(cJSON_ReplaceItemInObjectCaseSensitive(g, "ipv6", cJSON_CreateString("")));
+    ASSERT(cJSON_ReplaceItemInObjectCaseSensitive(cJSON_GetArrayItem(field(g, "rules"), 1), "enable", cJSON_CreateFalse()));
     char *body = cJSON_PrintUnformatted(updated); ASSERT(body);
     ASSERT_EQ(200, request(h, "PUT", "/api/v1/hosts/groups", body, NULL));
     free(body); cJSON_Delete(updated);
@@ -207,24 +209,27 @@ TEST http_edits_immediately_answer_real_loopback_udp_and_tcp_dns(void) {
 }
 
 TEST typed_patterns_roundtrip_and_replace_real_dns_atomically(void) {
-    const char *initial = "{\"groups\":[{\"id\":\"aabbccdd\",\"name\":\"Patterns\",\"enable\":true,"
-        "\"priority\":300,\"ipv4\":\"192.0.2.7\",\"ipv6\":\"2001:db8::7\",\"rules\":["
-        "{\"id\":\"00000001\",\"type\":\"namespace\",\"rule\":\" Example.TEST. \",\"enable\":true},"
-        "{\"id\":\"00000002\",\"type\":\"wildcard\",\"rule\":\" *.WILD.test \",\"enable\":true},"
-        "{\"id\":\"00000003\",\"type\":\"regex\",\"rule\":\"(?-i)^UP\\\\D\\\\.regex\\\\.test$\",\"enable\":true}]},"
-        "{\"id\":\"11223344\",\"name\":\"Fallback\",\"enable\":true,\"priority\":100,"
-        "\"ipv4\":\"192.0.2.5\",\"ipv6\":\"2001:db8::5\",\"rules\":["
-        "{\"id\":\"00000004\",\"type\":\"namespace\",\"rule\":\"test\",\"enable\":true}]}]}";
+    const char *initial =
+        "{\"groups\":[{\"id\":\"aabbccdd\",\"name\":\"Patterns\",\"enable\":true,\"priority\":300,\"rules\":[{\"id\":\"00000"
+        "001\",\"type\":\"namespace\",\"rule\":\" Example.TEST. \",\"address\":\"192.0.2.7\",\"enable\":true},{\"id\":\"000"
+        "00002\",\"type\":\"namespace\",\"rule\":\" Example.TEST. \",\"address\":\"2001:db8::7\",\"enable\":true},{\"id\":"
+        "\"00000003\",\"type\":\"wildcard\",\"rule\":\" *.WILD.test \",\"address\":\"192.0.2.7\",\"enable\":true},{\"id\":\""
+        "00000004\",\"type\":\"wildcard\",\"rule\":\" *.WILD.test \",\"address\":\"2001:db8::7\",\"enable\":true},{\"id\":"
+        "\"00000005\",\"type\":\"regex\",\"rule\":\"(?-i)^UP\\\\D\\\\.regex\\\\.test$\",\"address\":\"192.0.2.7\",\"enable\":tr"
+        "ue},{\"id\":\"00000006\",\"type\":\"regex\",\"rule\":\"(?-i)^UP\\\\D\\\\.regex\\\\.test$\",\"address\":\"2001:db8::7\""
+        ",\"enable\":true}]},{\"id\":\"11223344\",\"name\":\"Fallback\",\"enable\":true,\"priority\":100,\"rules\":[{\"id\""
+        ":\"00000007\",\"type\":\"namespace\",\"rule\":\"test\",\"address\":\"192.0.2.5\",\"enable\":true},{\"id\":\"0000000"
+        "8\",\"type\":\"namespace\",\"rule\":\"test\",\"address\":\"2001:db8::5\",\"enable\":true}]}]}";
     harness_t *h = start(false, false); ASSERT(h); cJSON *saved = NULL;
     ASSERT_EQ(200, request(h, "PUT", "/api/v1/hosts/groups", initial, &saved));
     cJSON *group = cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(saved, "groups"), 0);
     cJSON *rows = cJSON_GetObjectItemCaseSensitive(group, "rules");
     ASSERT_STR_EQ("namespace", field(cJSON_GetArrayItem(rows, 0), "type")->valuestring);
     ASSERT_STR_EQ("example.test", field(cJSON_GetArrayItem(rows, 0), "rule")->valuestring);
-    ASSERT_STR_EQ("wildcard", field(cJSON_GetArrayItem(rows, 1), "type")->valuestring);
-    ASSERT_STR_EQ("*.wild.test", field(cJSON_GetArrayItem(rows, 1), "rule")->valuestring);
-    ASSERT_STR_EQ("regex", field(cJSON_GetArrayItem(rows, 2), "type")->valuestring);
-    ASSERT_STR_EQ("(?-i)^UP\\D\\.regex\\.test$", field(cJSON_GetArrayItem(rows, 2), "rule")->valuestring);
+    ASSERT_STR_EQ("wildcard", field(cJSON_GetArrayItem(rows, 2), "type")->valuestring);
+    ASSERT_STR_EQ("*.wild.test", field(cJSON_GetArrayItem(rows, 2), "rule")->valuestring);
+    ASSERT_STR_EQ("regex", field(cJSON_GetArrayItem(rows, 4), "type")->valuestring);
+    ASSERT_STR_EQ("(?-i)^UP\\D\\.regex\\.test$", field(cJSON_GetArrayItem(rows, 4), "rule")->valuestring);
     cJSON *get = NULL;
     ASSERT_EQ(200, request(h, "GET", "/api/v1/hosts/groups", NULL, &get));
     ASSERT(cJSON_Compare(saved, get, true)); cJSON_Delete(get);
@@ -244,7 +249,7 @@ TEST typed_patterns_roundtrip_and_replace_real_dns_atomically(void) {
      * compiled snapshot nor the persisted, previously working config. */
     cJSON *bad = cJSON_Duplicate(saved, true); ASSERT(bad);
     cJSON *bad_group = cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(bad, "groups"), 0);
-    cJSON *bad_rule = cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(bad_group, "rules"), 2);
+    cJSON *bad_rule = cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(bad_group, "rules"), 4);
     ASSERT(cJSON_ReplaceItemInObjectCaseSensitive(bad_rule, "rule", cJSON_CreateString("[")));
     ASSERT(cJSON_ReplaceItemInObjectCaseSensitive(bad_rule, "enable", cJSON_CreateFalse()));
     char *body = cJSON_PrintUnformatted(bad); ASSERT(body);
@@ -254,14 +259,18 @@ TEST typed_patterns_roundtrip_and_replace_real_dns_atomically(void) {
     ASSERT_EQ(1u, reply->n_answers); ASSERT_EQ(7u, reply->answers[0].rdata[15]); mt_dns_msg_free(reply);
     mt_config_t disk = {0}; ASSERT_EQ(MT_OK, mt_config_init_defaults(&disk));
     ASSERT_EQ(MT_OK, mt_config_load_file(&disk, h->path));
-    ASSERT_STR_EQ("regex", disk.hosts.groups[0]->rules[2]->type);
-    ASSERT_STR_EQ("(?-i)^UP\\D\\.regex\\.test$", disk.hosts.groups[0]->rules[2]->rule);
+    ASSERT_STR_EQ("regex", disk.hosts.groups[0]->rules[4]->type);
+    ASSERT_STR_EQ("(?-i)^UP\\D\\.regex\\.test$", disk.hosts.groups[0]->rules[4]->rule);
     mt_config_clear(&disk);
     /* Change both the matching scope and its addresses. The old name must
      * immediately use the lower-priority group instead of stale matches. */
     ASSERT(cJSON_ReplaceItemInObjectCaseSensitive(cJSON_GetArrayItem(rows, 0), "rule", cJSON_CreateString("other.test")));
-    ASSERT(cJSON_ReplaceItemInObjectCaseSensitive(group, "ipv4", cJSON_CreateString("192.0.2.9")));
-    ASSERT(cJSON_ReplaceItemInObjectCaseSensitive(group, "ipv6", cJSON_CreateString("")));
+    ASSERT(cJSON_ReplaceItemInObjectCaseSensitive(cJSON_GetArrayItem(rows, 1), "rule", cJSON_CreateString("other.test")));
+    for (int i = 0; i < 6; i++) {
+        cJSON *row = cJSON_GetArrayItem(rows, i);
+        if (i % 2) { ASSERT(cJSON_ReplaceItemInObjectCaseSensitive(row, "enable", cJSON_CreateFalse())); }
+        else { ASSERT(cJSON_ReplaceItemInObjectCaseSensitive(row, "address", cJSON_CreateString("192.0.2.9"))); }
+    }
     body = cJSON_PrintUnformatted(saved); ASSERT(body);
     ASSERT_EQ(200, request(h, "PUT", "/api/v1/hosts/groups", body, NULL)); free(body);
     reply = dns_request(h, "api.example.test", MT_DNS_TYPE_A, false); ASSERT(reply);
@@ -289,6 +298,57 @@ TEST invalid_replace_and_collection_id_collisions_leave_previous_config(void) {
     cJSON *out = NULL; ASSERT_EQ(200, request(h, "GET", "/api/v1/hosts/groups", NULL, &out));
     ASSERT_STR_EQ("Telegram", field(cJSON_GetArrayItem(field(out, "groups"), 0), "name")->valuestring);
     cJSON_Delete(out); stop(h); PASS();
+}
+
+TEST individual_row_addresses_survive_api_disk_and_udp_tcp_dns(void) {
+    const char *body = "{\"groups\":[{\"id\":\"aabbccdd\",\"name\":\"Discord\",\"enable\":true,\"rules\":["
+        "{\"id\":\"00000001\",\"rule\":\"discord.com\",\"address\":\"162.159.138.232\",\"enable\":true},"
+        "{\"id\":\"00000002\",\"rule\":\"discord.com\",\"address\":\"162.159.137.232\",\"enable\":true},"
+        "{\"id\":\"00000003\",\"rule\":\"discord.com\",\"address\":\"162.159.128.233\",\"enable\":true},"
+        "{\"id\":\"00000004\",\"rule\":\"discord.com\",\"address\":\"162.159.135.232\",\"enable\":true}]}]}";
+    harness_t *h = start(false, false); ASSERT(h); cJSON *saved = NULL;
+    ASSERT_EQ(200, request(h, "PUT", "/api/v1/hosts/groups", body, &saved));
+    cJSON *group = cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(saved, "groups"), 0);
+    cJSON *rows = cJSON_GetObjectItemCaseSensitive(group, "rules");
+    ASSERT_EQ(4, cJSON_GetArraySize(rows)); ASSERT(!field(group, "ipv4")); ASSERT(!field(group, "ipv6"));
+    for (unsigned tcp = 0; tcp < 2; tcp++) {
+        mt_dns_msg_t *reply = dns_request(h, "discord.com", MT_DNS_TYPE_A, tcp != 0); ASSERT(reply);
+        ASSERT_EQ(4u, reply->n_answers); mt_dns_msg_free(reply);
+    }
+    ASSERT(cJSON_ReplaceItemInObjectCaseSensitive(cJSON_GetArrayItem(rows, 1), "enable", cJSON_CreateFalse()));
+    char *changed = cJSON_PrintUnformatted(saved); ASSERT(changed);
+    ASSERT_EQ(200, request(h, "PUT", "/api/v1/hosts/groups", changed, NULL)); free(changed);
+    mt_dns_msg_t *reply = dns_request(h, "discord.com", MT_DNS_TYPE_A, false); ASSERT(reply);
+    ASSERT_EQ(3u, reply->n_answers); ASSERT_EQ(138u, reply->answers[0].rdata[2]);
+    ASSERT_EQ(128u, reply->answers[1].rdata[2]); ASSERT_EQ(135u, reply->answers[2].rdata[2]); mt_dns_msg_free(reply);
+    /* A duplicate pair, even disabled, must not replace the valid live list. */
+    ASSERT(cJSON_ReplaceItemInObjectCaseSensitive(cJSON_GetArrayItem(rows, 1), "address", cJSON_CreateString("162.159.138.232")));
+    changed = cJSON_PrintUnformatted(saved); ASSERT(changed);
+    ASSERT_EQ(409, request(h, "PUT", "/api/v1/hosts/groups", changed, NULL)); free(changed);
+    reply = dns_request(h, "discord.com", MT_DNS_TYPE_A, true); ASSERT(reply);
+    ASSERT_EQ(3u, reply->n_answers); mt_dns_msg_free(reply);
+    mt_config_t disk = {0}; ASSERT_EQ(MT_OK, mt_config_init_defaults(&disk));
+    ASSERT_EQ(MT_OK, mt_config_load_file(&disk, h->path)); ASSERT_EQ(4u, disk.hosts.groups[0]->n_rules);
+    ASSERT(!disk.hosts.groups[0]->rules[1]->enable);
+    ASSERT_STR_EQ("162.159.137.232", disk.hosts.groups[0]->rules[1]->address);
+    mt_config_clear(&disk); cJSON_Delete(saved); stop(h); PASS();
+}
+
+TEST legacy_api_targets_return_canonical_independent_rows(void) {
+    const char *body = "{\"groups\":[{\"id\":\"aabbccdd\",\"name\":\"Legacy\",\"enable\":true,"
+        "\"ipv4\":\"192.0.2.1\",\"ipv6\":\"2001:0DB8::1\",\"rules\":["
+        "{\"id\":\"00000001\",\"name\":\"old label\",\"rule\":\"example.test\",\"enable\":true}]}]}";
+    harness_t *h = start(false, false); ASSERT(h); cJSON *saved = NULL;
+    ASSERT_EQ(200, request(h, "PUT", "/api/v1/hosts/groups", body, &saved));
+    const cJSON *group = cJSON_GetArrayItem(field(saved, "groups"), 0), *rows = field(group, "rules");
+    ASSERT(!field(group, "ipv4")); ASSERT(!field(group, "ipv6")); ASSERT_EQ(2, cJSON_GetArraySize(rows));
+    ASSERT_STR_EQ("00000001", field(cJSON_GetArrayItem(rows, 0), "id")->valuestring);
+    ASSERT_STR_EQ("00000002", field(cJSON_GetArrayItem(rows, 1), "id")->valuestring);
+    ASSERT_STR_EQ("2001:db8::1", field(cJSON_GetArrayItem(rows, 1), "address")->valuestring);
+    ASSERT(!field(cJSON_GetArrayItem(rows, 0), "name"));
+    mt_dns_msg_t *reply = dns_request(h, "example.test", MT_DNS_TYPE_AAAA, true); ASSERT(reply);
+    ASSERT_EQ(1u, reply->n_answers); ASSERT_EQ(1u, reply->answers[0].rdata[15]); mt_dns_msg_free(reply);
+    cJSON_Delete(saved); stop(h); PASS();
 }
 
 TEST hosts_collection_uses_existing_large_rule_request_budget(void) {
@@ -406,6 +466,8 @@ int main(int argc, char **argv) {
     RUN_TEST(http_edits_immediately_answer_real_loopback_udp_and_tcp_dns);
     RUN_TEST(typed_patterns_roundtrip_and_replace_real_dns_atomically);
     RUN_TEST(invalid_replace_and_collection_id_collisions_leave_previous_config);
+    RUN_TEST(individual_row_addresses_survive_api_disk_and_udp_tcp_dns);
+    RUN_TEST(legacy_api_targets_return_canonical_independent_rows);
     RUN_TEST(hosts_collection_uses_existing_large_rule_request_budget);
     RUN_TEST(persistence_failure_reports_applied_and_complete_collection);
     RUN_TEST(config_import_preserves_omitted_hosts_and_clears_explicit_empty_hosts);

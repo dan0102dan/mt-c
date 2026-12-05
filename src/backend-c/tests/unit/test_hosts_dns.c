@@ -70,10 +70,11 @@ static mt_err_t answer_name(mt_hosts_snapshot_t *snapshot, const char *name,
 
 TEST manual_priority_wins_whole_domain_and_preserves_dns_header(void)
 {
-    mt_hosts_rule_t r = {.rule = "example.test", .enable = true};
-    mt_hosts_rule_t *rules[] = {&r};
-    mt_hosts_group_t g1 = {.enable = true, .priority = 100, .ipv4 = "192.0.2.1", .rules = rules, .n_rules = 1};
-    mt_hosts_group_t g2 = {.enable = true, .priority = 300, .ipv4 = "192.0.2.2", .rules = rules, .n_rules = 1};
+    mt_hosts_rule_t r1 = {.rule = "example.test", .address = "192.0.2.1", .enable = true};
+    mt_hosts_rule_t r2 = {.rule = "example.test", .address = "192.0.2.2", .enable = true};
+    mt_hosts_rule_t *rules1[] = {&r1}, *rules2[] = {&r2};
+    mt_hosts_group_t g1 = {.enable = true, .priority = 100, .rules = rules1, .n_rules = 1};
+    mt_hosts_group_t g2 = {.enable = true, .priority = 300, .rules = rules2, .n_rules = 1};
     mt_hosts_group_t *groups[] = {&g1, &g2};
     mt_hosts_record_t sr = {.rule = "example.test", .address = "2001:db8::1", .enable = true};
     mt_hosts_record_t *records[] = {&sr};
@@ -149,9 +150,9 @@ TEST subscription_priority_selects_one_source_with_all_enabled_addresses(void)
 
 TEST disabled_manual_rules_fall_back_and_snapshot_owns_its_data(void)
 {
-    mt_hosts_rule_t r = {.rule = "example.test", .enable = false};
+    mt_hosts_rule_t r = {.rule = "example.test", .address = "192.0.2.9", .enable = false};
     mt_hosts_rule_t *rules[] = {&r};
-    mt_hosts_group_t group = {.enable = true, .priority = 300, .ipv4 = "192.0.2.9", .rules = rules, .n_rules = 1};
+    mt_hosts_group_t group = {.enable = true, .priority = 300, .rules = rules, .n_rules = 1};
     mt_hosts_group_t *groups[] = {&group};
     mt_hosts_record_t rec = {.rule = "example.test", .address = "192.0.2.1", .enable = true};
     mt_hosts_record_t *records[] = {&rec};
@@ -241,9 +242,9 @@ static greatest_test_res transport_answer(mt_hosts_snapshot_t *snapshot,
 
 TEST local_ipv6_is_delivered_over_both_transports_and_seen_by_routing(void)
 {
-    mt_hosts_rule_t r = {.rule = "example.test", .enable = true};
+    mt_hosts_rule_t r = {.rule = "example.test", .address = "2001:db8::3", .enable = true};
     mt_hosts_rule_t *rules[] = {&r};
-    mt_hosts_group_t group = {.enable = true, .priority = 300, .ipv6 = "2001:db8::3", .rules = rules, .n_rules = 1};
+    mt_hosts_group_t group = {.enable = true, .priority = 300, .rules = rules, .n_rules = 1};
     mt_hosts_group_t *groups[] = {&group};
     mt_hosts_config_t config = {.groups = groups, .n_groups = 1};
     mt_hosts_snapshot_t *snapshot = NULL;
@@ -353,9 +354,10 @@ TEST manual_patterns_reuse_matching_semantics_with_dns_normalization(void)
         {"regex", "^example\\.test\\.$", "example.test", false}, /* root dot excluded */
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-        mt_hosts_rule_t rule = {.type = (char *)cases[i].type, .rule = (char *)cases[i].pattern, .enable = true};
-        mt_hosts_rule_t *rules[] = {&rule};
-        mt_hosts_group_t group = {.enable = true, .priority = 300, .ipv4 = "192.0.2.7", .ipv6 = "2001:db8::7", .rules = rules, .n_rules = 1};
+        mt_hosts_rule_t rule = {.type = (char *)cases[i].type, .rule = (char *)cases[i].pattern, .address = "192.0.2.7", .enable = true};
+        mt_hosts_rule_t ipv6 = rule; ipv6.address = "2001:db8::7";
+        mt_hosts_rule_t *rules[] = {&rule, &ipv6};
+        mt_hosts_group_t group = {.enable = true, .priority = 300, .rules = rules, .n_rules = 2};
         mt_hosts_group_t *groups[] = {&group};
         mt_hosts_config_t config = {.groups = groups, .n_groups = 1};
         mt_hosts_snapshot_t *snapshot = NULL;
@@ -384,15 +386,16 @@ TEST manual_patterns_reuse_matching_semantics_with_dns_normalization(void)
 
 TEST manual_pattern_priority_competes_with_exact_and_never_uses_family_fallback(void)
 {
-    mt_hosts_rule_t exact = {.type = "domain", .rule = "api.example.test", .enable = true};
-    mt_hosts_rule_t wildcard = {.type = "wildcard", .rule = "*.example.test", .enable = true};
-    mt_hosts_rule_t suffix = {.type = "namespace", .rule = "example.test", .enable = true};
-    mt_hosts_rule_t regex = {.type = "regex", .rule = "^api\\.example\\.test$", .enable = true};
-    mt_hosts_rule_t *er[] = {&exact}, *wr[] = {&wildcard}, *nr[] = {&suffix}, *rr[] = {&regex};
-    mt_hosts_group_t e = {.enable = true, .priority = 100, .ipv4 = "192.0.2.1", .ipv6 = "2001:db8::1", .rules = er, .n_rules = 1};
-    mt_hosts_group_t w = {.enable = true, .priority = 900, .ipv4 = "192.0.2.2", .rules = wr, .n_rules = 1};
-    mt_hosts_group_t n = {.enable = true, .priority = 200, .ipv4 = "192.0.2.3", .rules = nr, .n_rules = 1};
-    mt_hosts_group_t r = {.enable = true, .priority = 100, .ipv4 = "192.0.2.4", .rules = rr, .n_rules = 1};
+    mt_hosts_rule_t exact = {.type = "domain", .rule = "api.example.test", .address = "192.0.2.1", .enable = true};
+    mt_hosts_rule_t ipv6 = exact; ipv6.address = "2001:db8::1";
+    mt_hosts_rule_t wildcard = {.type = "wildcard", .rule = "*.example.test", .address = "192.0.2.2", .enable = true};
+    mt_hosts_rule_t suffix = {.type = "namespace", .rule = "example.test", .address = "192.0.2.3", .enable = true};
+    mt_hosts_rule_t regex = {.type = "regex", .rule = "^api\\.example\\.test$", .address = "192.0.2.4", .enable = true};
+    mt_hosts_rule_t *er[] = {&exact, &ipv6}, *wr[] = {&wildcard}, *nr[] = {&suffix}, *rr[] = {&regex};
+    mt_hosts_group_t e = {.enable = true, .priority = 100, .rules = er, .n_rules = 2};
+    mt_hosts_group_t w = {.enable = true, .priority = 900, .rules = wr, .n_rules = 1};
+    mt_hosts_group_t n = {.enable = true, .priority = 200, .rules = nr, .n_rules = 1};
+    mt_hosts_group_t r = {.enable = true, .priority = 100, .rules = rr, .n_rules = 1};
     mt_hosts_group_t *groups[] = {&e, &w, &n, &r};
     mt_hosts_record_t record = {.rule = "api.example.test", .address = "2001:db8::9", .enable = true};
     mt_hosts_record_t *records[] = {&record};
@@ -404,7 +407,7 @@ TEST manual_pattern_priority_competes_with_exact_and_never_uses_family_fallback(
         if (i == 1) { e.priority = 950; } /* exact now wins */
         if (i == 2) { e.priority = 900; } /* tie preserves original order */
         if (i == 3) { groups[0] = &w; groups[1] = &e; }
-        if (i == 4) { wildcard.enable = false; exact.enable = false; }
+        if (i == 4) { wildcard.enable = false; exact.enable = false; ipv6.enable = false; }
         if (i == 5) { n.enable = false; }
         mt_hosts_snapshot_t *snapshot = NULL;
         ASSERT_EQ(MT_OK, mt_hosts_snapshot_build(&config, &snapshot));
@@ -427,14 +430,14 @@ TEST manual_pattern_priority_competes_with_exact_and_never_uses_family_fallback(
 
 TEST pattern_snapshot_owns_compiled_data_and_rejects_bad_runtime_patterns(void)
 {
-    mt_hosts_rule_t rule = {.type = "regex", .rule = "^_service\\.example\\.test$", .enable = true};
+    mt_hosts_rule_t rule = {.type = "regex", .rule = "^_service\\.example\\.test$", .address = "192.0.2.7", .enable = true};
     mt_hosts_rule_t *rules[] = {&rule};
-    mt_hosts_group_t group = {.enable = true, .priority = 300, .ipv4 = "192.0.2.7", .rules = rules, .n_rules = 1};
+    mt_hosts_group_t group = {.enable = true, .priority = 300, .rules = rules, .n_rules = 1};
     mt_hosts_group_t *groups[] = {&group};
     mt_hosts_config_t config = {.groups = groups, .n_groups = 1};
     mt_hosts_snapshot_t *old = NULL, *rejected = NULL;
     ASSERT_EQ(MT_OK, mt_hosts_snapshot_build(&config, &old));
-    rule.rule = "["; group.ipv4 = "192.0.2.9";
+    rule.rule = "["; rule.address = "192.0.2.9";
     ASSERT_EQ(MT_ERR_INVAL, mt_hosts_snapshot_build(&config, &rejected)); ASSERT(rejected == NULL);
     mt_dns_msg_t *reply = NULL;
     ASSERT_EQ(MT_OK, answer_name(old, "_service.example.test", MT_DNS_TYPE_A, &reply));
@@ -442,6 +445,105 @@ TEST pattern_snapshot_owns_compiled_data_and_rejects_bad_runtime_patterns(void)
     rule.type = "subnet"; rule.rule = "192.0.2.0/24";
     ASSERT_EQ(MT_ERR_INVAL, mt_hosts_snapshot_build(&config, &rejected)); ASSERT(rejected == NULL);
     mt_hosts_snapshot_free(old); PASS();
+}
+
+TEST discord_rows_return_all_four_addresses_and_disable_independently(void)
+{
+    const char *names[] = {"discord.com", "updates.discord.com", "media.discordapp.net",
+        "images-ext-1.discordapp.net", "images-ext-2.discordapp.net", "cdn.discordapp.com"};
+    const char *ips[] = {"162.159.138.232", "162.159.137.232", "162.159.128.233", "162.159.135.232"};
+    mt_hosts_rule_t rows[24] = {0}; mt_hosts_rule_t *rules[24];
+    for (size_t n = 0; n < 6; n++) {
+        for (size_t ip = 0; ip < 4; ip++) {
+            size_t index = n * 4 + ip;
+            rows[index] = (mt_hosts_rule_t){.rule = (char *)names[n], .address = (char *)ips[ip], .enable = true};
+            rules[index] = &rows[index];
+        }
+    }
+    mt_hosts_group_t group = {.enable = true, .priority = 300, .rules = rules, .n_rules = 24};
+    mt_hosts_group_t *groups[] = {&group};
+    mt_hosts_config_t config = {.groups = groups, .n_groups = 1};
+    for (unsigned pass = 0; pass < 2; pass++) {
+        if (pass) { rows[0].enable = false; }
+        mt_hosts_snapshot_t *snapshot = NULL;
+        ASSERT_EQ(MT_OK, mt_hosts_snapshot_build(&config, &snapshot));
+        for (size_t n = 0; n < 6; n++) {
+            mt_dns_msg_t *reply = NULL;
+            ASSERT_EQ(MT_OK, answer_name(snapshot, names[n], MT_DNS_TYPE_A, &reply));
+            size_t offset = pass && !n ? 1 : 0;
+            ASSERT_EQ(4 - offset, reply->n_answers);
+            for (size_t ip = offset; ip < 4; ip++) {
+                uint8_t bytes[4]; ASSERT_EQ(1, inet_pton(AF_INET, ips[ip], bytes));
+                ASSERT_EQ(0, memcmp(bytes, reply->answers[ip - offset].rdata, sizeof(bytes)));
+            }
+            mt_dns_msg_free(reply);
+            ASSERT_EQ(MT_OK, answer_name(snapshot, names[n], MT_DNS_TYPE_AAAA, &reply));
+            ASSERT_EQ(0u, reply->n_answers); mt_dns_msg_free(reply);
+        }
+        mt_hosts_snapshot_free(snapshot);
+    }
+    PASS();
+}
+
+TEST same_group_combines_all_matching_types_and_deduplicates_addresses(void)
+{
+    mt_hosts_rule_t rows[] = {
+        {.type = "domain", .rule = "api.example.test", .address = "192.0.2.1", .enable = true},
+        {.type = "namespace", .rule = "example.test", .address = "192.0.2.2", .enable = true},
+        {.type = "namespace", .rule = "api.example.test", .address = "192.0.2.3", .enable = true},
+        {.type = "wildcard", .rule = "*.example.test", .address = "192.0.2.4", .enable = true},
+        {.type = "regex", .rule = "^api\\.example\\.test$", .address = "192.0.2.1", .enable = true},
+        {.type = "regex", .rule = "^api\\.example\\.test$", .address = "2001:db8::1", .enable = true},
+        {.type = "namespace", .rule = "other.test", .address = "192.0.2.9", .enable = true},
+        {.type = "namespace", .rule = "example.test", .address = "192.0.2.8", .enable = false},
+    };
+    mt_hosts_rule_t *rules[8]; for (size_t i = 0; i < 8; i++) { rules[i] = &rows[i]; }
+    mt_hosts_group_t group = {.enable = true, .priority = 300, .rules = rules, .n_rules = 8};
+    mt_hosts_group_t *groups[] = {&group}; mt_hosts_config_t config = {.groups = groups, .n_groups = 1};
+    mt_hosts_snapshot_t *snapshot = NULL; ASSERT_EQ(MT_OK, mt_hosts_snapshot_build(&config, &snapshot));
+    mt_dns_msg_t *reply = NULL;
+    ASSERT_EQ(MT_OK, answer_name(snapshot, "api.example.test", MT_DNS_TYPE_A, &reply));
+    ASSERT_EQ(4u, reply->n_answers);
+    for (size_t i = 0; i < 4; i++) { ASSERT_EQ(i + 1, reply->answers[i].rdata[3]); }
+    mt_dns_msg_free(reply);
+    ASSERT_EQ(MT_OK, answer_name(snapshot, "api.example.test", MT_DNS_TYPE_AAAA, &reply));
+    ASSERT_EQ(1u, reply->n_answers); ASSERT_EQ(1u, reply->answers[0].rdata[15]); mt_dns_msg_free(reply);
+    ASSERT_EQ(MT_OK, answer_name(snapshot, "sub.example.test", MT_DNS_TYPE_A, &reply));
+    ASSERT_EQ(2u, reply->n_answers); ASSERT_EQ(2u, reply->answers[0].rdata[3]);
+    ASSERT_EQ(4u, reply->answers[1].rdata[3]); mt_dns_msg_free(reply);
+    ASSERT_EQ(MT_OK, answer_name(snapshot, "example.test", MT_DNS_TYPE_A, &reply));
+    ASSERT_EQ(1u, reply->n_answers); ASSERT_EQ(2u, reply->answers[0].rdata[3]); mt_dns_msg_free(reply);
+    mt_hosts_snapshot_free(snapshot); PASS();
+}
+
+TEST combined_pattern_address_bound_is_checked_before_publication(void)
+{
+    mt_hosts_rule_t *rows = calloc(1025, sizeof(*rows)); ASSERT(rows);
+    mt_hosts_rule_t **rules = calloc(1025, sizeof(*rules)); ASSERT(rules);
+    char (*ips)[32] = calloc(1025, sizeof(*ips)); ASSERT(ips);
+    for (size_t i = 0; i < 1025; i++) {
+        snprintf(ips[i], sizeof(ips[i]), "198.18.%u.%u", (unsigned)(i / 256), (unsigned)(i % 256));
+        rows[i] = (mt_hosts_rule_t){.type = "namespace", .rule = "example.test", .address = ips[i], .enable = true};
+        rules[i] = &rows[i];
+    }
+    mt_hosts_group_t group = {.enable = true, .priority = 300, .rules = rules, .n_rules = 1025};
+    mt_hosts_group_t *groups[] = {&group}; mt_hosts_config_t config = {.groups = groups, .n_groups = 1};
+    mt_hosts_snapshot_t *snapshot = NULL;
+    ASSERT_EQ(MT_ERR_LIMIT, mt_hosts_snapshot_build(&config, &snapshot)); ASSERT(snapshot == NULL);
+    rows[1024].type = "domain"; rows[1024].rule = "api.example.test";
+    ASSERT_EQ(MT_ERR_LIMIT, mt_hosts_snapshot_build(&config, &snapshot)); ASSERT(snapshot == NULL);
+    /* An exact row already in the pattern pool does not consume a new slot. */
+    rows[1024].address = ips[0];
+    ASSERT_EQ(MT_OK, mt_hosts_snapshot_build(&config, &snapshot));
+    mt_dns_msg_t *reply = NULL;
+    ASSERT_EQ(MT_OK, answer_name(snapshot, "api.example.test", MT_DNS_TYPE_A, &reply));
+    ASSERT_EQ(1024u, reply->n_answers); mt_dns_msg_free(reply); mt_hosts_snapshot_free(snapshot);
+    rows[1024].address = ips[1024]; rows[1024].enable = false;
+    ASSERT_EQ(MT_OK, mt_hosts_snapshot_build(&config, &snapshot)); mt_hosts_snapshot_free(snapshot);
+    /* A missing required per-row address cannot create an empty override. */
+    group.n_rules = 1; rows[0].type = "domain"; rows[0].address = NULL;
+    ASSERT_EQ(MT_ERR_INVAL, mt_hosts_snapshot_build(&config, &snapshot)); ASSERT(snapshot == NULL);
+    free(ips); free(rules); free(rows); PASS();
 }
 
 GREATEST_MAIN_DEFS();
@@ -458,5 +560,8 @@ int main(int argc, char **argv)
     RUN_TEST(manual_patterns_reuse_matching_semantics_with_dns_normalization);
     RUN_TEST(manual_pattern_priority_competes_with_exact_and_never_uses_family_fallback);
     RUN_TEST(pattern_snapshot_owns_compiled_data_and_rejects_bad_runtime_patterns);
+    RUN_TEST(discord_rows_return_all_four_addresses_and_disable_independently);
+    RUN_TEST(same_group_combines_all_matching_types_and_deduplicates_addresses);
+    RUN_TEST(combined_pattern_address_bound_is_checked_before_publication);
     GREATEST_MAIN_END();
 }

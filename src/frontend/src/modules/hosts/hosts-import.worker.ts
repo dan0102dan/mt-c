@@ -2,8 +2,6 @@ import { HostsDataError, parseHostGroupImport, type HostRuleType } from "./hosts
 
 export type HostImportRequest = {
   text: string;
-  ipv4: string;
-  ipv6: string;
   ruleType: HostRuleType;
 };
 export type HostImportResponse =
@@ -11,10 +9,10 @@ export type HostImportResponse =
   | { error: string; line?: number };
 
 self.onmessage = (event: MessageEvent<HostImportRequest>) => {
-  const { text, ipv4, ipv6, ruleType } = event.data;
+  const { text, ruleType } = event.data;
   let result: HostImportResponse;
   try {
-    result = { value: parseHostGroupImport(text, { ipv4, ipv6 }, ruleType) };
+    result = { value: parseHostGroupImport(text, ruleType) };
   } catch (error) {
     result =
       error instanceof HostsDataError

@@ -11,20 +11,26 @@
   import GroupPanel from "../groups/components/GroupPanel.svelte";
   import Search from "../groups/components/Search.svelte";
   import { GROUPS_STORE_CONTEXT, type GroupDropSlotData } from "../groups/groups.svelte";
-  import HostAddressFields from "./HostAddressFields.svelte";
   import type { HostGroupsStore } from "./hosts.svelte";
   import ImportHostsDialog from "./ImportHostsDialog.svelte";
 
   import { droppable } from "../../lib/dnd";
-  import { RULE_TYPES } from "../../types";
+  import { RULE_TYPES, type Rule } from "../../types";
+  import { copyRulePatternsToClipboard } from "../../utils/copy-rule-patterns";
   import { randomId } from "../../utils/defaults";
   import { toast } from "../../utils/events";
   import { CONFIG_TRANSFER_CONTEXT, type ConfigTransferControls } from "../config-transfer/context";
   import {
     hostGroupValidationError,
     hostRuleKey,
+    HostsDataError,
     isHostRuleType,
     makeHostRule,
+    normalizeHostPattern,
+    serializeHostRules,
+    validHostIPv4,
+    validHostIPv6,
+    validHostRulePattern,
     type HostGroupImport,
   } from "./hosts-data";
 
@@ -132,14 +138,42 @@
     const rules = value.rules.filter((rule) => !existing.has(hostRuleKey(rule)));
     await store.addRulesToGroup(
       index,
-      rules.map(({ rule, type }) => makeHostRule(rule, randomId(), type)),
+      rules.map(({ rule, type, address, enable }) =>
+        makeHostRule(rule, randomId(), type, address, enable),
+      ),
       { signal },
     );
-    group.ipv4 = value.ipv4;
-    group.ipv6 = value.ipv6;
+    if (rules.length) {
+      const filled = group.rules.filter(
+        (rule) => rule.name.trim() || normalizeHostPattern(rule.rule, rule.type),
+      );
+      if (filled.length !== group.rules.length) store.tracker.replaceArray(group.rules, filled);
+    }
     store.open_state[group.id] = true;
     store.markDataRevision();
     toast.success(`${t("Imported rules")}: ${rules.length}`);
+  }
+  function copyRules(rules: Rule[]) {
+    try {
+      copyRulePatternsToClipboard([{ rule: serializeHostRules(rules) }]);
+    } catch (error) {
+      toast.error(t(error instanceof HostsDataError ? error.message : "Failed to copy"));
+    }
+  }
+
+  function addressValid(rule: Rule) {
+    return (
+      (!rule.name.trim() && !normalizeHostPattern(rule.rule, rule.type)) ||
+      validHostIPv4(rule.name) ||
+      validHostIPv6(rule.name)
+    );
+  }
+
+  function patternValid(rule: Rule) {
+    return (
+      (!rule.name.trim() && !normalizeHostPattern(rule.rule, rule.type)) ||
+      validHostRulePattern(rule.rule, rule.type)
+    );
   }
 </script>
 
@@ -219,7 +253,6 @@
         {@const group_index = visible[index]}
         {@const group = store.hostGroups[group_index]}
         <div class="group-wrapper">
-          {#snippet addressFields()}<HostAddressFields {group} />{/snippet}
           {#if index === 0}<div
               class="drop-slot top"
               aria-hidden="true"
@@ -236,7 +269,13 @@
             {active}
             {ruleEstimate}
             onmeasureRules={(items) => ruleSize.learn(width, items)}
-            destination={addressFields}
+            showDestination={false}
+            ruleNameLabel="IP address"
+            ruleNamePlaceholder="IPv4 or IPv6"
+            ruleNameMinWidth="45ch"
+            isRuleNameValid={addressValid}
+            isRulePatternValid={patternValid}
+            onCopyRules={copyRules}
             ruleTypes={types}
             groupScope="host-group"
             ruleScope="host-rule"

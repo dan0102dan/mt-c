@@ -29,9 +29,15 @@ const hosts = (): HostsConfig => ({
       color: "#42bdf9",
       enable: true,
       priority: 300,
-      ipv4: "149.154.167.220",
-      ipv6: "",
-      rules: [{ id: "22222222", name: "", type: "domain", rule: "my.telegram.org", enable: true }],
+      rules: [
+        {
+          id: "22222222",
+          address: "149.154.167.220",
+          type: "domain",
+          rule: "my.telegram.org",
+          enable: true,
+        },
+      ],
     },
   ],
   subscriptions: [
@@ -98,7 +104,7 @@ Deno.test(
       imported.hosts!.subscriptions[0].overrides,
       current.hosts!.subscriptions[0].overrides,
     );
-    assert.equal(imported.hosts!.groups[0].ipv4, "149.154.167.220");
+    assert.equal(imported.hosts!.groups[0].rules[0].address, "149.154.167.220");
     assert.equal("interface" in imported.hosts!.groups[0], false);
     assert.equal(current.hosts!.subscriptions[0].lastUpdate, 1700000000);
   },
@@ -116,19 +122,28 @@ Deno.test(
     assert.deepEqual(plan.next.hosts, before.hosts);
     const staged = stageImportDraft(before, before, plan);
     const draft = copy(plan.next);
-    draft.hosts!.groups[0].ipv4 = "192.0.2.50";
+    draft.hosts!.groups[0].rules[0].address = "192.0.2.50";
     assert.deepEqual(projectImportDraft(staged, draft, ["groups"]).hosts, before.hosts);
-    assert.equal(projectImportDraft(staged, draft, ["hosts"]).hosts!.groups[0].ipv4, "192.0.2.50");
+    assert.equal(
+      projectImportDraft(staged, draft, ["hosts"]).hosts!.groups[0].rules[0].address,
+      "192.0.2.50",
+    );
   },
 );
 
 Deno.test("hosts typed patterns survive portable transfer and canonical acknowledgement", () => {
   const current = snapshot();
   current.hosts!.groups[0].rules = [
-    { id: "22222221", name: "", type: "domain", rule: "example.org", enable: true },
-    { id: "22222222", name: "", type: "namespace", rule: "example.org", enable: true },
-    { id: "22222223", name: "", type: "wildcard", rule: "*.EXAMPLE.ORG", enable: true },
-    { id: "22222224", name: "", type: "regex", rule: "(?-i)API\\D{1,3}#Example\\.", enable: false },
+    { id: "22222221", address: "192.0.2.1", type: "domain", rule: "example.org", enable: true },
+    { id: "22222222", address: "192.0.2.1", type: "namespace", rule: "example.org", enable: true },
+    { id: "22222223", address: "192.0.2.1", type: "wildcard", rule: "*.EXAMPLE.ORG", enable: true },
+    {
+      id: "22222224",
+      address: "192.0.2.1",
+      type: "regex",
+      rule: "(?-i)API\\D{1,3}#Example\\.",
+      enable: false,
+    },
   ];
   const original = copy(current.hosts!.groups[0].rules);
   const imported = decodePortable(JSON.stringify(exportSnapshot(current, { application: "mt-c" })));
@@ -152,19 +167,120 @@ Deno.test("hosts typed patterns survive portable transfer and canonical acknowle
   assert.throws(() => assertImportApplied(plan.next, downgraded));
 });
 
+Deno.test("hosts portable transfer keeps every address row for repeated domains", () => {
+  const current = snapshot();
+  const names = [
+    "discord.com",
+    "updates.discord.com",
+    "media.discordapp.net",
+    "images-ext-1.discordapp.net",
+    "images-ext-2.discordapp.net",
+    "cdn.discordapp.com",
+  ];
+  const addresses = ["162.159.138.232", "162.159.137.232", "162.159.128.233", "162.159.135.232"];
+  let id = 0x22000000;
+  current.hosts!.groups[0].rules = names.flatMap((rule) =>
+    addresses.map((address) => ({
+      id: (++id).toString(16),
+      type: "domain" as const,
+      rule,
+      address,
+      enable: true,
+    })),
+  );
+  current.hosts!.groups[0].rules[3].enable = false;
+  const imported = decodePortable(JSON.stringify(exportSnapshot(current, { application: "mt-c" })));
+  const plan = planImport(
+    { ...snapshot(), hosts: { groups: [], subscriptions: [] } },
+    imported,
+    options(),
+  );
+  assert.deepEqual(plan.problems, []);
+  assert.deepEqual(plan.next.hosts!.groups[0].rules, current.hosts!.groups[0].rules);
+  const payload = configForApply(server(), plan.next);
+  assert.equal(payload.hosts!.groups[0].rules.length, 24);
+  assert.equal(payload.hosts!.groups[0].rules[3].enable, false);
+  assert.equal("ipv4" in payload.hosts!.groups[0], false);
+  assert.equal("ipv6" in payload.hosts!.groups[0], false);
+  assert.equal("name" in payload.hosts!.groups[0].rules[0], false);
+  assertImportApplied(plan.next, payload);
+  const incomplete = copy(payload);
+  incomplete.hosts!.groups[0].rules.splice(3, 1);
+  assert.throws(() => assertImportApplied(plan.next, incomplete), /not confirmed/);
+  const wrongAddress = copy(payload);
+  wrongAddress.hosts!.groups[0].rules[3].address = "192.0.2.99";
+  assert.throws(() => assertImportApplied(plan.next, wrongAddress), /not confirmed/);
+});
+
+Deno.test(
+  "legacy portable group addresses expand without losing type, enable or identities",
+  () => {
+    const legacy = {
+      hosts: {
+        groups: [
+          {
+            id: "11111111",
+            name: "Legacy",
+            color: "#ffffff",
+            enable: true,
+            priority: 300,
+            ipv4: "192.0.2.1",
+            ipv6: "2001:db8::1",
+            rules: [
+              {
+                id: "22222222",
+                name: "Old label",
+                type: "namespace",
+                rule: "example.org",
+                enable: false,
+              },
+            ],
+          },
+        ],
+        subscriptions: [],
+      },
+    };
+    const imported = decodePortable(JSON.stringify(legacy));
+    const group = imported.hosts!.groups[0];
+    assert.equal(group.rules.length, 2);
+    assert.equal(group.rules[0].id, "22222222");
+    assert.notEqual(group.rules[1].id, group.rules[0].id);
+    assert.notEqual(group.rules[1].id, group.id);
+    assert.deepEqual(
+      group.rules.map(({ address }) => address),
+      ["192.0.2.1", "2001:db8::1"],
+    );
+    assert.ok(group.rules.every((rule) => rule.type === "namespace" && !rule.enable));
+    assert.equal("ipv4" in group, false);
+    assert.equal("ipv6" in group, false);
+    assert.equal("name" in group.rules[0], false);
+    const empty = { ...snapshot(), hosts: { groups: [], subscriptions: [] } };
+    const plan = planImport(empty, imported, options());
+    assert.deepEqual(plan.problems, []);
+    const payload = configForApply(server(), plan.next);
+    assertImportApplied(plan.next, payload);
+    const roundTrip = decodePortable(
+      JSON.stringify(exportSnapshot(plan.next, { application: "mt-c" })),
+    );
+    assert.deepEqual(roundTrip.hosts!.groups, plan.next.hosts!.groups);
+    assert.equal(legacy.hosts.groups[0].rules.length, 1);
+    assert.equal(legacy.hosts.groups[0].rules[0].name, "Old label");
+  },
+);
+
 Deno.test("hosts import keeps, replaces and copies sources with separate child identities", () => {
   const current = snapshot();
   const incoming = hosts();
-  incoming.groups[0].ipv4 = "192.0.2.10";
+  incoming.groups[0].rules[0].address = "192.0.2.10";
   const keep = planImport(current, { hosts: incoming }, options());
   assert.equal(keep.conflicts.length, 1);
-  assert.equal(keep.next.hosts!.groups[0].ipv4, "149.154.167.220");
+  assert.equal(keep.next.hosts!.groups[0].rules[0].address, "149.154.167.220");
   const replace = planImport(
     current,
     { hosts: incoming },
     options({ choices: new Map([["hosts:group:11111111", "replace"]]) }),
   );
-  assert.equal(replace.next.hosts!.groups[0].ipv4, "192.0.2.10");
+  assert.equal(replace.next.hosts!.groups[0].rules[0].address, "192.0.2.10");
   const copied = planImport(
     current,
     { hosts: incoming },
@@ -228,7 +344,7 @@ Deno.test(
     const incoming = hosts();
     incoming.groups[0].rules.push({
       id: "66666666",
-      name: "",
+      address: "192.0.2.1",
       type: "domain",
       rule: "imported.example",
       enable: true,
@@ -307,13 +423,13 @@ Deno.test("hosts snapshot adapter preserves cache metadata and absent-source ove
 Deno.test("hosts acknowledgement retains edits made while saving", () => {
   const submitted = snapshot();
   const editor = copy(submitted);
-  editor.hosts!.groups[0].ipv4 = "192.0.2.90";
+  editor.hosts!.groups[0].rules[0].address = "192.0.2.90";
   const confirmed = copy(submitted);
   confirmed.hosts!.groups[0].name = "Canonical name";
   const retained = rebaseImportDraft(submitted, editor, confirmed);
   assert.equal(retained.hosts!.groups[0].name, "Canonical name");
-  assert.equal(retained.hosts!.groups[0].ipv4, "192.0.2.90");
-  assert.equal(confirmed.hosts!.groups[0].ipv4, "149.154.167.220");
+  assert.equal(retained.hosts!.groups[0].rules[0].address, "192.0.2.90");
+  assert.equal(confirmed.hosts!.groups[0].rules[0].address, "149.154.167.220");
 });
 
 Deno.test(
@@ -342,10 +458,10 @@ Deno.test(
 
 Deno.test("hosts acknowledgement treats libc and browser IPv4-mapped IPv6 formats equally", () => {
   const expected = snapshot();
-  expected.hosts!.groups[0].ipv6 = "::ffff:c000:201";
+  expected.hosts!.groups[0].rules[0].address = "::ffff:c000:201";
   expected.hosts!.subscriptions[0].rules[0].address = "::ffff:c000:201";
   const canonical = configForApply(server(), expected);
-  canonical.hosts!.groups[0].ipv6 = "::ffff:192.0.2.1";
+  canonical.hosts!.groups[0].rules[0].address = "::ffff:192.0.2.1";
   canonical.hosts!.subscriptions[0].rules[0].address = "::ffff:192.0.2.1";
   canonical.hosts!.subscriptions[0].overrides!.push({
     rule: "example.org",

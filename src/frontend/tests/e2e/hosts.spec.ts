@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import {
+  normalizeHostAddress,
   normalizeHostPattern,
   type HostGroup,
   type HostSubscription,
@@ -24,9 +25,15 @@ const hostGroup = (): HostGroup => ({
   color: "#42bdf9",
   enable: true,
   priority: 300,
-  ipv4: "149.154.167.220",
-  ipv6: "",
-  rules: [{ id: "b1000001", name: "", type: "domain", rule: "my.telegram.org", enable: true }],
+  rules: [
+    {
+      id: "b1000001",
+      address: "149.154.167.220",
+      type: "domain",
+      rule: "my.telegram.org",
+      enable: true,
+    },
+  ],
 });
 const hostSubscription = (): HostSubscription => ({
   id: "c0000001",
@@ -92,11 +99,9 @@ async function backend(
     color: group.color,
     priority: group.priority,
     enable: group.enable,
-    ipv4: group.ipv4.trim(),
-    ipv6: group.ipv6 ? new URL(`http://[${group.ipv6}]/`).hostname.slice(1, -1) : "",
     rules: group.rules.map((rule) => ({
       ...rule,
-      name: rule.name.trim(),
+      address: normalizeHostAddress(rule.address),
       rule: normalizeHostPattern(rule.rule, rule.type),
     })),
   });
@@ -262,7 +267,17 @@ async function openHosts(page: Page, section: "groups" | "subscriptions" = "grou
   await navigation
     .getByRole("tab", { name: section === "groups" ? "Groups" : "Subscriptions", exact: true })
     .click();
-  return page.getByRole("tabpanel", { name: "Domain addresses", exact: true });
+  const hosts = page.getByRole("tabpanel", { name: "Domain addresses", exact: true });
+  if (section === "groups") {
+    await expect(
+      hosts
+        .locator(".group")
+        .or(hosts.getByText("No groups yet", { exact: true }))
+        .first(),
+    ).toBeVisible();
+    if (await hosts.locator(".group").count()) await expand(hosts.locator(".group").first());
+  }
+  return hosts;
 }
 
 async function expand(panel: Locator) {
@@ -292,10 +307,13 @@ test("three Russian top tabs contain separate routing and address source mini-ta
   await mainTabs(page).getByRole("tab", { name: "Адреса доменов", exact: true }).click();
   const addresses = page.getByRole("tablist", { name: "Источники адресов доменов", exact: true });
   await expect(addresses.getByRole("tab")).toHaveText(["Группы", "Подписки"]);
-  await expect(page.getByRole("textbox", { name: "IP-адрес: Telegram", exact: true })).toHaveValue(
+  await expand(page.locator('.group[data-uuid="b0000001"]'));
+  await expect(page.getByRole("textbox", { name: "IP-адрес", exact: true })).toHaveValue(
     "149.154.167.220",
   );
-  await expect(page.locator('.group[data-uuid="b0000001"] .host-address-field')).toHaveCount(1);
+  await expect(
+    page.locator('.group[data-uuid="b0000001"] .group-header input[placeholder="IPv4 или IPv6"]'),
+  ).toHaveCount(0);
   await addresses.getByRole("tab", { name: "Подписки", exact: true }).click();
   await expect(page.locator('.subscription-panel[data-uuid="c0000001"]')).toBeVisible();
   await mainTabs(page).getByRole("tab", { name: "Маршрутизация", exact: true }).click();
@@ -316,8 +334,9 @@ test("one hosts address field detects IPv4 and replaces it with IPv6 only on exp
   const card = hosts.locator(".group").first();
   await expect(card.getByPlaceholder("group name...", { exact: true })).toBeFocused();
   await card.getByPlaceholder("group name...", { exact: true }).fill("Home network");
-  const address = card.getByRole("textbox", { name: "IP address: Home network", exact: true });
-  await expect(card.locator(".host-address-field")).toHaveCount(1);
+  const address = card.getByRole("textbox", { name: "IP address", exact: true });
+  await expect(card.locator(".name input")).toHaveCount(1);
+  await expect(card.locator('.group-header input[placeholder="IPv4 or IPv6"]')).toHaveCount(0);
   await expect(address).toHaveAttribute("placeholder", "IPv4 or IPv6");
   await address.fill("192.168.1.999");
   await card.getByPlaceholder("rule pattern...", { exact: true }).fill("nas.home.arpa");
@@ -343,11 +362,9 @@ test("one hosts address field detects IPv4 and replaces it with IPv6 only on exp
   const sent = state.groupWrites[0].groups[0];
   expect(sent).toMatchObject({
     name: "Home network",
-    ipv4: "192.168.1.10",
-    ipv6: "",
     enable: true,
     priority: 300,
-    rules: [{ name: "", type: "domain", rule: "nas.home.arpa", enable: true }],
+    rules: [{ address: "192.168.1.10", type: "domain", rule: "nas.home.arpa", enable: true }],
   });
   expect(sent).not.toHaveProperty("interface");
   expect(sent).not.toHaveProperty("profile");
@@ -367,7 +384,7 @@ test("one hosts address field detects IPv4 and replaces it with IPv6 only on exp
   await expect(address).toHaveValue("d12:3456:789a:");
   expect(await address.evaluate((input: HTMLInputElement) => input.selectionStart)).toBe(0);
   expect(state.groupWrites).toHaveLength(1);
-  expect(state.groups[0].ipv4).toBe("192.168.1.10");
+  expect(state.groups[0].rules[0].address).toBe("192.168.1.10");
   await address.fill("fd12:3456:789a::10");
   await expect(address).toHaveAttribute("aria-invalid", "false");
   await expect(save).not.toHaveAttribute("data-save-blocked", "true");
@@ -377,15 +394,14 @@ test("one hosts address field detects IPv4 and replaces it with IPv6 only on exp
   await expect(save).toBeDisabled();
   expect(state.groupWrites[1].groups[0]).toMatchObject({
     name: "Home network",
-    ipv4: "",
-    ipv6: "fd12:3456:789a::10",
+    rules: [{ address: "fd12:3456:789a::10" }],
   });
   expect(writesToRouting(state)).toEqual([]);
   await page.reload();
   await openHosts(page);
-  await expect(
-    page.getByRole("textbox", { name: "IP address: Home network", exact: true }),
-  ).toHaveValue("fd12:3456:789a::10");
+  await expect(page.getByRole("textbox", { name: "IP address", exact: true })).toHaveValue(
+    "fd12:3456:789a::10",
+  );
   await expect(save).toBeDisabled();
   expect(state.unexpected).toEqual([]);
 });
@@ -408,6 +424,7 @@ test("manual hosts rule types survive editing, navigation, save and reload", asy
     await expect(page.getByRole("option")).toHaveText(["Namespace", "Wildcard", "Regex", "Domain"]);
     await page.getByRole("option", { name: label, exact: true }).click();
     await row.locator(".pattern-input").fill(pattern);
+    await row.getByRole("textbox", { name: "IP address", exact: true }).fill("149.154.167.220");
   }
   expect(state.groupWrites).toHaveLength(0);
   await openMainTab(page, "Settings");
@@ -424,7 +441,10 @@ test("manual hosts rule types survive editing, navigation, save and reload", asy
     { type: "namespace", rule: "my.telegram.org" },
     { type: "domain", rule: "my.telegram.org" },
   ]);
-  expect(sent.ipv4).toBe("149.154.167.220");
+  expect(sent.rules.every((rule) => rule.address === "149.154.167.220")).toBe(true);
+  expect(sent).not.toHaveProperty("ipv4");
+  expect(sent).not.toHaveProperty("ipv6");
+  expect(sent.rules.every((rule) => !("name" in rule))).toBe(true);
   expect(sent).not.toHaveProperty("interface");
   await page.reload();
   await openHosts(page);
@@ -495,6 +515,10 @@ test("hosts list import uses the selected type and keeps hosts-file rows exact",
     await expect(dialog).toBeHidden();
   }
   await expect(card.locator(".rule")).toHaveCount(5);
+  await expect(page.locator("#save-host-groups")).toHaveAttribute("data-save-blocked", "true");
+  for (const input of await card.getByRole("textbox", { name: "IP address", exact: true }).all()) {
+    if (!(await input.inputValue())) await input.fill("149.154.167.220");
+  }
   expect(state.groupWrites).toHaveLength(0);
   await page.locator("#save-host-groups").click();
   await expect.poll(() => state.groupWrites.length).toBe(1);
@@ -802,20 +826,20 @@ for (const failure of ["server", "conflict", "network", "malformed"] as const) {
     state.failure = failure;
     await page.goto("/");
     const hosts = await openHosts(page);
-    const field = hosts.getByRole("textbox", { name: "IP address: Telegram", exact: true });
+    const field = hosts.getByRole("textbox", { name: "IP address", exact: true });
     const save = page.locator("#save-host-groups");
     await field.fill("149.154.167.221");
     await save.click();
     await expect.poll(() => state.groupWrites.length).toBe(1);
     await expect(save).toBeEnabled();
     await expect(field).toHaveValue("149.154.167.221");
-    expect(state.groups[0].ipv4).toBe("149.154.167.220");
+    expect(state.groups[0].rules[0].address).toBe("149.154.167.220");
     await expect(page.getByText("Saved", { exact: true })).toHaveCount(0);
     await save.click();
     await expect.poll(() => state.groupWrites.length).toBe(2);
     await expect(save).toBeDisabled();
     expect(state.groupWrites[1]).toEqual(state.groupWrites[0]);
-    expect(state.diskGroups[0].ipv4).toBe("149.154.167.221");
+    expect(state.diskGroups[0].rules[0].address).toBe("149.154.167.221");
     expect(writesToRouting(state)).toEqual([]);
     expect(state.unexpected).toEqual([]);
   });
@@ -828,19 +852,17 @@ test("an applied hosts disk failure remains retryable until persistence succeeds
   state.failure = "persistence";
   await page.goto("/");
   const hosts = await openHosts(page);
-  await hosts
-    .getByRole("textbox", { name: "IP address: Telegram", exact: true })
-    .fill("149.154.167.221");
+  await hosts.getByRole("textbox", { name: "IP address", exact: true }).fill("149.154.167.221");
   const save = page.locator("#save-host-groups");
   await save.click();
   await expect.poll(() => state.groupWrites.length).toBe(1);
   await expect(save).toBeEnabled();
-  expect(state.groups[0].ipv4).toBe("149.154.167.221");
-  expect(state.diskGroups[0].ipv4).toBe("149.154.167.220");
+  expect(state.groups[0].rules[0].address).toBe("149.154.167.221");
+  expect(state.diskGroups[0].rules[0].address).toBe("149.154.167.220");
   await save.click();
   await expect.poll(() => state.groupWrites.length).toBe(2);
   await expect(save).toBeDisabled();
-  expect(state.diskGroups[0].ipv4).toBe("149.154.167.221");
+  expect(state.diskGroups[0].rules[0].address).toBe("149.154.167.221");
   expect(state.unexpected).toEqual([]);
 });
 
@@ -857,9 +879,7 @@ test("routing drafts survive nested and top-tab switches and an unrelated hosts 
   await routingTabs.getByRole("tab", { name: "Subscriptions", exact: true }).click();
   await expect(page.locator('.subscription-panel[data-uuid="a0000002"]')).toBeVisible();
   const hosts = await openHosts(page);
-  await hosts
-    .getByRole("textbox", { name: "IP address: Telegram", exact: true })
-    .fill("149.154.167.221");
+  await hosts.getByRole("textbox", { name: "IP address", exact: true }).fill("149.154.167.221");
   await page.locator("#save-host-groups").click();
   await expect(page.locator("#save-host-groups")).toBeDisabled();
   await mainTabs(page).getByRole("tab", { name: "Settings", exact: true }).click();
@@ -878,5 +898,135 @@ test("routing drafts survive nested and top-tab switches and an unrelated hosts 
   await expect(page.locator("#save-changes")).toBeEnabled();
   expect(state.groupWrites).toHaveLength(1);
   expect(writesToRouting(state)).toEqual([]);
+  expect(state.unexpected).toEqual([]);
+});
+
+test("a standard Discord hosts list imports 24 independent address rows and copies unchanged", async ({
+  page,
+}) => {
+  const state = await backend(page, { groups: [] });
+  const names = [
+    "discord.com",
+    "updates.discord.com",
+    "media.discordapp.net",
+    "images-ext-1.discordapp.net",
+    "images-ext-2.discordapp.net",
+    "cdn.discordapp.com",
+  ];
+  const addresses = ["162.159.138.232", "162.159.137.232", "162.159.128.233", "162.159.135.232"];
+  const text = names.flatMap((name) => addresses.map((address) => `${address} ${name}`)).join("\n");
+  await page.goto("/");
+  const hosts = await openHosts(page);
+  await hosts.getByRole("button", { name: "Add Group", exact: true }).click();
+  const card = hosts.locator(".group").first();
+  await card.getByPlaceholder("group name...", { exact: true }).fill("Discord");
+  await card.locator(".group-actions button:has(.lucide-list-plus)").click();
+  const dialog = page.getByRole("dialog", { name: "Import Rule List", exact: true });
+  await dialog.getByRole("textbox", { name: "Rule list or hosts text", exact: true }).fill(text);
+  await dialog.getByRole("button", { name: "Import", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await expect(card.locator(".group-rules-header-column.total")).toHaveText("#24");
+  await expect(card.locator(".duplicate-indicator")).toHaveCount(0);
+  await expect(card.locator(".group-rules-header-column")).toHaveText([
+    "#24",
+    "IP address",
+    "Type",
+    "Pattern",
+    "Enabled",
+  ]);
+  await expect(
+    card.locator(".group-header").getByRole("textbox", { name: "IP address", exact: true }),
+  ).toHaveCount(0);
+  expect(state.groupWrites).toHaveLength(0);
+
+  await page.evaluate(() => {
+    document.execCommand = (command: string) => {
+      if (command !== "copy") return false;
+      const textarea = document.activeElement;
+      if (!(textarea instanceof HTMLTextAreaElement)) return false;
+      document.documentElement.dataset.hostsClipboard = textarea.value;
+      return true;
+    };
+  });
+  await card.locator(".group-actions button:has(.lucide-copy)").click();
+  expect(await page.evaluate(() => document.documentElement.dataset.hostsClipboard)).toBe(text);
+  const save = page.locator("#save-host-groups");
+  await expect(save).not.toHaveAttribute("data-save-blocked", "true");
+  await save.click();
+  await expect.poll(() => state.groupWrites.length).toBe(1);
+  await expect(save).toBeDisabled();
+  const saved = state.groups[0];
+  expect(saved.rules).toHaveLength(24);
+  for (const name of names)
+    expect(saved.rules.filter((rule) => rule.rule === name).map((rule) => rule.address)).toEqual(
+      addresses,
+    );
+  expect(saved).not.toHaveProperty("ipv4");
+  expect(saved.rules.every((rule) => !("name" in rule))).toBe(true);
+
+  // Disable one pair, without disabling the other addresses for the same name.
+  const row = card.locator(`.rule[data-uuid="${saved.rules[0].id}"]`);
+  await row.getByRole("switch").click();
+  await save.click();
+  await expect.poll(() => state.groupWrites.length).toBe(2);
+  expect(state.groups[0].rules.slice(0, 4).map((rule) => rule.enable)).toEqual([
+    false,
+    true,
+    true,
+    true,
+  ]);
+  await page.reload();
+  await openHosts(page);
+  await expect(card.locator(".group-rules-header-column.total")).toHaveText("#24");
+  await expect(row.getByRole("switch")).toHaveAttribute("aria-checked", "false");
+  expect(writesToRouting(state)).toEqual([]);
+  expect(state.unexpected).toEqual([]);
+});
+
+test("per-rule IP fields fit full IPv6 and keep column geometry on desktop and mobile", async ({
+  page,
+}) => {
+  const group = hostGroup();
+  const longest = "ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255";
+  expect(longest).toHaveLength(45);
+  group.rules[0].address = longest;
+  const state = await backend(page, { groups: [group] });
+  await page.goto("/");
+  const hosts = await openHosts(page);
+  const card = hosts.locator(".group").first();
+  const field = card.getByRole("textbox", { name: "IP address", exact: true });
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(field).toHaveValue(longest);
+    await expect
+      .poll(() => field.evaluate((node: HTMLInputElement) => node.scrollWidth <= node.clientWidth))
+      .toBe(true);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(
+      true,
+    );
+    const scroll = card.locator(".wide-name-column").first();
+    if (width === 1280) {
+      const offsets = await card.evaluate((node) => {
+        const headers = [...node.querySelectorAll(".group-rules-header-column")].slice(1, 4);
+        const cells = [".name", ".type", ".pattern"].map(
+          (selector) => node.querySelector(`.rule-row ${selector}`)!,
+        );
+        return headers.map((header, index) =>
+          Math.abs(header.getBoundingClientRect().left - cells[index].getBoundingClientRect().left),
+        );
+      });
+      expect(offsets.every((offset) => offset < 2)).toBe(true);
+    } else {
+      expect(await scroll.evaluate((node) => node.scrollWidth > node.clientWidth)).toBe(true);
+      await scroll.evaluate((node) => {
+        node.scrollLeft = node.scrollWidth;
+      });
+      await expect(card.locator(".rule .actions button")).toBeVisible();
+      await scroll.evaluate((node) => {
+        node.scrollLeft = 0;
+      });
+    }
+  }
+  expect(state.groupWrites).toHaveLength(0);
   expect(state.unexpected).toEqual([]);
 });

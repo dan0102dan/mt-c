@@ -24,7 +24,9 @@ TEST hosts_yaml_json_roundtrip_and_snapshot(void) {
     ASSERT_EQ(MT_OK, mt_config_load_buffer(&a, config, strlen(config)));
     ASSERT(a.hosts.present); ASSERT_EQ(1u, a.hosts.n_groups); ASSERT_EQ(1u, a.hosts.n_subscriptions);
     ASSERT_STR_EQ("my.telegram.org", a.hosts.groups[0]->rules[0]->rule);
-    ASSERT_STR_EQ("2001:db8::1", a.hosts.groups[0]->ipv6);
+    ASSERT_EQ(2u, a.hosts.groups[0]->n_rules);
+    ASSERT_STR_EQ("149.154.167.220", a.hosts.groups[0]->rules[0]->address);
+    ASSERT_STR_EQ("2001:db8::1", a.hosts.groups[0]->rules[1]->address);
     ASSERT_STR_EQ("#aabbcc", a.hosts.groups[0]->color);
     ASSERT_EQ(MT_GROUP_DEFAULT_PRIORITY, a.hosts.groups[0]->priority);
     ASSERT_EQ(MT_SUBSCRIPTION_DEFAULT_PRIORITY, a.hosts.subscriptions[0]->priority);
@@ -39,6 +41,75 @@ TEST hosts_yaml_json_roundtrip_and_snapshot(void) {
     ASSERT_EQ(MT_OK, mt_config_save_json(&b, "0.8", &snapshot));
     ASSERT(cJSON_IsObject(cJSON_GetObjectItemCaseSensitive(snapshot, "hosts")));
     cJSON_Delete(snapshot); free(text); mt_config_clear(&a); mt_config_clear(&b); PASS();
+}
+
+TEST legacy_targets_expand_stably_and_explicit_addresses_win(void) {
+    const char *text = "{\"groups\":["
+        "{\"id\":\"00000001\",\"name\":\"Legacy\",\"ipv4\":\"192.0.2.1\",\"ipv6\":\"2001:0DB8::1\",\"rules\":["
+        "{\"id\":\"00000002\",\"type\":\"namespace\",\"rule\":\"Example.Test.\",\"enable\":false},"
+        "{\"id\":\"00000003\",\"type\":\"domain\",\"rule\":\"explicit.test\",\"address\":\"192.0.2.9\",\"enable\":true}]},"
+        "{\"id\":\"00000004\",\"name\":\"IPv6\",\"ipv4\":\"  \",\"ipv6\":\"2001:db8::2\",\"rules\":["
+        "{\"id\":\"00000005\",\"rule\":\"six.test\",\"enable\":true}]},"
+        "{\"id\":\"00000006\",\"name\":\"Empty\",\"rules\":[]}]}";
+    cJSON *input = cJSON_Parse(text); ASSERT(input);
+    mt_hosts_config_t a = {0}, b = {0}, clone = {0};
+    ASSERT_EQ(MT_OK, mt_hosts_config_parse_json(input, &a, true, NULL, 0));
+    ASSERT_EQ(MT_OK, mt_hosts_config_parse_json(input, &b, true, NULL, 0));
+    cJSON_Delete(input);
+    ASSERT_EQ(3u, a.groups[0]->n_rules);
+    ASSERT_STR_EQ("192.0.2.1", a.groups[0]->rules[0]->address);
+    ASSERT_STR_EQ("2001:db8::1", a.groups[0]->rules[1]->address);
+    ASSERT_STR_EQ("192.0.2.9", a.groups[0]->rules[2]->address);
+    ASSERT_STR_EQ("namespace", a.groups[0]->rules[1]->type);
+    ASSERT_STR_EQ("example.test", a.groups[0]->rules[1]->rule);
+    ASSERT(!a.groups[0]->rules[0]->enable); ASSERT(!a.groups[0]->rules[1]->enable);
+    char id[MT_ID_STR_LEN]; mt_id_format(a.groups[0]->rules[1]->id, id);
+    ASSERT_STR_EQ("00000007", id); /* all later original IDs reserved first */
+    mt_id_format(a.groups[0]->rules[0]->id, id); ASSERT_STR_EQ("00000002", id);
+    ASSERT_EQ(1u, a.groups[1]->n_rules); ASSERT_STR_EQ("2001:db8::2", a.groups[1]->rules[0]->address);
+    ASSERT_EQ(0u, a.groups[2]->n_rules);
+    ASSERT_EQ(MT_OK, mt_hosts_config_clone(&clone, &a));
+    cJSON *first = mt_hosts_config_json(&a, true), *second = mt_hosts_config_json(&b, true);
+    cJSON *cloned = mt_hosts_config_json(&clone, true); ASSERT(first && second && cloned);
+    ASSERT(cJSON_Compare(first, second, true)); ASSERT(cJSON_Compare(first, cloned, true));
+    const cJSON *group = cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(first, "groups"), 0);
+    ASSERT(!cJSON_GetObjectItemCaseSensitive(group, "ipv4")); ASSERT(!cJSON_GetObjectItemCaseSensitive(group, "ipv6"));
+    const cJSON *row = cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(group, "rules"), 0);
+    ASSERT(!cJSON_GetObjectItemCaseSensitive(row, "name"));
+    cJSON_Delete(first); cJSON_Delete(second); cJSON_Delete(cloned);
+    mt_hosts_config_clear(&a); mt_hosts_config_clear(&b); mt_hosts_config_clear(&clone); PASS();
+}
+
+TEST manual_duplicate_identity_includes_type_pattern_and_address(void) {
+    const char *text = "{\"groups\":[{\"id\":\"aabbccdd\",\"name\":\"Multiple\",\"rules\":["
+        "{\"id\":\"00000001\",\"rule\":\"EXAMPLE.TEST.\",\"address\":\"192.0.2.1\"},"
+        "{\"id\":\"00000002\",\"rule\":\"example.test\",\"address\":\"192.0.2.2\"},"
+        "{\"id\":\"00000003\",\"rule\":\"example.test\",\"address\":\"2001:0DB8::1\"},"
+        "{\"id\":\"00000004\",\"type\":\"namespace\",\"rule\":\"example.test\",\"address\":\"192.0.2.1\"}]}]}";
+    cJSON *input = cJSON_Parse(text); ASSERT(input); mt_hosts_config_t cfg = {0};
+    ASSERT_EQ(MT_OK, mt_hosts_config_parse_json(input, &cfg, false, NULL, 0));
+    ASSERT_EQ(4u, cfg.groups[0]->n_rules); ASSERT_STR_EQ("2001:db8::1", cfg.groups[0]->rules[2]->address);
+    mt_hosts_config_clear(&cfg);
+    cJSON *group = cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(input, "groups"), 0);
+    cJSON *rules = cJSON_GetObjectItemCaseSensitive(group, "rules");
+    cJSON *duplicate = cJSON_Duplicate(cJSON_GetArrayItem(rules, 2), true); ASSERT(duplicate);
+    ASSERT(cJSON_ReplaceItemInObjectCaseSensitive(duplicate, "id", cJSON_CreateString("00000005")));
+    ASSERT(cJSON_ReplaceItemInObjectCaseSensitive(duplicate, "address", cJSON_CreateString("2001:db8:0:0:0:0:0:1")));
+    ASSERT(cJSON_AddItemToArray(rules, duplicate));
+    ASSERT_EQ(MT_ERR_EXIST, mt_hosts_config_parse_json(input, &cfg, false, NULL, 0));
+    ASSERT_EQ(0u, cfg.n_groups); cJSON_Delete(input); PASS();
+}
+
+TEST invalid_explicit_row_address_never_uses_legacy_target(void) {
+    const char *values[] = {"\"\"", "\"bad\"", "null", "123", "\"192.0.2.1, 2001:db8::1\""};
+    for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); i++) {
+        char text[512]; snprintf(text, sizeof(text), "{\"groups\":[{\"name\":\"Legacy\",\"ipv4\":\"192.0.2.1\","
+            "\"rules\":[{\"rule\":\"example.test\",\"address\":%s}]}]}", values[i]);
+        cJSON *input = cJSON_Parse(text); ASSERT(input); mt_hosts_config_t cfg = {0};
+        ASSERT_EQ(MT_ERR_INVAL, mt_hosts_config_parse_json(input, &cfg, false, NULL, 0));
+        ASSERT_EQ(0u, cfg.n_groups); cJSON_Delete(input);
+    }
+    PASS();
 }
 
 TEST legacy_config_stays_unchanged_and_hosts_overlay_is_explicit(void) {
@@ -235,6 +306,9 @@ GREATEST_MAIN_DEFS();
 int main(int argc, char **argv) {
     GREATEST_MAIN_BEGIN();
     RUN_TEST(hosts_yaml_json_roundtrip_and_snapshot);
+    RUN_TEST(legacy_targets_expand_stably_and_explicit_addresses_win);
+    RUN_TEST(manual_duplicate_identity_includes_type_pattern_and_address);
+    RUN_TEST(invalid_explicit_row_address_never_uses_legacy_target);
     RUN_TEST(legacy_config_stays_unchanged_and_hosts_overlay_is_explicit);
     RUN_TEST(typed_manual_rules_survive_json_yaml_clone_and_legacy_default);
     RUN_TEST(manual_pattern_validation_is_type_specific_and_bounded);

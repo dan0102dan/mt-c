@@ -52,12 +52,10 @@ export function registerMockHostsRoutes(app: Hono) {
         color: "#5b337f",
         priority: 300,
         enable: true,
-        ipv4: "149.154.167.220",
-        ipv6: "",
         rules: [
           {
             id: "61000001",
-            name: "Telegram",
+            address: "149.154.167.220",
             type: "domain",
             rule: "my.telegram.org",
             enable: true,

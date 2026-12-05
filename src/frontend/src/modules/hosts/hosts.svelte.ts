@@ -15,6 +15,7 @@ import {
   hostGroupsSnapshot,
   hostGroupToEditor,
   hostGroupValidationError,
+  hostRuleKey,
   hostRuleValidationError,
   HostsDataError,
   hostSubscriptionsSnapshot,
@@ -64,13 +65,17 @@ export class HostGroupsStore extends GroupsStore {
   validationError = $derived(
     this.hostGroups
       .map((group) => hostGroupValidationError({ ...group, rules: [] }))
-      .find(Boolean) ?? (!this.valid_rules ? "Enter a valid hosts rule pattern" : undefined),
+      .find(Boolean) ??
+      (this.duplicateRuleIds.size ? "Duplicate hosts rule in a group" : undefined) ??
+      (!this.valid_rules ? "Check group fields" : undefined),
   );
   canSaveHosts = $derived(
     this.hasUnsavedChanges && !this.saving && !this.validationPending && !this.validationError,
   );
 
   override isRuleValid = (_groupId: string, rule: Rule) => !hostRuleValidationError(rule);
+  override getRuleDuplicateKey = (rule: Rule, groupId: string) =>
+    `${groupId}\n${hostRuleKey(rule)}`;
 
   stageHosts(baseline: HostGroup[], draft: HostGroup[]) {
     ++this.generation;
@@ -122,8 +127,6 @@ export class HostGroupsStore extends GroupsStore {
       ...defaultGroup(),
       id,
       interface: "",
-      ipv4: "",
-      ipv6: "",
     };
     group.rules.push({
       id: freshId([...this.hostGroups, group]),
@@ -161,19 +164,6 @@ export class HostGroupsStore extends GroupsStore {
       },
       focus,
     );
-  }
-
-  override performSearch() {
-    super.performSearch();
-    const query = this.normalizedSearch;
-    if (!query || this.searchPending) return;
-    const visible = new Map(this.visibleGroups.map((entry) => [entry.group_index, entry]));
-    for (let index = 0; index < this.hostGroups.length; index++) {
-      const group = this.hostGroups[index];
-      if (group.ipv4.toLowerCase().includes(query) || group.ipv6.toLowerCase().includes(query))
-        visible.set(index, { group_index: index, ruleIndices: null });
-    }
-    this.visibleGroups = [...visible.values()].sort((a, b) => a.group_index - b.group_index);
   }
 
   override async saveChanges() {

@@ -1,10 +1,14 @@
 definitions:
   types.HostsRule:
     type: object
-    required: [id, rule, enable]
+    required: [id, rule, address, enable]
     properties:
       id: {type: string, pattern: '^[0-9a-f]{8}$'}
-      name: {type: string, description: 'Optional label, maximum 255 UTF-8 bytes.'}
+      address:
+        type: string
+        description: >-
+          One canonical IPv4 or IPv6 literal. Multiple rows may share a pattern with different addresses.
+          Duplicate type, normalized pattern and normalized address combinations in one group are rejected.
       type: {type: string, enum: [domain, namespace, wildcard, regex], default: domain}
       rule:
         type: string
@@ -20,17 +24,18 @@ definitions:
   types.HostsGroup:
     type: object
     description: >-
-      Enabled rules of all four types share the group's IP addresses. Matching manual groups take precedence
-      over subscriptions; higher priority wins, then collection order. A more specific pattern has no extra priority.
-    required: [id, name, ipv4, ipv6, rules]
+      Each rule owns one IP address. Matching manual groups take precedence over subscriptions;
+      higher priority wins, then collection order. All enabled matching rules in the winning group
+      contribute their distinct addresses. A more specific pattern has no extra priority.
+      Legacy group ipv4/ipv6 fields are accepted on input and expanded into per-rule addresses;
+      two families produce two rows. Canonical responses omit those group fields and legacy rule labels.
+    required: [id, name, rules]
     properties:
       id: {type: string, pattern: '^[0-9a-f]{8}$'}
       name: {type: string, description: Nonempty; maximum 255 UTF-8 bytes.}
       color: {type: string, default: '#ffffff'}
       enable: {type: boolean}
       priority: {type: integer, minimum: 1, maximum: 999, default: 300}
-      ipv4: {type: string, description: IPv4 literal or empty. At least one address family is required.}
-      ipv6: {type: string, description: IPv6 literal or empty. At least one address family is required.}
       rules: {type: array, items: {$ref: '#/definitions/types.HostsRule'}}
   types.HostsRecord:
     type: object
@@ -556,12 +561,12 @@ info:
 paths:
   /api/v1/hosts/groups:
     get:
-      summary: Get exact domain address groups
+      summary: Get domain address groups
       produces: [application/json]
       responses:
         '200': {description: Canonical groups, schema: {$ref: '#/definitions/types.HostsGroups'}}
     put:
-      summary: Replace and save exact domain address groups
+      summary: Replace and save domain address groups
       description: Validation and index construction precede atomic publication. Active Hosts require DNS proxy mode. A disk failure returns PERSISTENCE_FAILED, applied true and the canonical groups for retry.
       consumes: [application/json]
       produces: [application/json]
