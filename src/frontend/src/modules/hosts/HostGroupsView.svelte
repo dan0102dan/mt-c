@@ -18,6 +18,7 @@
   import { RULE_TYPES, type Rule } from "../../types";
   import { copyRulePatternsToClipboard } from "../../utils/copy-rule-patterns";
   import { randomId } from "../../utils/defaults";
+  import { ipAddressColumnWidth } from "../../utils/ip-address-column";
   import { toast } from "../../utils/events";
   import { CONFIG_TRANSFER_CONTEXT, type ConfigTransferControls } from "../config-transfer/context";
   import {
@@ -272,7 +273,7 @@
             showDestination={false}
             ruleNameLabel="IP address"
             ruleNamePlaceholder="IPv4 or IPv6"
-            ruleNameMinWidth="45ch"
+            ruleNameColumnWidth={(rules) => ipAddressColumnWidth(rules, (rule) => rule.name)}
             isRuleNameValid={addressValid}
             isRulePatternValid={patternValid}
             onCopyRules={copyRules}

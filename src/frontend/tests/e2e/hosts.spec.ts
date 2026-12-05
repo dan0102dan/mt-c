@@ -750,9 +750,9 @@ test("hosts subscription types stay separate from complete addresses on desktop 
   await expect(rows).toHaveCount(4);
   await expect(header.locator(".subscription-rules-header-column")).toHaveText([
     "#4",
-    "Pattern",
-    "Type",
     "IP address",
+    "Type",
+    "Pattern",
     "Enabled",
   ]);
   await expect(addressCells).toHaveText(addresses);
@@ -805,7 +805,7 @@ test("hosts subscription types stay separate from complete addresses on desktop 
 
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(header).toBeHidden();
-  await expect(rows.first().locator(".label")).toHaveText(["Pattern", "Type", "IP address"]);
+  await expect(rows.first().locator(".label")).toHaveText(["IP address", "Type", "Pattern"]);
   await expect
     .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
     .toBeLessThanOrEqual(390);
@@ -1129,12 +1129,23 @@ test("per-rule IP fields fit full IPv6 and keep column geometry on desktop and m
   const group = hostGroup();
   const longest = "ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255";
   expect(longest).toHaveLength(45);
-  group.rules[0].address = longest;
+  const short = "149.154.167.220";
+  group.rules[0].address = short;
   const state = await backend(page, { groups: [group] });
   await page.goto("/");
   const hosts = await openHosts(page);
   const card = hosts.locator(".group").first();
   const field = card.getByRole("textbox", { name: "IP address", exact: true });
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+  });
+  const headers = card.locator(".group-rules-header-column");
+  await expect(headers).toHaveText(["#1", "IP address", "Type", "Pattern", "Enabled"]);
+  const shortWidth = await headers.nth(1).evaluate((node) => node.getBoundingClientRect().width);
+  await field.fill(longest);
+  await expect
+    .poll(() => headers.nth(1).evaluate((node) => node.getBoundingClientRect().width))
+    .toBeGreaterThan(shortWidth);
   for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 900 });
     await expect(field).toHaveValue(longest);
@@ -1157,6 +1168,7 @@ test("per-rule IP fields fit full IPv6 and keep column geometry on desktop and m
       });
       expect(offsets.every((offset) => offset < 2)).toBe(true);
     } else {
+      await expect(card.locator(".rule-row .label")).toHaveText(["IP address", "Type", "Pattern"]);
       expect(await scroll.evaluate((node) => node.scrollWidth > node.clientWidth)).toBe(true);
       await scroll.evaluate((node) => {
         node.scrollLeft = node.scrollWidth;
@@ -1173,6 +1185,21 @@ test("per-rule IP fields fit full IPv6 and keep column geometry on desktop and m
       });
     }
   }
+  // Removing the long address releases the reserved width again. The
+  // ordinary IPv4 list should fit a phone without horizontal page scrolling.
+  await field.fill(short);
+  await expect
+    .poll(() => card.locator(".wide-name-column").first().evaluate(
+      (node) => node.scrollWidth - node.clientWidth,
+    ))
+    .toBeLessThanOrEqual(1);
+  await expect
+    .poll(() => field.evaluate((node: HTMLInputElement) => node.scrollWidth <= node.clientWidth))
+    .toBe(true);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await expect
+    .poll(() => headers.nth(1).evaluate((node) => node.getBoundingClientRect().width))
+    .toBeCloseTo(shortWidth, 0);
   expect(state.groupWrites).toHaveLength(0);
   expect(state.unexpected).toEqual([]);
 });

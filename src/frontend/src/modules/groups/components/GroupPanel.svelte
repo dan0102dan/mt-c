@@ -39,7 +39,7 @@
     showDestination?: boolean;
     ruleNameLabel?: string;
     ruleNamePlaceholder?: string;
-    ruleNameMinWidth?: string;
+    ruleNameColumnWidth?: (rules: readonly Rule[]) => string;
     isRuleNameValid?: (rule: Rule) => boolean;
     isRulePatternValid?: (rule: Rule) => boolean;
     onCopyRules?: (rules: Rule[]) => void;
@@ -60,7 +60,7 @@
     showDestination = true,
     ruleNameLabel = "Name",
     ruleNamePlaceholder = "rule name...",
-    ruleNameMinWidth,
+    ruleNameColumnWidth,
     isRuleNameValid,
     isRulePatternValid,
     onCopyRules,
@@ -100,6 +100,7 @@
   let is_desktop = $derived(client_width > 668);
 
   let group = $derived(store.data[group_index]);
+  const ruleNameMinWidth = $derived(group && ruleNameColumnWidth?.(group.rules));
   let searchActive = $derived(store.searchActive);
   let searchQuery = $derived(store.normalizedSearch);
   let isGroupSearchMatched = $derived(group ? store.searchMatchedGroupIds.has(group.id) : false);
@@ -774,18 +775,20 @@
   }
 
   .wide-name-column {
+    min-width: 0;
+    max-width: 100%;
     overflow-x: auto;
+    font-size: 1rem;
   }
 
   .wide-name-column .group-rules-header {
     box-sizing: border-box;
     font-size: 1rem;
     grid-template-columns:
-      1.8rem minmax(var(--rule-name-min-width), 2.5fr) minmax(7rem, 1fr)
-      minmax(12rem, 3fr) 7.5rem;
+      2.5rem var(--rule-name-min-width) 7rem minmax(12rem, 1fr) 7.5rem;
     gap: 0.5rem;
     padding-inline: 0.1rem;
-    min-width: calc(var(--rule-name-min-width) + 30.5rem);
+    min-width: calc(var(--rule-name-min-width) + 31.2rem);
   }
 
   .wide-name-column .group-rules-header-column {
@@ -793,7 +796,7 @@
   }
 
   .wide-name-column .group-rules {
-    min-width: calc(var(--rule-name-min-width) + 30.5rem);
+    min-width: calc(var(--rule-name-min-width) + 31.2rem);
   }
 
   .group-rules-header-column {

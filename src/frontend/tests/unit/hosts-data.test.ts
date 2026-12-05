@@ -33,6 +33,19 @@ import {
   type HostSubscription,
 } from "../../src/modules/hosts/hosts-data.ts";
 import { HttpError } from "../../src/utils/http-error.ts";
+import { ipAddressColumnWidth } from "../../src/utils/ip-address-column.ts";
+
+Deno.test("hosts address columns use the longest address and bound invalid drafts", () => {
+  const width = (addresses: string[]) => ipAddressColumnWidth(addresses, (address) => address);
+  assert.equal(width([]), "calc(15 * 1.1ch + 1rem)");
+  assert.equal(width(["192.0.2.1", "255.255.255.255"]), "calc(15 * 1.1ch + 1rem)");
+  assert.equal(width(["ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"]), "calc(39 * 1.1ch + 1rem)");
+  assert.equal(
+    width(["192.0.2.1", "ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255"]),
+    "calc(45 * 1.1ch + 1rem)",
+  );
+  assert.equal(width(["x".repeat(1024)]), "calc(45 * 1.1ch + 1rem)");
+});
 
 const group = (): HostGroup => ({
   id: "a0000001",

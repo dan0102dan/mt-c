@@ -319,12 +319,17 @@
 
   .rule-row.wide-name-column {
     grid-template-columns:
-      1.8rem minmax(var(--rule-name-min-width), 2.5fr) minmax(7rem, 1fr)
-      minmax(12rem, 3fr) 7.5rem;
+      2.5rem var(--rule-name-min-width) 7rem minmax(12rem, 1fr) 7.5rem;
+  }
+
+  .wide-name-column .name,
+  .wide-name-column .type,
+  .wide-name-column .pattern {
+    min-width: 0;
   }
 
   .wide-name-column .name .table-input {
-    min-width: var(--rule-name-min-width);
+    min-width: 0;
     white-space: nowrap;
   }
 

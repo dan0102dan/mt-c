@@ -50,6 +50,7 @@
   } from "../../../components/ui/icons";
   import { draggable } from "../../../lib/dnd";
   import type { SubscriptionRule } from "../../../types";
+  import { ipAddressColumnWidth } from "../../../utils/ip-address-column";
 
   type Props = {
     destination?: Snippet;
@@ -116,15 +117,10 @@
   let is_desktop = $derived(client_width > 668);
 
   let subscription = $derived(store.data[subscription_index]);
-  // Scan addresses only when the source rows change, not on header edits or
-  // toggles. The shared width keeps virtual rows aligned with their header.
-  const addressCharacters = $derived.by(() => {
-    let width = 15;
-    if (ruleAddress && subscription) {
-      for (const rule of subscription.rules) width = Math.max(width, ruleAddress(rule).length);
-    }
-    return width;
-  });
+  // Size against all source rows, not just the virtual or filtered window.
+  const addressWidth = $derived(
+    ruleAddress && subscription ? ipAddressColumnWidth(subscription.rules, ruleAddress) : undefined,
+  );
   let searchActive = $derived(store.searchActive);
   let visibleRuleIndices = $derived(store.visibilityMap.get(subscription_index));
   let effectiveOpen = $derived(subscription ? (store.open_state[subscription.id] ?? false) : false);
@@ -362,21 +358,26 @@
               <div
                 class="subscription-rules-table"
                 class:has-address={!!ruleAddress}
-                style:--subscription-address-chars={ruleAddress ? addressCharacters : undefined}
+                style:--subscription-address-width={addressWidth}
               >
                 {#if totalRulesCount > 0}
                   <div class="subscription-rules-header">
                     <div class="subscription-rules-header-column total">
                       #{totalRulesCount}
                     </div>
-                    <div class="subscription-rules-header-column pattern">
-                      {t("Pattern")}
-                    </div>
+                    {#snippet patternHeader()}
+                      <div class="subscription-rules-header-column pattern">{t("Pattern")}</div>
+                    {/snippet}
+                    {#if ruleAddress}
+                      <div class="subscription-rules-header-column">{t("IP address")}</div>
+                    {:else}
+                      {@render patternHeader()}
+                    {/if}
                     <div class="subscription-rules-header-column">
                       {typeColumnLabel ?? t("Type")}
                     </div>
                     {#if ruleAddress}
-                      <div class="subscription-rules-header-column">{t("IP address")}</div>
+                      {@render patternHeader()}
                     {/if}
                     <div class="subscription-rules-header-column">{t("Enabled")}</div>
                   </div>
@@ -669,18 +670,16 @@
   }
 
   .subscription-rules-table.has-address {
-    /* Allow proportional-font hex letters as well as the 45-character mixed
-       IPv6 form. Both the header and recycled rows use this one column size. */
-    --subscription-address-width: calc(var(--subscription-address-chars) * 1.1ch + 1rem);
-    --subscription-rules-columns: 2.5rem minmax(12rem, 1fr) 6.5rem var(--subscription-address-width)
+    --subscription-rules-columns: 2.5rem var(--subscription-address-width) 7rem minmax(12rem, 1fr)
       5rem;
-    min-width: calc(28rem + var(--subscription-address-width));
+    min-width: calc(28.7rem + var(--subscription-address-width));
     font-size: 1rem;
   }
 
   .has-address .subscription-rules-header {
     /* ch must resolve against the same font size as the row grid. */
     font-size: 1rem;
+    padding-inline: 0.1rem;
   }
 
   .has-address .subscription-rules-header-column {
@@ -724,9 +723,8 @@
 
   @media (max-width: 700px) {
     .subscription-rules-table.has-address {
-      /* Keep Pattern / Type / IP stacked on mobile; only long addresses
-         require scrolling, within this table rather than the whole page. */
-      min-width: calc(7.65rem + var(--subscription-address-width));
+      /* Keep IP / Type / Pattern stacked on mobile, like manual Hosts rules. */
+      min-width: calc(8.95rem + var(--subscription-address-width));
     }
 
     .has-address .subscription-rules-header {
