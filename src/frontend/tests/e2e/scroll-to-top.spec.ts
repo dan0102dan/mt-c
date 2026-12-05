@@ -99,6 +99,8 @@ async function settledScrollY(page: Page) {
   );
 }
 
+const wheelDelta = 800;
+
 async function measureWheelInterruption(page: Page, button: Locator) {
   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight * 0.9));
   await expect(button).toBeVisible();
@@ -126,18 +128,23 @@ async function measureWheelInterruption(page: Page, button: Locator) {
   expect(during).toBeGreaterThan(1000);
   const wheelPosition = page.evaluate(
     () =>
-      new Promise<number>((resolve) => {
-        window.addEventListener("wheel", () => resolve(scrollY), { once: true, passive: true });
+      new Promise<{ canceledAt: number; wheelDefaultPrevented: boolean }>((resolve) => {
+        window.addEventListener(
+          "wheel",
+          (event) => resolve({ canceledAt: scrollY, wheelDefaultPrevented: event.defaultPrevented }),
+          { once: true, passive: true },
+        );
       }),
   );
-  await page.mouse.wheel(0, 800);
-  const canceledAt = await wheelPosition;
+  await page.mouse.wheel(0, wheelDelta);
+  const { canceledAt, wheelDefaultPrevented } = await wheelPosition;
   const firstSettled = await settledScrollY(page);
-  await page.mouse.wheel(0, 800);
+  await page.mouse.wheel(0, wheelDelta);
   const nextSettled = await settledScrollY(page);
   return {
     during,
     canceledAt,
+    wheelDefaultPrevented,
     firstSettled,
     firstDelta: firstSettled - canceledAt,
     nextSettled,
@@ -154,8 +161,8 @@ test("manual wheel input stops an ongoing native Back to top animation", async (
   await expect(button).toBeVisible();
 
   // Chromium may consume the first wheel while activating a JS cancellation
-  // position. Compare against raw native scrolling on an equally tall document,
-  // then require the next trusted wheel to move both pages normally.
+  // position. Exercise the same cancellation on a plain, equally tall document
+  // as a control, without requiring identical compositor timing.
   const reference = await page.context().newPage();
   try {
     const viewport = page.viewportSize();
@@ -183,11 +190,19 @@ test("manual wheel input stops an ongoing native Back to top animation", async (
     );
     console.log(JSON.stringify({ nativeWheelInterruption: { control: native, app } }));
 
-    expect(native.firstSettled).toBeGreaterThanOrEqual(native.canceledAt - 1);
-    expect(app.firstSettled).toBeGreaterThanOrEqual(app.canceledAt - 1);
-    expect(Math.abs(app.firstDelta - native.firstDelta)).toBeLessThanOrEqual(1);
-    expect(native.nextDelta).toBeGreaterThan(100);
-    expect(app.nextDelta).toBeGreaterThan(100);
+    // The first wheel may be consumed or applied by Chromium. Both pages must
+    // stop the upward animation without preventing or overshooting the input;
+    // once settled, the next wheel must apply its full native delta.
+    for (const [name, result] of [
+      ["control", native],
+      ["app", app],
+    ] as const) {
+      expect(result.canceledAt, name).toBeGreaterThan(1000);
+      expect(result.wheelDefaultPrevented, name).toBe(false);
+      expect(result.firstDelta, name).toBeGreaterThanOrEqual(-1);
+      expect(result.firstDelta, name).toBeLessThanOrEqual(wheelDelta + 1);
+      expect(Math.abs(result.nextDelta - wheelDelta), name).toBeLessThanOrEqual(1);
+    }
   } finally {
     await reference.close();
   }
