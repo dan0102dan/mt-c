@@ -521,7 +521,9 @@ TEST namespace_covers_apex_arbitrary_depth_and_only_label_boundaries(void)
         CHECK_CALL(expect_addresses(snapshot, matching[i], MT_DNS_TYPE_A, a, 1));
         CHECK_CALL(expect_addresses(snapshot, matching[i], MT_DNS_TYPE_AAAA, aaaa, 1));
     }
-    const char *unmatched[] = {"notbla2.com", "bla2.com.other", "bla2x.com", "com", "bla3.com"};
+    /* Empty input constructs a root-name wire query; its folded presentation
+     * is empty. Root and short names must terminate without matching a suffix. */
+    const char *unmatched[] = {"", "x", "x.", "notbla2.com", "bla2.com.other", "bla2x.com", "com", "bla3.com"};
     for (size_t i = 0; i < sizeof(unmatched) / sizeof(unmatched[0]); i++) {
         for (unsigned family = 0; family < 2; family++) {
             mt_dns_msg_t *reply = NULL;

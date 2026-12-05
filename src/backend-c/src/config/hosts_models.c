@@ -30,7 +30,7 @@ void mt_hosts_records_free(mt_hosts_record_t **r, size_t count) {
 }
 void mt_hosts_subscription_free(mt_hosts_subscription_t *s) {
     if (!s) { return; }
-    free(s->name); free(s->url); mt_hosts_records_free(s->rules, s->n_rules);
+    free(s->name); free(s->url); free(s->fetch_iface); mt_hosts_records_free(s->rules, s->n_rules);
     for (size_t i = 0; i < s->n_overrides; i++) {
         free(s->overrides[i]->rule); free(s->overrides[i]->address); free(s->overrides[i]);
     }
@@ -199,6 +199,12 @@ static mt_err_t parse_subscription(const cJSON *j, mt_hosts_subscription_t **out
     if (err == MT_OK) { err = string_value(j, "name", &s->name, NULL, 255, true); }
     if (err == MT_OK) { err = string_value(j, "url", &s->url, NULL, 4096, true); }
     if (err == MT_OK && strncmp(s->url, "https://", 8) && strncmp(s->url, "http://", 7)) { err = MT_ERR_INVAL; }
+    const cJSON *iface = field(j, persisted ? "fetch_interface" : "fetchInterface");
+    if (err == MT_OK && iface && !cJSON_IsNull(iface)) {
+        if (!cJSON_IsString(iface) || !mt_subscription_fetch_interface_valid(iface->valuestring)) {
+            err = MT_ERR_INVAL;
+        } else if (*iface->valuestring) { err = mt_strset(&s->fetch_iface, iface->valuestring); }
+    }
     if (err == MT_OK) { err = boolean_value(j, "enable", &s->enable, false); }
     if (err == MT_OK) { err = number_value(j, "priority", &priority, MT_SUBSCRIPTION_DEFAULT_PRIORITY, MT_PRIORITY_MIN, MT_PRIORITY_MAX); }
     s->priority = (uint16_t)priority;
@@ -266,7 +272,7 @@ mt_err_t mt_hosts_config_parse_json(const cJSON *j, mt_hosts_config_t *out,
     mt_lookup_clear(&ids);
     if (err == MT_OK) { err = mt_hosts_config_check_limits(out); }
     if (err != MT_OK) {
-        if (message && size) { snprintf(message, size, "Invalid domain addresses: check IDs, names, rule types/patterns, IPv4/IPv6 addresses and duplicate records"); }
+        if (message && size) { snprintf(message, size, "Invalid domain addresses: check IDs, names, rule types/patterns, IPv4/IPv6 addresses, download interfaces and duplicate records"); }
         mt_hosts_config_clear(out); return err;
     }
     out->present = true; return MT_OK;
@@ -310,6 +316,8 @@ cJSON *mt_hosts_subscription_json(const mt_hosts_subscription_t *s, bool persist
         !cJSON_AddStringToObject(j, "url", s->url) || !cJSON_AddBoolToObject(j, "enable", s->enable) ||
         !cJSON_AddNumberToObject(j, "priority", s->priority) || !cJSON_AddNumberToObject(j, "interval", s->interval) ||
         !cJSON_AddNumberToObject(j, persisted ? "last_update" : "lastUpdate", s->last_update)) { goto fail; }
+    if (s->fetch_iface && *s->fetch_iface &&
+        !cJSON_AddStringToObject(j, persisted ? "fetch_interface" : "fetchInterface", s->fetch_iface)) { goto fail; }
     {
         cJSON *items = cJSON_AddArrayToObject(j, "overrides");
         if (!items) { goto fail; }
@@ -488,6 +496,9 @@ mt_err_t mt_hosts_config_check_limits(const mt_hosts_config_t *c) {
             const mt_hosts_group_t *group = kind ? NULL : c->groups[i];
             if ((kind && (!sub || (sub->n_rules && !sub->rules))) ||
                 (!kind && (!group || (group->n_rules && !group->rules)))) {
+                err = MT_ERR_INVAL; break;
+            }
+            if (sub && !mt_subscription_fetch_interface_valid(sub->fetch_iface)) {
                 err = MT_ERR_INVAL; break;
             }
             const mt_id_t *id = kind ? &sub->id : &group->id;

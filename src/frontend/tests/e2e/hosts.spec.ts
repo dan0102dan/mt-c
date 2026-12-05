@@ -89,7 +89,10 @@ async function backend(
     groupWrites: [] as { groups: HostGroup[] }[],
     subscriptionWrites: [] as { subscriptions: HostSubscription[] }[],
     previews: [] as string[],
+    previewInterfaces: [] as string[],
     syncs: 0,
+    syncInterfaces: [] as string[],
+    downloadFailure: null as string | null,
     failure: null as Failure | null,
   };
   const pair = (rule: { rule: string; address: string }) => `${rule.rule}\n${rule.address}`;
@@ -116,7 +119,9 @@ async function backend(
       if (enable) overrides.delete(pair({ rule, address }));
       else overrides.set(pair({ rule, address }), { rule, address, enable });
     }
-    return { ...structuredClone(subscription), overrides: [...overrides.values()] };
+    const canonical = { ...structuredClone(subscription), overrides: [...overrides.values()] };
+    if (!canonical.fetchInterface) delete canonical.fetchInterface;
+    return canonical;
   };
 
   await page.addInitScript((locale) => {
@@ -204,6 +209,12 @@ async function backend(
     }
     if (path === "/hosts/subscriptions/rules" && method === "GET") {
       state.previews.push(url.searchParams.get("url") ?? "");
+      state.previewInterfaces.push(url.searchParams.get("fetchInterface") ?? "");
+      if (state.downloadFailure) {
+        const error = state.downloadFailure;
+        state.downloadFailure = null;
+        return route.fulfill({ status: 502, json: { error } });
+      }
       return route.fulfill({ json: { rules: state.source } });
     }
     if (path === "/hosts/subscriptions") {
@@ -228,10 +239,18 @@ async function backend(
     }
     const sync = path.match(/^\/hosts\/subscriptions\/([0-9a-f]{8})\/sync$/);
     if (sync && method === "POST") {
-      expect(request.postData()).toBeNull();
+      const body = (request.postData() ? request.postDataJSON() : {}) as {
+        fetchInterface?: string | null;
+      };
       const saved = state.subscriptions.find((item) => item.id === sync[1]);
       if (!saved) return route.fulfill({ status: 404, json: { error: "Unknown subscription" } });
       state.syncs++;
+      state.syncInterfaces.push(body.fetchInterface ?? saved.fetchInterface ?? "");
+      if (state.downloadFailure) {
+        const error = state.downloadFailure;
+        state.downloadFailure = null;
+        return route.fulfill({ status: 502, json: { error } });
+      }
       const previous = new Map(saved.rules.map((rule) => [pair(rule), rule]));
       const overrides = new Map((saved.overrides ?? []).map((rule) => [pair(rule), rule]));
       saved.rules = state.source.map((rule) => ({
@@ -283,6 +302,15 @@ async function openHosts(page: Page, section: "groups" | "subscriptions" = "grou
 async function expand(panel: Locator) {
   const toggle = panel.locator("[data-collapsible-trigger]").first();
   if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+}
+
+const downloadSelect = (scope: Page | Locator) =>
+  scope.getByRole("button", { name: "Download via", exact: true });
+
+async function selectDownload(page: Page, scope: Page | Locator, option: string) {
+  await downloadSelect(scope).click();
+  await page.getByRole("option", { name: option, exact: true }).click();
+  await expect(downloadSelect(scope)).toContainText(option);
 }
 
 test.use({ viewport: { width: 1280, height: 900 } });
@@ -546,9 +574,14 @@ test("hosts URL preview and Add remain a draft until the explicit Save button", 
   await hosts.getByRole("button", { name: "Add Subscription", exact: true }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("URL", { exact: true }).fill(hostsUrl);
+  await expect(downloadSelect(dialog)).toContainText("System routing");
+  await downloadSelect(dialog).click();
+  await expect(page.getByRole("option", { name: "blackhole", exact: true })).toHaveCount(0);
+  await page.getByRole("option", { name: "tun0", exact: true }).click();
   await dialog.getByRole("button", { name: "Next", exact: true }).click();
   await expect(dialog.getByText("Found rules: 2", { exact: true })).toBeVisible();
   expect(state.previews).toEqual([hostsUrl]);
+  expect(state.previewInterfaces).toEqual(["tun0"]);
   expect(state.subscriptionWrites).toEqual([]);
   await expect(dialog.locator('[data-select-trigger][aria-label="Route"]')).toHaveCount(0);
   await expect(dialog.getByRole("button", { name: "Add", exact: true })).toBeDisabled();
@@ -560,6 +593,7 @@ test("hosts URL preview and Add remain a draft until the explicit Save button", 
     "Flowseal",
   );
   await expect(card.locator(".subscription-rule")).toHaveCount(2);
+  await expect(downloadSelect(card)).toContainText("tun0");
   expect(state.subscriptions).toEqual([]);
   expect(state.subscriptionWrites).toEqual([]);
   expect(writesToRouting(state)).toEqual([]);
@@ -572,6 +606,7 @@ test("hosts URL preview and Add remain a draft until the explicit Save button", 
   expect(sent).toMatchObject({
     name: "Flowseal",
     url: hostsUrl,
+    fetchInterface: "tun0",
     interval: 86400,
     priority: 100,
     rules: sourceRules(),
@@ -579,6 +614,104 @@ test("hosts URL preview and Add remain a draft until the explicit Save button", 
   expect(sent).not.toHaveProperty("interface");
   expect(sent).not.toHaveProperty("profile");
   expect(sent.rules.every((rule) => !("type" in rule))).toBe(true);
+  await page.reload();
+  const reloaded = await openHosts(page, "subscriptions");
+  await expect(downloadSelect(reloaded)).toContainText("tun0");
+  await expect(page.locator("#save-host-subscriptions")).toBeDisabled();
+  expect(writesToRouting(state)).toEqual([]);
+  expect(state.unexpected).toEqual([]);
+});
+
+test("hosts sync uses a one-off interface and keeps it unsaved until Save", async ({ page }) => {
+  const state = await backend(page, {
+    subscriptions: [{ ...hostSubscription(), fetchInterface: "tun0" }],
+  });
+  await page.goto("/");
+  const hosts = await openHosts(page, "subscriptions");
+  const card = hosts.locator('.subscription-panel[data-uuid="c0000001"]');
+  await expand(card);
+  const save = page.locator("#save-host-subscriptions");
+  await expect(save).toBeDisabled();
+  await selectDownload(page, card, "br0");
+  await expect(save).toBeEnabled();
+  state.source.push({
+    id: "c1000003",
+    rule: "updated.example",
+    address: "192.0.2.10",
+    enable: true,
+  });
+  await card.locator(".action.sync button").click();
+  await expect.poll(() => state.syncs).toBe(1);
+  expect(state.syncInterfaces).toEqual(["br0"]);
+  expect(state.requests.find(({ path }) => path.endsWith("/sync"))?.body).toEqual({
+    fetchInterface: "br0",
+  });
+  await expect(card.locator(".subscription-rule")).toHaveCount(3);
+  await expect(downloadSelect(card)).toContainText("br0");
+  await expect(save).toBeEnabled();
+  expect(state.subscriptions[0].fetchInterface).toBe("tun0");
+  expect(state.subscriptionWrites).toEqual([]);
+
+  await save.click();
+  await expect.poll(() => state.subscriptionWrites.length).toBe(1);
+  await expect(save).toBeDisabled();
+  expect(state.subscriptionWrites[0].subscriptions[0].fetchInterface).toBe("br0");
+  expect(state.subscriptions[0].fetchInterface).toBe("br0");
+  await page.reload();
+  const reloaded = await openHosts(page, "subscriptions");
+  await expect(downloadSelect(reloaded)).toContainText("br0");
+  await expect(page.locator("#save-host-subscriptions")).toBeDisabled();
+  expect(writesToRouting(state)).toEqual([]);
+  expect(state.unexpected).toEqual([]);
+});
+
+test("hosts mobile download failure keeps cached addresses and draft before clearing to system", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const state = await backend(page, {
+    subscriptions: [{ ...hostSubscription(), fetchInterface: "tun0" }],
+  });
+  await page.goto("/");
+  const hosts = await openHosts(page, "subscriptions");
+  const card = hosts.locator('.subscription-panel[data-uuid="c0000001"]');
+  await expand(card);
+  await selectDownload(page, card, "br0");
+  const save = page.locator("#save-host-subscriptions");
+  const sync = card.locator(".action.sync button");
+  const previousUpdate = state.subscriptions[0].lastUpdate;
+  state.downloadFailure = "Could not download through interface br0";
+  await sync.click();
+  await expect(
+    page.getByText("Could not download through interface br0", { exact: true }),
+  ).toBeVisible();
+  await expect(card.locator(".subscription-rule")).toHaveCount(2);
+  await expect(downloadSelect(card)).toContainText("br0");
+  await expect(save).toBeEnabled();
+  expect(state.subscriptions[0].lastUpdate).toBe(previousUpdate);
+  expect(state.subscriptions[0].fetchInterface).toBe("tun0");
+  expect(state.subscriptionWrites).toEqual([]);
+
+  await selectDownload(page, card, "System routing");
+  state.source = [sourceRules()[1]];
+  await sync.click();
+  await expect.poll(() => state.syncs).toBe(2);
+  await expect(card.locator(".subscription-rule")).toHaveCount(1);
+  expect(state.syncInterfaces).toEqual(["br0", ""]);
+  expect(state.requests.filter(({ path }) => path.endsWith("/sync")).at(-1)?.body).toEqual({
+    fetchInterface: "",
+  });
+  await expect(downloadSelect(card)).toContainText("System routing");
+  await expect(save).toBeEnabled();
+  expect(state.subscriptions[0].fetchInterface).toBe("tun0");
+  await save.click();
+  await expect.poll(() => state.subscriptionWrites.length).toBe(1);
+  expect(state.subscriptionWrites[0].subscriptions[0].fetchInterface).toBe("");
+  await expect(save).toBeDisabled();
+  await page.reload();
+  const reloaded = await openHosts(page, "subscriptions");
+  await expect(downloadSelect(reloaded)).toContainText("System routing");
+  await expect(page.locator("#save-host-subscriptions")).toBeDisabled();
   expect(writesToRouting(state)).toEqual([]);
   expect(state.unexpected).toEqual([]);
 });

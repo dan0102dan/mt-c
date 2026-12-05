@@ -13,6 +13,7 @@ import {
 } from "valibot";
 
 import type { Group, Rule, Subscription, SubscriptionRule } from "../../types";
+import { isFetchInterface } from "../../utils/fetch-interface";
 import { HttpError } from "../../utils/http-error";
 import {
   DEFAULT_GROUP_PRIORITY,
@@ -60,6 +61,7 @@ const HostSubscriptionSchema = object({
   id: IdSchema,
   name: string(),
   url: string(),
+  fetchInterface: optional(string()),
   interval: number(),
   lastUpdate: optional(number(), 0),
   enable: boolean(),
@@ -248,6 +250,7 @@ export function hostSubscriptionValidationError(
   if (nameError(subscription.name, true)) return "Enter a subscription name of up to 255 bytes";
   if (!isValidPriority(subscription.priority)) return "Invalid priority";
   if (!validHostsUrl(subscription.url)) return "Enter an HTTP or HTTPS hosts file URL";
+  if (!isFetchInterface(subscription.fetchInterface ?? "")) return "Invalid download interface";
   if (
     !Number.isSafeInteger(subscription.interval) ||
     (subscription.interval ?? -1) < 0 ||
@@ -299,6 +302,7 @@ export function hostGroupToEditor(group: HostGroup): HostGroupEditor {
 export function hostSubscriptionToEditor(subscription: HostSubscription): HostSubscriptionEditor {
   return {
     ...subscription,
+    fetchInterface: subscription.fetchInterface ?? "",
     interface: "",
     rules: subscription.rules.map((rule) => ({ ...rule, type: "domain" })),
     ...(subscription.overrides !== undefined
@@ -326,10 +330,22 @@ export function hostSubscriptionsSnapshot(
   subscriptions: readonly HostSubscriptionEditor[],
 ): HostSubscription[] {
   return subscriptions.map(
-    ({ id, name, url, interval, lastUpdate, enable, priority, rules, overrides }) => ({
+    ({
       id,
       name,
       url,
+      fetchInterface,
+      interval,
+      lastUpdate,
+      enable,
+      priority,
+      rules,
+      overrides,
+    }) => ({
+      id,
+      name,
+      url,
+      fetchInterface: fetchInterface ?? "",
       interval: interval ?? 86400,
       lastUpdate: lastUpdate ?? 0,
       enable,
@@ -339,6 +355,23 @@ export function hostSubscriptionsSnapshot(
         ? { overrides: overrides.map(({ rule, address, enable }) => ({ rule, address, enable })) }
         : {}),
     }),
+  );
+}
+
+/** Only the download device can be used once without saving the subscription.
+ * Compare API fields at the sync boundary, not on each editor keystroke. */
+export function hostSubscriptionNeedsSaveForSync(
+  saved: HostSubscription | undefined,
+  draft: HostSubscriptionEditor,
+) {
+  if (!saved) return true;
+  const withoutFetchInterface = (item: HostSubscriptionEditor) => {
+    const [{ fetchInterface: _fetchInterface, ...fields }] = hostSubscriptionsSnapshot([item]);
+    return fields;
+  };
+  return (
+    JSON.stringify(withoutFetchInterface(hostSubscriptionToEditor(saved))) !==
+    JSON.stringify(withoutFetchInterface(draft))
   );
 }
 

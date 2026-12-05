@@ -46,6 +46,7 @@ typedef struct mt_hosts_subscription {
     mt_id_t id;
     char *name;
     char *url;
+    char *fetch_iface; /* Optional literal download device; empty uses system routing. */
     bool enable;
     uint16_t priority;
     uint32_t interval;

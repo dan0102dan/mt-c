@@ -13,7 +13,7 @@ static const char *config =
     " {id: '00000004', type: domain, rule: 'My.Telegram.Org.', address: '2001:0DB8::1', enable: true}]\n"
     "  subscriptions:\n"
     "  - id: '11223344'\n    name: Hosts\n    url: https://example.test/hosts\n    enable: true\n"
-    "    interval: 86400\n    last_update: 100\n"
+    "    interval: 86400\n    last_update: 100\n    fetch_interface: lo\n"
     "    rules: [{id: '00000002', rule: discord.com, address: 162.159.138.232, enable: false},"
     " {id: '00000003', rule: discord.com, address: '2001:db8::2', enable: true}]\n"
     "    overrides: [{rule: discord.com, address: 162.159.138.232, enable: false}]\n";
@@ -30,6 +30,7 @@ TEST hosts_yaml_json_roundtrip_and_snapshot(void) {
     ASSERT_STR_EQ("#aabbcc", a.hosts.groups[0]->color);
     ASSERT_EQ(MT_GROUP_DEFAULT_PRIORITY, a.hosts.groups[0]->priority);
     ASSERT_EQ(MT_SUBSCRIPTION_DEFAULT_PRIORITY, a.hosts.subscriptions[0]->priority);
+    ASSERT_STR_EQ("lo", a.hosts.subscriptions[0]->fetch_iface);
     char *text = NULL; size_t size = 0;
     ASSERT_EQ(MT_OK, mt_config_save_buffer(&a, "0.8", &text, &size));
     ASSERT_EQ(MT_OK, mt_config_load_buffer(&b, text, size));
@@ -37,10 +38,69 @@ TEST hosts_yaml_json_roundtrip_and_snapshot(void) {
     ASSERT(!b.hosts.subscriptions[0]->rules[0]->enable);
     ASSERT_EQ(1u, b.hosts.subscriptions[0]->n_overrides);
     ASSERT_EQ(100u, b.hosts.subscriptions[0]->last_update);
+    ASSERT_STR_EQ("lo", b.hosts.subscriptions[0]->fetch_iface);
     cJSON *snapshot = NULL;
     ASSERT_EQ(MT_OK, mt_config_save_json(&b, "0.8", &snapshot));
     ASSERT(cJSON_IsObject(cJSON_GetObjectItemCaseSensitive(snapshot, "hosts")));
+    const cJSON *hosts = cJSON_GetObjectItemCaseSensitive(snapshot, "hosts");
+    const cJSON *sub = cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(hosts, "subscriptions"), 0);
+    ASSERT_STR_EQ("lo", cJSON_GetObjectItemCaseSensitive(sub, "fetch_interface")->valuestring);
+    ASSERT(!cJSON_HasObjectItem(sub, "fetchInterface"));
+    cJSON *api = mt_hosts_subscription_json(b.hosts.subscriptions[0], false); ASSERT(api);
+    ASSERT_STR_EQ("lo", cJSON_GetObjectItemCaseSensitive(api, "fetchInterface")->valuestring);
+    ASSERT(!cJSON_HasObjectItem(api, "fetch_interface")); cJSON_Delete(api);
+    mt_hosts_config_t clone = {0};
+    ASSERT_EQ(MT_OK, mt_hosts_config_clone(&clone, &b.hosts));
+    ASSERT_STR_EQ("lo", clone.subscriptions[0]->fetch_iface);
+    ASSERT(clone.subscriptions[0]->fetch_iface != b.hosts.subscriptions[0]->fetch_iface);
+    mt_hosts_config_clear(&clone);
     cJSON_Delete(snapshot); free(text); mt_config_clear(&a); mt_config_clear(&b); PASS();
+}
+
+TEST subscription_download_interface_uses_shared_validation_and_system_default(void) {
+    const struct { const char *value, *expected; } accepted[] = {
+        {NULL, NULL}, {"null", NULL}, {"\"\"", NULL}, {"\"lo\"", "lo"},
+        {"\"wg-test.1\"", "wg-test.1"}, {"\"mt-missing0\"", "mt-missing0"},
+    };
+    for (unsigned persisted = 0; persisted < 2; persisted++) {
+        const char *key = persisted ? "fetch_interface" : "fetchInterface";
+        for (size_t i = 0; i < sizeof(accepted) / sizeof(accepted[0]); i++) {
+            char text[512];
+            snprintf(text, sizeof(text), "{\"subscriptions\":[{\"name\":\"Feed\",\"url\":\"https://example.test/hosts\"%s%s%s%s}]}",
+                accepted[i].value ? ",\"" : "", accepted[i].value ? key : "",
+                accepted[i].value ? "\":" : "", accepted[i].value ? accepted[i].value : "");
+            cJSON *json = cJSON_Parse(text); ASSERT(json); mt_hosts_config_t cfg = {0};
+            ASSERT_EQ(MT_OK, mt_hosts_config_parse_json(json, &cfg, persisted != 0, NULL, 0));
+            const mt_hosts_subscription_t *sub = cfg.subscriptions[0];
+            if (accepted[i].expected) { ASSERT_STR_EQ(accepted[i].expected, sub->fetch_iface); }
+            else { ASSERT(sub->fetch_iface == NULL); }
+            cJSON *canonical = mt_hosts_subscription_json(sub, persisted != 0); ASSERT(canonical);
+            ASSERT_EQ(accepted[i].expected != NULL, cJSON_HasObjectItem(canonical, key) != 0);
+            cJSON_Delete(canonical); cJSON_Delete(json); mt_hosts_config_clear(&cfg);
+        }
+        const char *invalid[] = {"123", "true", "[]", "{}", "\"blackhole\"", "\"host!lo\"",
+            "\"lo eth0\"", "\"abcdefghijklmnop\"", "\".\"", "\"..\""};
+        for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+            char text[512]; snprintf(text, sizeof(text),
+                "{\"subscriptions\":[{\"name\":\"Feed\",\"url\":\"https://example.test/hosts\",\"%s\":%s}]}", key, invalid[i]);
+            cJSON *json = cJSON_Parse(text); ASSERT(json); mt_hosts_config_t cfg = {0};
+            ASSERT_EQ(MT_ERR_INVAL, mt_hosts_config_parse_json(json, &cfg, persisted != 0, NULL, 0));
+            ASSERT_EQ(0u, cfg.n_subscriptions); cJSON_Delete(json);
+        }
+    }
+    const char *defaults[] = {"null", "~", "''"};
+    for (size_t i = 0; i < sizeof(defaults) / sizeof(defaults[0]); i++) {
+        char text[512]; snprintf(text, sizeof(text), "configVersion: 0.8\nhosts:\n  subscriptions:\n"
+            "  - {name: Feed, url: 'https://example.test/hosts', fetch_interface: %s}\n", defaults[i]);
+        mt_config_t cfg = {0}; ASSERT_EQ(MT_OK, mt_config_init_defaults(&cfg));
+        ASSERT_EQ(MT_OK, mt_config_load_buffer(&cfg, text, strlen(text)));
+        ASSERT(cfg.hosts.subscriptions[0]->fetch_iface == NULL);
+        char *yaml = NULL; size_t length = 0;
+        ASSERT_EQ(MT_OK, mt_config_save_buffer(&cfg, "0.8", &yaml, &length));
+        ASSERT(strstr(yaml, "fetch_interface") == NULL);
+        free(yaml); mt_config_clear(&cfg);
+    }
+    PASS();
 }
 
 TEST manual_duplicate_identity_includes_type_pattern_and_address(void) {
@@ -176,6 +236,12 @@ TEST invalid_hosts_cannot_replace_previous_hosts(void) {
         "{groups: [{id: aabbccdd, name: X, rules: [{id: '01020304', rule: 'example.test', address: '192.0.2.1'}]}, {id: '01020304', name: Y}]}",
         "{subscriptions: [{id: aabbccdd, name: X, url: 'https://example.test/hosts', rules: [{id: aabbccdd, rule: 'example.test', address: '192.0.2.1'}]}]}",
         "{subscriptions: [{id: aabbccdd, name: X, url: 'file:///tmp/hosts'}]}",
+        "{subscriptions: [{name: X, url: 'https://example.test/hosts', fetch_interface: blackhole}]}",
+        "{subscriptions: [{name: X, url: 'https://example.test/hosts', fetch_interface: 'lo eth0'}]}",
+        "{subscriptions: [{name: X, url: 'https://example.test/hosts', fetch_interface: 'abcdefghijklmnop'}]}",
+        "{subscriptions: [{name: X, url: 'https://example.test/hosts', fetch_interface: [lo]}]}",
+        "{subscriptions: [{name: X, url: 'https://example.test/hosts', fetch_interface: \"lo\\0bad\"}]}",
+        "{subscriptions: [{name: X, url: 'https://example.test/hosts', fetch_interface: lo, fetch_interface: eth0}]}",
     };
     for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
         mt_config_t c = {0}; ASSERT_EQ(MT_OK, mt_config_init_defaults(&c));
@@ -183,6 +249,7 @@ TEST invalid_hosts_cannot_replace_previous_hosts(void) {
         char text[2048]; snprintf(text, sizeof(text), "configVersion: 0.8\nhosts: %s\n", invalid[i]);
         ASSERT(mt_config_load_buffer(&c, text, strlen(text)) != MT_OK);
         ASSERT_EQ(1u, c.hosts.n_groups); ASSERT_STR_EQ("Telegram", c.hosts.groups[0]->name);
+        ASSERT_STR_EQ("lo", c.hosts.subscriptions[0]->fetch_iface);
         mt_config_clear(&c);
     }
     PASS();
@@ -270,6 +337,7 @@ GREATEST_MAIN_DEFS();
 int main(int argc, char **argv) {
     GREATEST_MAIN_BEGIN();
     RUN_TEST(hosts_yaml_json_roundtrip_and_snapshot);
+    RUN_TEST(subscription_download_interface_uses_shared_validation_and_system_default);
     RUN_TEST(manual_duplicate_identity_includes_type_pattern_and_address);
     RUN_TEST(manual_rule_requires_its_own_valid_address);
     RUN_TEST(omitted_hosts_are_preserved_and_explicit_empty_hosts_clear);

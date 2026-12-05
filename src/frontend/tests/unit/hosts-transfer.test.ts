@@ -324,6 +324,79 @@ Deno.test("hosts copying a subscription remaps both root and reused child identi
   assert.notEqual(subscriptions[1].rules[0].id, subscriptions[0].rules[0].id);
 });
 
+Deno.test("hosts download interface round-trips through portable files and server config", () => {
+  const current = snapshot();
+  current.hosts!.subscriptions[0].fetchInterface = "wg0";
+  const portable = decodePortable(JSON.stringify(exportSnapshot(current, { application: "mt-c" })));
+  assert.equal(portable.hosts!.subscriptions[0].fetchInterface, "wg0");
+  const payload = configForApply(server(), current);
+  assert.equal(payload.hosts!.subscriptions[0].fetch_interface, "wg0");
+  assert.equal("fetchInterface" in payload.hosts!.subscriptions[0], false);
+  const restored = snapshotFromServer(payload);
+  assert.equal(restored.hosts!.subscriptions[0].fetchInterface, "wg0");
+  assertImportApplied(current, payload);
+  const incorrect = copy(payload);
+  incorrect.hosts!.subscriptions[0].fetch_interface = "eth0";
+  assert.throws(() => assertImportApplied(current, incorrect), /not confirmed/);
+
+  restored.hosts!.subscriptions[0].fetchInterface = "";
+  const cleared = configForApply(payload, restored);
+  assert.equal("fetch_interface" in cleared.hosts!.subscriptions[0], false);
+  assert.equal("fetchInterface" in cleared.hosts!.subscriptions[0], false);
+  assert.equal(snapshotFromServer(cleared).hosts!.subscriptions[0].fetchInterface, "");
+  assertImportApplied(restored, cleared);
+
+  current.hosts!.subscriptions[0].fetchInterface = "unfinished interface";
+  const draft = decodePortable(JSON.stringify(exportSnapshot(current, { application: "mt-c" })));
+  assert.equal(draft.hosts!.subscriptions[0].fetchInterface, "unfinished interface");
+  assert.throws(() => configForApply(server(), current), /download interface/);
+});
+
+Deno.test("hosts import remaps incoming download interfaces without changing kept sources", () => {
+  const current = snapshot();
+  current.hosts!.subscriptions[0].fetchInterface = "old0";
+  const incoming = copy(current.hosts!);
+  incoming.subscriptions.push({
+    ...copy(incoming.subscriptions[0]),
+    id: "55555555",
+    url: "https://example.org/other-hosts",
+    rules: [],
+  });
+  const before = copy(incoming);
+  const plan = planImport(
+    current,
+    { hosts: incoming },
+    options({ interfaceMap: new Map([["old0", "wg0"]]) }),
+  );
+  assert.deepEqual(plan.problems, []);
+  assert.equal(plan.conflicts.length, 1);
+  assert.equal(plan.next.hosts!.subscriptions[0].fetchInterface, "old0");
+  assert.equal(plan.next.hosts!.subscriptions[1].fetchInterface, "wg0");
+  assert.equal("interface" in plan.next.hosts!.subscriptions[1], false);
+  assert.equal("profile" in plan.next.hosts!.subscriptions[1], false);
+  assert.deepEqual(incoming, before);
+  assert.equal(current.hosts!.subscriptions[0].fetchInterface, "old0");
+});
+
+Deno.test(
+  "hosts import treats missing and empty download interfaces as the same system route",
+  () => {
+    const current = snapshot();
+    const incoming = hosts();
+    incoming.subscriptions[0].fetchInterface = "";
+    for (const mode of ["merge", "replace"] as const) {
+      const plan = planImport(current, { hosts: incoming }, options({ mode }));
+      assert.deepEqual(plan.conflicts, []);
+      assert.deepEqual(plan.problems, []);
+      assert(
+        plan.changes
+          .filter((item) => item.section === "hosts")
+          .every((item) => item.kind === "unchanged"),
+      );
+    }
+  },
+);
+
 Deno.test("explicit empty hosts replace clears only hosts", () => {
   const current = snapshot();
   const planner = new ImportPlannerSession(current, { hosts: { groups: [], subscriptions: [] } });
@@ -422,12 +495,13 @@ Deno.test(
     const groups = hosts().groups;
     groups[0].name = "Unsaved local edit";
     const editor = snapshotFromServer(saved, { hosts: { groups } });
+    const subscriptions = hosts().subscriptions.map((item) => ({ ...item, fetchInterface: "" }));
     assert.equal(editor.hosts!.groups[0].name, "Unsaved local edit");
-    assert.deepEqual(editor.hosts!.subscriptions, hosts().subscriptions);
+    assert.deepEqual(editor.hosts!.subscriptions, subscriptions);
     const expected = snapshotFromServer(saved);
     const retained = rebaseImportDraft(expected, editor, expected, editor);
     assert.equal(retained.hosts!.groups[0].name, "Unsaved local edit");
-    assert.deepEqual(retained.hosts!.subscriptions, hosts().subscriptions);
+    assert.deepEqual(retained.hosts!.subscriptions, subscriptions);
     assert.equal(saved.hosts!.groups[0].name, "Telegram");
   },
 );

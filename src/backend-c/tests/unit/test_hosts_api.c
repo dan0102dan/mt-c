@@ -27,6 +27,7 @@ typedef struct harness {
     mt_settings_t *settings;
     mt_dnsproxy_t *dns;
     atomic_uint dns_observations;
+    atomic_uint source_requests;
     pthread_t thread;
     uint16_t port;
     _Atomic(const char *) source;
@@ -45,6 +46,7 @@ static void observe_dns(const mt_dns_msg_t *message, const char *client, const c
 }
 static void source_handler(mt_http_req_t *req, mt_http_res_t *res, void *ud) {
     (void)req; harness_t *h = ud;
+    atomic_fetch_add(&h->source_requests, 1u);
     const char *source = atomic_load(&h->source);
     mt_http_res_write(res, 200, "text/plain", (const uint8_t *)source, strlen(source));
 }
@@ -68,6 +70,7 @@ static harness_t *start(bool disk_failure, bool nfqueue) {
         .config_path = h->ctx.config_path, .config_version = "0.8"};
     mt_system_register_routes(h->http, &h->system);
     atomic_init(&h->source, "192.0.2.1 example.test\n192.0.2.2 example.test\n2001:db8::1 example.test\n");
+    atomic_init(&h->source_requests, 0u);
     mt_httpd_route(h->http, "GET", "/source", source_handler, h);
     atomic_init(&h->dns_observations, 0u);
     if (!nfqueue) {
@@ -511,6 +514,122 @@ TEST async_preview_and_sync_preserve_ids_and_disabled_pairs_on_failure(void) {
     free(body); cJSON_Delete(payload); cJSON_Delete(preview); cJSON_Delete(out); stop(h); PASS();
 }
 
+TEST subscription_download_interface_previews_and_roundtrips_with_system_default(void) {
+    harness_t *h = start(false, false); ASSERT(h);
+    char path[256], body[512]; cJSON *out = NULL;
+    snprintf(path, sizeof(path), "/api/v1/hosts/subscriptions/rules?url=http://127.0.0.1:%u/source&fetchInterface=lo", h->port);
+    ASSERT_EQ(200, request(h, "GET", path, NULL, &out));
+    ASSERT_EQ(3, cJSON_GetArraySize(field(out, "rules"))); cJSON_Delete(out);
+    ASSERT_EQ(1u, atomic_load(&h->source_requests));
+    const struct { const char *query; int status; } invalid[] = {
+        {"fetchInterface=mt-missing0", 502}, {"fetchInterface=blackhole", 400},
+        {"fetchInterface=host!lo", 400}, {"fetchInterface=lo%20eth0", 400},
+        {"fetchInterface=%00lo", 400}, {"fetchInterface%00=lo", 400},
+    };
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+        snprintf(path, sizeof(path), "/api/v1/hosts/subscriptions/rules?url=http://127.0.0.1:%u/source&%s", h->port, invalid[i].query);
+        ASSERT_EQ(invalid[i].status, request(h, "GET", path, NULL, NULL));
+    }
+    ASSERT_EQ(1u, atomic_load(&h->source_requests)); /* No fallback after a failed device selection. */
+    snprintf(body, sizeof(body), "{\"subscriptions\":[{\"id\":\"11223344\",\"name\":\"Feed\","
+        "\"url\":\"http://127.0.0.1:%u/source\",\"fetchInterface\":\"lo\",\"rules\":[]}]}", h->port);
+    ASSERT_EQ(200, request(h, "PUT", "/api/v1/hosts/subscriptions", body, &out));
+    ASSERT_STR_EQ("lo", field(cJSON_GetArrayItem(field(out, "subscriptions"), 0), "fetchInterface")->valuestring);
+    cJSON_Delete(out); out = NULL;
+    ASSERT_EQ(200, request(h, "GET", "/api/v1/system/config/snapshot", NULL, &out));
+    const cJSON *hosts = field(field(out, "config"), "hosts");
+    const cJSON *sub = cJSON_GetArrayItem(field(hosts, "subscriptions"), 0);
+    ASSERT_STR_EQ("lo", field(sub, "fetch_interface")->valuestring); ASSERT(!field(sub, "fetchInterface"));
+    char *snapshot = cJSON_PrintUnformatted(out); ASSERT(snapshot);
+    ASSERT_EQ(200, request(h, "POST", "/api/v1/system/config/apply", snapshot, NULL));
+    free(snapshot); cJSON_Delete(out);
+    ASSERT_EQ(200, request(h, "GET", "/api/v1/hosts/subscriptions", NULL, &out));
+    ASSERT_STR_EQ("lo", field(cJSON_GetArrayItem(field(out, "subscriptions"), 0), "fetchInterface")->valuestring);
+    cJSON_Delete(out);
+    mt_config_t disk = {0}; ASSERT_EQ(MT_OK, mt_config_init_defaults(&disk));
+    ASSERT_EQ(MT_OK, mt_config_load_file(&disk, h->path)); ASSERT_STR_EQ("lo", disk.hosts.subscriptions[0]->fetch_iface);
+    mt_config_clear(&disk);
+    /* Hosts PUT replaces the complete collection; absent/null/empty all mean
+     * System, while a manual-sync omission has the distinct saved-value rule. */
+    const char *defaults[] = {"", ",\"fetchInterface\":null", ",\"fetchInterface\":\"\""};
+    for (size_t i = 0; i < sizeof(defaults) / sizeof(defaults[0]); i++) {
+        ASSERT_EQ(200, request(h, "PUT", "/api/v1/hosts/subscriptions", body, NULL));
+        char cleared[512]; snprintf(cleared, sizeof(cleared), "{\"subscriptions\":[{\"id\":\"11223344\",\"name\":\"Feed\","
+            "\"url\":\"http://127.0.0.1:%u/source\",\"rules\":[]%s}]}", h->port, defaults[i]);
+        ASSERT_EQ(200, request(h, "PUT", "/api/v1/hosts/subscriptions", cleared, &out));
+        ASSERT(!field(cJSON_GetArrayItem(field(out, "subscriptions"), 0), "fetchInterface")); cJSON_Delete(out);
+        ASSERT_EQ(MT_OK, mt_config_init_defaults(&disk));
+        ASSERT_EQ(MT_OK, mt_config_load_file(&disk, h->path)); ASSERT(disk.hosts.subscriptions[0]->fetch_iface == NULL);
+        mt_config_clear(&disk);
+    }
+    stop(h); PASS();
+}
+
+TEST manual_download_override_is_temporary_and_failures_keep_cached_hosts(void) {
+    harness_t *h = start(false, false); ASSERT(h); char body[512]; cJSON *out = NULL;
+    snprintf(body, sizeof(body), "{\"subscriptions\":[{\"id\":\"11223344\",\"name\":\"Feed\",\"enable\":true,"
+        "\"url\":\"http://127.0.0.1:%u/source\",\"fetchInterface\":\"mt-missing0\",\"lastUpdate\":50,"
+        "\"rules\":[{\"id\":\"00000001\",\"rule\":\"old.test\",\"address\":\"192.0.2.9\",\"enable\":true}]}]}", h->port);
+    ASSERT_EQ(200, request(h, "PUT", "/api/v1/hosts/subscriptions", body, &out));
+    cJSON *cached = cJSON_Duplicate(cJSON_GetArrayItem(field(out, "subscriptions"), 0), true); ASSERT(cached); cJSON_Delete(out);
+    const char *saved[] = {NULL, "{}", "{\"fetchInterface\":null}"};
+    for (size_t i = 0; i < sizeof(saved) / sizeof(saved[0]); i++) {
+        ASSERT_EQ(502, request(h, "POST", "/api/v1/hosts/subscriptions/11223344/sync", saved[i], NULL));
+        ASSERT_EQ(200, request(h, "GET", "/api/v1/hosts/subscriptions", NULL, &out));
+        ASSERT(cJSON_Compare(cached, cJSON_GetArrayItem(field(out, "subscriptions"), 0), true)); cJSON_Delete(out);
+    }
+    ASSERT_EQ(0u, atomic_load(&h->source_requests));
+    mt_dns_msg_t *reply = dns_request(h, "old.test", MT_DNS_TYPE_A, false); ASSERT(reply);
+    ASSERT_EQ(1u, reply->n_answers); ASSERT_EQ(9u, reply->answers[0].rdata[3]); mt_dns_msg_free(reply); cJSON_Delete(cached);
+    const char *overrides[] = {"lo", ""};
+    for (size_t i = 0; i < sizeof(overrides) / sizeof(overrides[0]); i++) {
+        snprintf(body, sizeof(body), "{\"fetchInterface\":\"%s\"}", overrides[i]);
+        ASSERT_EQ(200, request(h, "POST", "/api/v1/hosts/subscriptions/11223344/sync", body, &out));
+        ASSERT_EQ(3, cJSON_GetArraySize(field(out, "rules")));
+        ASSERT_STR_EQ("mt-missing0", field(out, "fetchInterface")->valuestring);
+        cached = out; out = NULL;
+        ASSERT_EQ(502, request(h, "POST", "/api/v1/hosts/subscriptions/11223344/sync", NULL, NULL));
+        ASSERT_EQ(200, request(h, "GET", "/api/v1/hosts/subscriptions", NULL, &out));
+        ASSERT(cJSON_Compare(cached, cJSON_GetArrayItem(field(out, "subscriptions"), 0), true));
+        cJSON_Delete(cached); cJSON_Delete(out);
+        mt_config_t disk = {0}; ASSERT_EQ(MT_OK, mt_config_init_defaults(&disk));
+        ASSERT_EQ(MT_OK, mt_config_load_file(&disk, h->path));
+        ASSERT_STR_EQ("mt-missing0", disk.hosts.subscriptions[0]->fetch_iface); ASSERT_EQ(3u, disk.hosts.subscriptions[0]->n_rules);
+        mt_config_clear(&disk);
+    }
+    ASSERT_EQ(2u, atomic_load(&h->source_requests));
+    reply = dns_request(h, "example.test", MT_DNS_TYPE_AAAA, true); ASSERT(reply);
+    ASSERT_EQ(1u, reply->n_answers); ASSERT_EQ(1u, reply->answers[0].rdata[15]); mt_dns_msg_free(reply);
+    stop(h); PASS();
+}
+
+TEST invalid_download_interfaces_cannot_mutate_fetch_or_replace_cached_hosts(void) {
+    harness_t *h = start(false, false); ASSERT(h); char body[512]; cJSON *cached = NULL;
+    snprintf(body, sizeof(body), "{\"subscriptions\":[{\"id\":\"11223344\",\"name\":\"Feed\","
+        "\"url\":\"http://127.0.0.1:%u/source\",\"fetchInterface\":\"lo\",\"rules\":[]}]}", h->port);
+    ASSERT_EQ(200, request(h, "PUT", "/api/v1/hosts/subscriptions", body, &cached));
+    const char *invalid[] = {"123", "true", "{}", "[]", "\"blackhole\"", "\"host!lo\"",
+        "\"lo eth0\"", "\"abcdefghijklmnop\"", "\"..\"", "\"\\u0000lo\"", "\"lo\\u0000bad\""};
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+        snprintf(body, sizeof(body), "{\"fetchInterface\":%s}", invalid[i]);
+        ASSERT_EQ(400, request(h, "POST", "/api/v1/hosts/subscriptions/11223344/sync", body, NULL));
+        snprintf(body, sizeof(body), "{\"subscriptions\":[{\"id\":\"11223344\",\"name\":\"Changed\","
+            "\"url\":\"http://127.0.0.1:%u/source\",\"fetchInterface\":%s,\"rules\":[]}]}", h->port, invalid[i]);
+        ASSERT_EQ(400, request(h, "PUT", "/api/v1/hosts/subscriptions", body, NULL));
+    }
+    const char *invalid_bodies[] = {"[]", "null", "{", "{\"url\":\"https://other.test/hosts\"}",
+        "{\"fetchInterface\":\"lo\",\"rules\":[]}", "{\"fetchInterface\":\"lo\",\"fetchInterface\":\"\"}"};
+    for (size_t i = 0; i < sizeof(invalid_bodies) / sizeof(invalid_bodies[0]); i++) {
+        ASSERT_EQ(400, request(h, "POST", "/api/v1/hosts/subscriptions/11223344/sync", invalid_bodies[i], NULL));
+    }
+    ASSERT_EQ(0u, atomic_load(&h->source_requests));
+    cJSON *out = NULL; ASSERT_EQ(200, request(h, "GET", "/api/v1/hosts/subscriptions", NULL, &out));
+    ASSERT(cJSON_Compare(cached, out, true)); cJSON_Delete(cached); cJSON_Delete(out);
+    mt_config_t disk = {0}; ASSERT_EQ(MT_OK, mt_config_init_defaults(&disk));
+    ASSERT_EQ(MT_OK, mt_config_load_file(&disk, h->path)); ASSERT_STR_EQ("lo", disk.hosts.subscriptions[0]->fetch_iface);
+    mt_config_clear(&disk); stop(h); PASS();
+}
+
 GREATEST_MAIN_DEFS();
 int main(int argc, char **argv) {
     mt_sub_fetch_global_init(); GREATEST_MAIN_BEGIN();
@@ -527,5 +646,8 @@ int main(int argc, char **argv) {
     RUN_TEST(sync_persistence_failure_returns_the_complete_subscription_collection);
     RUN_TEST(nfqueue_conflict_is_explicit_in_both_directions);
     RUN_TEST(async_preview_and_sync_preserve_ids_and_disabled_pairs_on_failure);
+    RUN_TEST(subscription_download_interface_previews_and_roundtrips_with_system_default);
+    RUN_TEST(manual_download_override_is_temporary_and_failures_keep_cached_hosts);
+    RUN_TEST(invalid_download_interfaces_cannot_mutate_fetch_or_replace_cached_hosts);
     mt_sub_fetch_global_cleanup(); GREATEST_MAIN_END();
 }

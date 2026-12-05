@@ -602,10 +602,11 @@ mt_err_t mt_hosts_answer(const mt_hosts_snapshot_t *snapshot,
      * support for PCRE inline flags such as (?-i). No query-time allocations. */
     size_t length = strlen(presented);
     if (length && presented[length - 1] == '.') { presented[--length] = '\0'; }
-    for (size_t i = 0; i <= length; i++) {
+    for (size_t i = 0; i < length; i++) {
         unsigned char ch = (unsigned char)presented[i];
         folded[i] = ch >= 'A' && ch <= 'Z' ? (char)(ch - 'A' + 'a') : (char)ch;
     }
+    folded[length] = '\0';
     const hosts_domain_t *entry = NULL;
     size_t index;
     if (mt_lookup_get(&snapshot->names, folded, length, &index)) {

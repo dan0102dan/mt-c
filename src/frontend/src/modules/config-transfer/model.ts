@@ -331,7 +331,15 @@ function changedFields(before: object, after: object): FieldChange[] {
 /** These spellings describe the same backend values. Keep raw editor/export
  * data untouched while avoiding conflicts with older portable files. */
 export function comparableItem(section: ImportCollection, item: object): object {
-  if (section === "hosts") return item;
+  if (section === "hosts") {
+    const host = item as HostsImportItem;
+    if (host.kind !== "subscription") return item;
+    const subscription = host.value as HostSubscription;
+    return {
+      ...host,
+      value: { ...subscription, fetchInterface: subscription.fetchInterface || undefined },
+    };
+  }
   if (section === "groups") {
     const group = item as Group;
     return {
@@ -407,7 +415,9 @@ export function diffSnapshots(before: Snapshot, after: Snapshot): Change[] {
   );
   for (const [index, item] of hostsImportItems(after.hosts).entries()) {
     const old = previousHosts.get(item.id);
-    const fields = old ? changedFields(old.item, item) : [];
+    const fields = old
+      ? changedFields(comparableItem("hosts", old.item), comparableItem("hosts", item))
+      : [];
     if (old && old.index !== index)
       fields.push({ field: "position", before: old.index, after: index });
     changes.push({
@@ -569,10 +579,19 @@ export function planImport(
     }
   }
   if (selected("hosts")) {
+    const imported = hostsImportItems(incoming.hosts).map((item) => {
+      if (item.kind === "subscription") {
+        const subscription = item.value as HostSubscription;
+        if (subscription.fetchInterface) {
+          subscription.fetchInterface = remap(subscription.fetchInterface);
+        }
+      }
+      return item;
+    });
     const items = merge(
       "hosts",
       hostsImportItems(current.hosts),
-      hostsImportItems(incoming.hosts),
+      imported,
       options.mode === "replace",
     );
     next.hosts = hostsFromImportItems(items, options.newId);

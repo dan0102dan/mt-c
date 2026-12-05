@@ -4,6 +4,38 @@ Format: ID, status (proposed/accepted/superseded), context, decision,
 consequences. Phase 0 entries are **proposed** unless marked otherwise —
 final acceptance happens when the implementing phase starts.
 
+### Download interface for Hosts subscriptions (2026-12-05)
+
+**Status: accepted at the user's request.** Hosts subscriptions reuse the
+routing subscription download-interface selector, validator and bounded
+fetch worker. The selected kernel device applies to URL preview, explicit
+sync and scheduled refresh. Empty selects system routing. A valid device
+name may be saved while the device is unavailable; a failed bound download
+retains the existing cache and never silently retries via the system route.
+The existing worker owns a copy of the selected interface for each job.
+
+The Hosts model stores `fetch_iface`. Subscription API and portable WebUI
+exports use `fetchInterface`; YAML and canonical configuration snapshots use
+`fetch_interface`. Empty values are omitted in canonical server output.
+The complete Hosts collection PUT treats omitted, null and empty values as
+system routing. This differs from the field-retention semantics of
+the existing routing subscription update API.
+
+Hosts sync accepts only an optional `fetchInterface` override: missing/null
+uses the saved value and an empty string explicitly selects system routing.
+The override is never persisted. A subscription revision change rejects an
+older completion, including a change to the saved download interface.
+Scheduled refreshes use the saved device through the same sync path.
+
+The WebUI allows a saved subscription whose only edit is the download
+interface to sync through that draft choice without a collection PUT.
+Downloaded rows update the server baseline while the current selector draft,
+including changes made during the request, remains unsaved. Other unsaved
+subscription edits keep the existing Save-before-sync behavior. Explicit
+Save persists the choice; import/export and interface remapping preserve it.
+The existing panel and add dialog render the shared selector without a new
+download implementation or a separate layout.
+
 ### One address per manual Hosts rule (2026-12-05)
 
 **Status: accepted at the user's request.** This supersedes the group-level

@@ -215,8 +215,9 @@ mt_err_t mt_sub_fetcher_submit_rules(mt_sub_fetcher_t *f, const char *url,
 }
 
 mt_err_t mt_sub_fetcher_submit_hosts(mt_sub_fetcher_t *f, const char *url,
+                                     const char *iface,
                                      mt_hosts_fetch_done_fn done, void *ud) {
-    return submit(f, url, NULL, NULL, NULL, done, ud);
+    return submit(f, url, iface, NULL, NULL, done, ud);
 }
 
 void mt_sub_fetcher_destroy(mt_sub_fetcher_t *f) {

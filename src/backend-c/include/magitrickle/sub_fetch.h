@@ -71,8 +71,10 @@ typedef void (*mt_hosts_fetch_done_fn)(void *ud, mt_err_t err,
 /* Owned transport URL for Hosts only. GitHub file-view URLs fetch their raw
  * endpoint without changing the user-facing stored URL or guessing ref names. */
 mt_err_t mt_sub_fetch_hosts_url(const char *url, char **out);
-/* Hosts uses the same bounded HTTP workers and deadline; parsing is off-loop. */
+/* Hosts uses the same bounded HTTP workers, owned interface and deadline;
+ * parsing is off-loop. */
 mt_err_t mt_sub_fetcher_submit_hosts(mt_sub_fetcher_t *fetcher, const char *url,
+                                     const char *iface,
                                      mt_hosts_fetch_done_fn done, void *ud);
 /* Two bounded workers perform network I/O (and optional parsing). submit/done/destroy run
  * on the loop owner; done borrows body only for the callback. At most 32

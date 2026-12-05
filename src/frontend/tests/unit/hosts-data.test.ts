@@ -10,6 +10,7 @@ import {
   hostGroupValidationError,
   hostRuleKey,
   HostsDataError,
+  hostSubscriptionNeedsSaveForSync,
   hostSubscriptionsSnapshot,
   hostSubscriptionToEditor,
   hostsValidationError,
@@ -21,6 +22,7 @@ import {
   parseHostsText,
   readHostGroups,
   readHostSubscriptionRules,
+  readHostSubscriptions,
   serializeHostRules,
   validHostDomain,
   validHostIPv4,
@@ -453,6 +455,74 @@ Deno.test("hosts subscriptions retain several IPv4 addresses and disabled rows",
   assert(!("interface" in payload));
   assert(!("profile" in payload));
   assert(payload.rules.every((rule) => !("type" in rule)));
+});
+
+Deno.test(
+  "hosts download interfaces survive API drafts, validation, save and explicit clearing",
+  () => {
+    const source = { ...subscription(), fetchInterface: "wg0" };
+    const [decoded] = readHostSubscriptions([source]);
+    const editor = hostSubscriptionToEditor(decoded);
+    assert.equal(editor.fetchInterface, "wg0");
+    assert.equal(hostSubscriptionsSnapshot([editor])[0].fetchInterface, "wg0");
+    assert.equal(buildHostSubscriptions([editor])[0].fetchInterface, "wg0");
+    editor.fetchInterface = "";
+    assert.equal(buildHostSubscriptions([editor])[0].fetchInterface, "");
+    assert.equal(source.fetchInterface, "wg0");
+    const system = hostSubscriptionToEditor(subscription());
+    assert.equal(system.fetchInterface, "");
+    assert.equal(buildHostSubscriptions([system])[0].fetchInterface, "");
+
+    for (const fetchInterface of [
+      "blackhole",
+      "profile/test",
+      "eth 0",
+      "a".repeat(16),
+      ".",
+      "..",
+    ]) {
+      editor.fetchInterface = fetchInterface;
+      const draft = hostSubscriptionsSnapshot([editor]);
+      assert.equal(
+        decodeHostsConfig({ groups: [], subscriptions: draft }).subscriptions[0].fetchInterface,
+        fetchInterface,
+      );
+      assert.throws(() => buildHostSubscriptions([editor]), /download interface/);
+      assert.throws(() => readHostSubscriptions([{ ...source, fetchInterface }]), /response/);
+    }
+  },
+);
+
+Deno.test("hosts one-off sync permits only unsaved download interface changes", () => {
+  const saved = subscription();
+  const draft = hostSubscriptionToEditor(saved);
+  assert(!hostSubscriptionNeedsSaveForSync(saved, draft));
+  draft.fetchInterface = "wg0";
+  assert(!hostSubscriptionNeedsSaveForSync(saved, draft));
+  assert(
+    !hostSubscriptionNeedsSaveForSync(
+      { ...saved, fetchInterface: "wg0" },
+      hostSubscriptionToEditor(saved),
+    ),
+  );
+  assert(hostSubscriptionNeedsSaveForSync(undefined, draft));
+  for (const change of [
+    { name: "Edited" },
+    { url: "https://example.org/new-hosts" },
+    { interval: 0 },
+    { enable: false },
+    { priority: 200 },
+    { rules: draft.rules.map((rule) => ({ ...rule, enable: !rule.enable })) },
+    { rules: [...draft.rules].reverse() },
+    { overrides: [] },
+  ]) {
+    assert(
+      hostSubscriptionNeedsSaveForSync(saved, { ...draft, ...change }),
+      JSON.stringify(change),
+    );
+  }
+  assert.equal(saved.fetchInterface, undefined);
+  assert.equal(draft.fetchInterface, "wg0");
 });
 
 Deno.test(

@@ -69,15 +69,19 @@
     );
   }
 
-  async function loadSummary(url: string, signal: AbortSignal) {
+  function previewKey(url: string, fetchInterface = "") {
+    return JSON.stringify([url, fetchInterface]);
+  }
+
+  async function loadSummary(url: string, signal: AbortSignal, fetchInterface: string) {
     previewRules.clear();
     const response = await fetcher.get<{ rules: unknown }>(
-      `/hosts/subscriptions/rules?url=${encodeURIComponent(url)}`,
+      `/hosts/subscriptions/rules?url=${encodeURIComponent(url)}&fetchInterface=${encodeURIComponent(fetchInterface)}`,
       { signal, silent: true },
     );
     const rules = readHostSubscriptionRules(response?.rules);
     if (signal.aborted) throw new DOMException("Preview cancelled", "AbortError");
-    previewRules.set(url, rules);
+    previewRules.set(previewKey(url, fetchInterface), rules);
     return {
       count: rules.length,
       types: {
@@ -87,9 +91,11 @@
     };
   }
 
-  async function handleAdd(event: CustomEvent<{ url: string; name: string; interval: number }>) {
+  async function handleAdd(
+    event: CustomEvent<{ url: string; name: string; interval: number; fetchInterface?: string }>,
+  ) {
     const value = event.detail;
-    const rules = previewRules.get(value.url);
+    const rules = previewRules.get(previewKey(value.url, value.fetchInterface));
     if (!rules) {
       toast.error(t("Failed to fetch rules"));
       return;
@@ -266,7 +272,6 @@
             {ruleEstimate}
             onmeasureRules={(items) => ruleSize.learn(width, items)}
             destination={noDestination}
-            showFetchInterface={false}
             ruleTypeCell={ruleType}
             ruleAddress={addressOf}
             dragScope="host-subscription"
@@ -295,7 +300,6 @@
 <AddSubscriptionDialog
   open={adding}
   showRoute={false}
-  showFetchInterface={false}
   requireName
   {intervalOptions}
   validateUrl={validHostsUrl}
