@@ -1021,7 +1021,13 @@ test("per-rule IP fields fit full IPv6 and keep column geometry on desktop and m
       await scroll.evaluate((node) => {
         node.scrollLeft = node.scrollWidth;
       });
-      await expect(card.locator(".rule .actions button")).toBeVisible();
+      const actions = card.locator(".rule .actions");
+      const enabled = actions.getByRole("switch");
+      const remove = actions.getByRole("button");
+      await expect(enabled).toBeVisible();
+      await expect(remove).toBeVisible();
+      await expect(enabled).toBeInViewport({ ratio: 1 });
+      await expect(remove).toBeInViewport({ ratio: 1 });
       await scroll.evaluate((node) => {
         node.scrollLeft = 0;
       });
