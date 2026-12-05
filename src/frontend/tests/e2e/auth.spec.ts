@@ -81,6 +81,7 @@ test.describe("Authentication", () => {
     await expect(authPage.signInButton).toHaveClass(/fail/);
     await expect(authPage.signInButton).toHaveCSS("color", "rgb(248, 81, 73)");
     await page.clock.runFor(1000);
+    await page.clock.resume();
     await expect(authPage.signInButton).not.toHaveClass(/fail/);
   });
   test("shows ambient branding without interrupting form focus or reduced motion", async ({

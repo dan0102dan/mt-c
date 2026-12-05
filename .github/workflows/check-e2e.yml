@@ -56,5 +56,6 @@ jobs:
         with:
           name: playwright-${{ matrix.variant }}-${{ strategy.job-index }}
           path: src/frontend/node_modules/.playwright-results
+          include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 7

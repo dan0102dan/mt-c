@@ -524,6 +524,10 @@ jobs:
           version="${{ steps.toolchain.outputs.openwrt_version }}"
           target="${{ steps.toolchain.outputs.openwrt_target }}"
           subtarget="${{ steps.toolchain.outputs.openwrt_subtarget }}"
+          sdk_phase() {
+            printf 'SDK phase [%s]: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1"
+          }
+          sdk_phase "Acquire and verify SDK"
           # Snapshots are not a release: they live outside releases/ and
           # carry no version in the path. The tree moves, so the SDK URL
           # cannot be pinned -- acceptable for the archs only built there,
@@ -592,6 +596,7 @@ jobs:
               "${{ matrix.name }}" "$sdk_root" "$log_dir" \
               > "$log_dir/source-build.log" 2>&1
           fi
+          sdk_phase "SDK archive ready ($sdk_origin)"
           echo "sdk_origin=$sdk_origin" >> "$GITHUB_OUTPUT"
           echo "SDK origin: $sdk_origin" >> "$GITHUB_STEP_SUMMARY"
           echo "sdk_root=$sdk_root" >> "$GITHUB_OUTPUT"
@@ -710,9 +715,11 @@ jobs:
             cd "$sdk_dir"
             # New SDKs put --root=package before the base feed name.
             # Preserve its options/revision while selecting only required feeds.
+            sdk_phase "Select required feeds"
             python3 "$GITHUB_WORKSPACE/tools/ci/select-openwrt-feeds.py" \
               feeds.conf.default feeds.conf
 
+            sdk_phase "Update feeds"
             : > "$log_dir/feeds-update.log"
             feeds_updated=false
             for attempt in 1 2 3 4; do
@@ -729,10 +736,12 @@ jobs:
               echo "feeds update failed after 4 attempts" >> "$log_dir/feeds-update.log"
               exit 1
             fi
+            sdk_phase "Install feed recipes"
             ./scripts/feeds install libyaml pcre2 libmnl libcurl libubus libubox rpcd-mod-luci \
               iptables-nft iptables-mod-conntrack-extra kmod-ipt-nat kmod-ipt-ipset ip6tables-nft libatomic \
               > "$log_dir/feeds-install.log" 2>&1
 
+            sdk_phase "Configure SDK"
             make defconfig > "$log_dir/defconfig.log" 2>&1
             # `feeds install` only exposes recipes; it does not stage their
             # headers or libraries. Build compile-time dependencies first.
@@ -741,16 +750,22 @@ jobs:
             jobs=$(nproc)
             # Never run clean and compile as parallel goals: clean can remove
             # outputs while their compiler is still using them.
+            sdk_phase "Clean dependencies"
             make -j"$jobs" package/yaml/clean package/pcre2/clean \
                  package/libmnl/clean package/curl/clean package/libcjson/clean \
                  V=s > "$log_dir/deps-clean.log" 2>&1
             # Separate top-level goals share dependency staging. Let one SDK
             # invocation own that graph; its recursive compiler uses all CPUs.
+            : > "$log_dir/deps-build.log"
             for package in libubox ubus yaml pcre2 libmnl curl libcjson; do
-              make -j"$jobs" "package/$package/compile" V=s
-            done > "$log_dir/deps-build.log" 2>&1
+              sdk_phase "Compile dependency: $package"
+              make -j"$jobs" "package/$package/compile" V=s >> "$log_dir/deps-build.log" 2>&1
+            done
+            sdk_phase "Clean mt-c"
             make package/mt-c/clean V=s > "$log_dir/clean.log" 2>&1
+            sdk_phase "Compile mt-c"
             make -j"$jobs" package/mt-c/compile V=s > "$log_dir/build.log" 2>&1
+            sdk_phase "Package build complete"
           )
 
       - name: Report OpenWrt SDK build failure
