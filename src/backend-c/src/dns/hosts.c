@@ -489,6 +489,11 @@ static mt_err_t add_pattern_address(mt_hosts_snapshot_t *snapshot,
         }
         if (err != MT_OK) { return err; }
     }
+    /* The lookup stores indexes into two parallel arrays. Validate that
+     * association before forming a pointer, including the existing-IP path. */
+    if (!group->sets || index >= group->sets_capacity || index >= group->result.count) {
+        return MT_ERR_STATE;
+    }
     return add_pattern(&group->sets[index], rule->type, rule->rule);
 }
 
