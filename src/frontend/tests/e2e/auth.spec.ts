@@ -80,7 +80,7 @@ test.describe("Authentication", () => {
     // Note: Toast might not be visible if Toast component is not in AuthPage, checking button class.
     await expect(authPage.signInButton).toHaveClass(/fail/);
     await expect(authPage.signInButton).toHaveCSS("color", "rgb(248, 81, 73)");
-    await page.clock.runFor(1000);
+    await page.clock.fastForward(1000);
     await page.clock.resume();
     await expect(authPage.signInButton).not.toHaveClass(/fail/);
   });
