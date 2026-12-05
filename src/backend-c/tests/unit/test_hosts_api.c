@@ -285,7 +285,8 @@ TEST typed_patterns_roundtrip_and_replace_real_dns_atomically(void) {
 TEST invalid_replace_and_collection_id_collisions_leave_previous_config(void) {
     harness_t *h = start(false, false); ASSERT(h);
     ASSERT_EQ(200, request(h, "PUT", "/api/v1/hosts/groups", group_body, NULL));
-    const char *bad = "{\"groups\":[{\"id\":\"11111111\",\"name\":\"Bad\",\"ipv4\":\"garbage\",\"enable\":true}]}";
+    const char *bad = "{\"groups\":[{\"id\":\"11111111\",\"name\":\"Bad\",\"enable\":true,"
+        "\"rules\":[{\"rule\":\"example.test\",\"address\":\"garbage\"}]}]}";
     ASSERT_EQ(400, request(h, "PUT", "/api/v1/hosts/groups", bad, NULL));
     /* Groups and subscriptions have independent editor namespaces. */
     const char *independent = "{\"subscriptions\":[{\"id\":\"aabbccdd\",\"name\":\"Same ID\",\"url\":\"https://example.test/hosts\",\"rules\":[]}]}";
@@ -293,7 +294,7 @@ TEST invalid_replace_and_collection_id_collisions_leave_previous_config(void) {
     const char *collision = "{\"subscriptions\":[{\"id\":\"11223344\",\"name\":\"Duplicate row ID\",\"url\":\"https://example.test/hosts\",\"rules\":["
         "{\"id\":\"11223344\",\"rule\":\"example.test\",\"address\":\"192.0.2.1\"}]}]}";
     ASSERT_EQ(409, request(h, "PUT", "/api/v1/hosts/subscriptions", collision, NULL));
-    const char *nul = "{\"groups\":[{\"id\":\"11111111\",\"name\":\"Bad\\u0000hidden\",\"ipv4\":\"192.0.2.1\"}]}";
+    const char *nul = "{\"groups\":[{\"id\":\"11111111\",\"name\":\"Bad\\u0000hidden\",\"rules\":[]}]}";
     ASSERT_EQ(400, request(h, "PUT", "/api/v1/hosts/groups", nul, NULL));
     cJSON *out = NULL; ASSERT_EQ(200, request(h, "GET", "/api/v1/hosts/groups", NULL, &out));
     ASSERT_STR_EQ("Telegram", field(cJSON_GetArrayItem(field(out, "groups"), 0), "name")->valuestring);
@@ -334,20 +335,71 @@ TEST individual_row_addresses_survive_api_disk_and_udp_tcp_dns(void) {
     mt_config_clear(&disk); cJSON_Delete(saved); stop(h); PASS();
 }
 
-TEST legacy_api_targets_return_canonical_independent_rows(void) {
+TEST missing_rule_address_cannot_replace_saved_hosts(void) {
     const char *body = "{\"groups\":[{\"id\":\"aabbccdd\",\"name\":\"Legacy\",\"enable\":true,"
         "\"ipv4\":\"192.0.2.1\",\"ipv6\":\"2001:0DB8::1\",\"rules\":["
         "{\"id\":\"00000001\",\"name\":\"old label\",\"rule\":\"example.test\",\"enable\":true}]}]}";
     harness_t *h = start(false, false); ASSERT(h); cJSON *saved = NULL;
-    ASSERT_EQ(200, request(h, "PUT", "/api/v1/hosts/groups", body, &saved));
-    const cJSON *group = cJSON_GetArrayItem(field(saved, "groups"), 0), *rows = field(group, "rules");
-    ASSERT(!field(group, "ipv4")); ASSERT(!field(group, "ipv6")); ASSERT_EQ(2, cJSON_GetArraySize(rows));
-    ASSERT_STR_EQ("00000001", field(cJSON_GetArrayItem(rows, 0), "id")->valuestring);
-    ASSERT_STR_EQ("00000002", field(cJSON_GetArrayItem(rows, 1), "id")->valuestring);
-    ASSERT_STR_EQ("2001:db8::1", field(cJSON_GetArrayItem(rows, 1), "address")->valuestring);
-    ASSERT(!field(cJSON_GetArrayItem(rows, 0), "name"));
-    mt_dns_msg_t *reply = dns_request(h, "example.test", MT_DNS_TYPE_AAAA, true); ASSERT(reply);
+    ASSERT_EQ(200, request(h, "PUT", "/api/v1/hosts/groups", group_body, &saved));
+    ASSERT_EQ(400, request(h, "PUT", "/api/v1/hosts/groups", body, NULL));
+    cJSON *current = NULL;
+    ASSERT_EQ(200, request(h, "GET", "/api/v1/hosts/groups", NULL, &current));
+    ASSERT(cJSON_Compare(saved, current, true)); cJSON_Delete(current);
+    mt_dns_msg_t *reply = dns_request(h, "my.telegram.org", MT_DNS_TYPE_AAAA, true); ASSERT(reply);
     ASSERT_EQ(1u, reply->n_answers); ASSERT_EQ(1u, reply->answers[0].rdata[15]); mt_dns_msg_free(reply);
+    cJSON_Delete(saved); stop(h); PASS();
+}
+
+TEST specific_rules_override_general_rules_through_api_and_udp_tcp(void) {
+    const char *body = "{\"groups\":["
+        "{\"id\":\"11111111\",\"name\":\"General\",\"enable\":true,\"priority\":300,\"rules\":["
+        "{\"id\":\"00000001\",\"type\":\"namespace\",\"rule\":\"bla2.com\",\"address\":\"192.0.2.10\",\"enable\":true},"
+        "{\"id\":\"00000002\",\"type\":\"namespace\",\"rule\":\"bla2.com\",\"address\":\"2001:db8::a\",\"enable\":true}]},"
+        "{\"id\":\"22222222\",\"name\":\"Specific\",\"enable\":true,\"priority\":300,\"rules\":["
+        "{\"id\":\"00000003\",\"type\":\"namespace\",\"rule\":\"bla3.bla2.com\",\"address\":\"192.0.2.20\",\"enable\":true},"
+        "{\"id\":\"00000004\",\"type\":\"namespace\",\"rule\":\"bla3.bla2.com\",\"address\":\"2001:db8::14\",\"enable\":true}]},"
+        "{\"id\":\"33333333\",\"name\":\"Exact\",\"enable\":true,\"priority\":300,\"rules\":["
+        "{\"id\":\"00000005\",\"type\":\"domain\",\"rule\":\"bla4.bla3.bla2.com\",\"address\":\"192.0.2.30\",\"enable\":true},"
+        "{\"id\":\"00000006\",\"type\":\"domain\",\"rule\":\"bla4.bla3.bla2.com\",\"address\":\"192.0.2.31\",\"enable\":true}]}]}";
+    harness_t *h = start(false, false); ASSERT(h); cJSON *saved = NULL;
+    ASSERT_EQ(200, request(h, "PUT", "/api/v1/hosts/groups", body, &saved));
+    const struct { const char *name; uint16_t type; size_t count; uint8_t last; } queries[] = {
+        {"bla2.com", MT_DNS_TYPE_A, 1, 10},
+        {"bla3.bla2.com", MT_DNS_TYPE_A, 1, 20},
+        {"bla4.bla3.bla2.com", MT_DNS_TYPE_A, 2, 30},
+        {"bla4.bla3.bla2.com", MT_DNS_TYPE_AAAA, 0, 0},
+        {"child.bla4.bla3.bla2.com", MT_DNS_TYPE_A, 1, 20},
+        {"child.bla4.bla3.bla2.com", MT_DNS_TYPE_AAAA, 1, 20},
+        {"a.b.c.bla2.com", MT_DNS_TYPE_A, 1, 10},
+        {"a.b.c.bla2.com", MT_DNS_TYPE_AAAA, 1, 10},
+    };
+    for (unsigned tcp = 0; tcp < 2; tcp++) {
+        for (size_t i = 0; i < sizeof(queries) / sizeof(queries[0]); i++) {
+            mt_dns_msg_t *reply = dns_request(h, queries[i].name, queries[i].type, tcp != 0); ASSERT(reply);
+            ASSERT_EQ(0u, reply->flags & 15u); ASSERT_EQ(queries[i].count, reply->n_answers);
+            for (size_t j = 0; j < reply->n_answers; j++) {
+                ASSERT_EQ((unsigned)queries[i].last + (unsigned)j,
+                    reply->answers[j].rdata[reply->answers[j].rdata_len - 1]);
+            }
+            mt_dns_msg_free(reply);
+        }
+    }
+    /* Disabling the exact rows publishes a new selection immediately. */
+    cJSON *groups = cJSON_GetObjectItemCaseSensitive(saved, "groups");
+    cJSON *rows = cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(groups, 2), "rules");
+    for (int i = 0; i < 2; i++) {
+        ASSERT(cJSON_ReplaceItemInObjectCaseSensitive(cJSON_GetArrayItem(rows, i), "enable", cJSON_CreateFalse()));
+    }
+    char *changed = cJSON_PrintUnformatted(saved); ASSERT(changed);
+    ASSERT_EQ(200, request(h, "PUT", "/api/v1/hosts/groups", changed, NULL)); free(changed);
+    mt_dns_msg_t *reply = dns_request(h, "bla4.bla3.bla2.com", MT_DNS_TYPE_AAAA, true); ASSERT(reply);
+    ASSERT_EQ(1u, reply->n_answers); ASSERT_EQ(20u, reply->answers[0].rdata[15]); mt_dns_msg_free(reply);
+    /* An explicitly higher group priority still overrides specificity. */
+    ASSERT(cJSON_ReplaceItemInObjectCaseSensitive(cJSON_GetArrayItem(groups, 0), "priority", cJSON_CreateNumber(400)));
+    changed = cJSON_PrintUnformatted(saved); ASSERT(changed);
+    ASSERT_EQ(200, request(h, "PUT", "/api/v1/hosts/groups", changed, NULL)); free(changed);
+    reply = dns_request(h, "bla4.bla3.bla2.com", MT_DNS_TYPE_A, false); ASSERT(reply);
+    ASSERT_EQ(1u, reply->n_answers); ASSERT_EQ(10u, reply->answers[0].rdata[3]); mt_dns_msg_free(reply);
     cJSON_Delete(saved); stop(h); PASS();
 }
 
@@ -467,7 +519,8 @@ int main(int argc, char **argv) {
     RUN_TEST(typed_patterns_roundtrip_and_replace_real_dns_atomically);
     RUN_TEST(invalid_replace_and_collection_id_collisions_leave_previous_config);
     RUN_TEST(individual_row_addresses_survive_api_disk_and_udp_tcp_dns);
-    RUN_TEST(legacy_api_targets_return_canonical_independent_rows);
+    RUN_TEST(missing_rule_address_cannot_replace_saved_hosts);
+    RUN_TEST(specific_rules_override_general_rules_through_api_and_udp_tcp);
     RUN_TEST(hosts_collection_uses_existing_large_rule_request_budget);
     RUN_TEST(persistence_failure_reports_applied_and_complete_collection);
     RUN_TEST(config_import_preserves_omitted_hosts_and_clears_explicit_empty_hosts);

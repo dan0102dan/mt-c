@@ -131,71 +131,21 @@ Deno.test("incomplete or invalid rule addresses survive draft serialization unch
   }
 });
 
-Deno.test(
-  "legacy groups expand both IP families into independent rows with stable unique IDs",
-  () => {
-    const legacy = {
-      ...group(),
-      ipv4: "192.0.2.1",
-      ipv6: "2001:db8::1",
-      rules: [
-        {
-          id: "a1000001",
-          name: "Old label",
-          type: "namespace",
-          rule: "example.org",
-          enable: false,
-        },
-        { id: "00000001", name: "", type: "regex", rule: "(?-i)API\\D", enable: true },
-      ],
-    };
-    const input = { groups: [legacy], subscriptions: [] };
-    const before = structuredClone(input);
-    const first = decodeHostsConfig(input);
-    const second = decodeHostsConfig(input);
-    assert.deepEqual(first, second);
-    assert.deepEqual(input, before);
-    assert.equal(first.groups[0].rules.length, 4);
-    assert.deepEqual(
-      first.groups[0].rules.map((rule) => rule.address),
-      ["192.0.2.1", "2001:db8::1", "192.0.2.1", "2001:db8::1"],
-    );
-    assert.equal(first.groups[0].rules[0].id, "a1000001");
-    assert.equal(first.groups[0].rules[2].id, "00000001");
-    assert.equal(new Set(first.groups[0].rules.map((rule) => rule.id)).size, 4);
-    assert.deepEqual(
-      first.groups[0].rules.map((rule) => [rule.type, rule.enable]),
-      [
-        ["namespace", false],
-        ["namespace", false],
-        ["regex", true],
-        ["regex", true],
-      ],
-    );
-    assert(!("ipv4" in first.groups[0]));
-    assert(first.groups[0].rules.every((rule) => !("name" in rule)));
-    assert.deepEqual(readHostGroups(first.groups), first.groups);
-    const explicit = { ...legacy, rules: [{ ...legacy.rules[0], address: "192.0.2.9" }] };
-    assert.deepEqual(
-      decodeHostsConfig({ groups: [explicit], subscriptions: [] }).groups[0].rules.map(
-        (rule) => rule.address,
-      ),
-      ["192.0.2.9"],
-    );
-    explicit.rules[0].address = "";
-    assert.equal(
-      decodeHostsConfig({ groups: [explicit], subscriptions: [] }).groups[0].rules[0].address,
-      "",
-    );
-    assert.throws(() => readHostGroups([explicit]));
-    assert.throws(() =>
-      decodeHostsConfig({ groups: [{ ...legacy, ipv4: "::1" }], subscriptions: [] }),
-    );
-    const [onlyV6] = readHostGroups([{ ...legacy, ipv4: "   " }]);
-    assert.equal(onlyV6.rules.length, 2);
-    assert(onlyV6.rules.every((rule) => rule.address === "2001:db8::1"));
-  },
-);
+Deno.test("manual Hosts decode requires per-rule addresses and intact collection shapes", () => {
+  const valid = group();
+  const { address: _address, ...missingAddress } = valid.rules[0];
+  for (const invalid of [
+    { ...valid, rules: [missingAddress] },
+    { ...valid, ipv4: "192.0.2.1", rules: [missingAddress] },
+    { ...valid, rules: [{ ...valid.rules[0], address: 123 }] },
+    { ...valid, rules: null },
+  ]) {
+    const value = { groups: [invalid], subscriptions: [] };
+    const before = structuredClone(value);
+    assert.throws(() => decodeHostsConfig(value), HostsDataError);
+    assert.deepEqual(value, before);
+  }
+});
 
 Deno.test("hosts names are exact normalized ASCII names with DNS label limits", () => {
   assert.equal(normalizeHostDomain(" My.Telegram.ORG. "), "my.telegram.org");
@@ -478,16 +428,16 @@ Deno.test(
     assert.deepEqual(readHostGroups(payload)[0].rules, expected);
     assert.deepEqual(hostGroupsSnapshot([editor])[0].rules, value.rules);
 
-    const legacy = group();
-    const { type: _type, ...oldRule } = legacy.rules[0];
+    const withoutType = group();
+    const { type: _type, ...untypedRule } = withoutType.rules[0];
     assert.equal(
-      decodeHostsConfig({ groups: [{ ...legacy, rules: [oldRule] }], subscriptions: [] }).groups[0]
-        .rules[0].type,
+      decodeHostsConfig({ groups: [{ ...withoutType, rules: [untypedRule] }], subscriptions: [] })
+        .groups[0].rules[0].type,
       "domain",
     );
     assert.throws(() =>
       decodeHostsConfig({
-        groups: [{ ...legacy, rules: [{ ...oldRule, type: "subnet" }] }],
+        groups: [{ ...withoutType, rules: [{ ...untypedRule, type: "subnet" }] }],
         subscriptions: [],
       }),
     );

@@ -7,28 +7,32 @@ final acceptance happens when the implementing phase starts.
 ### One address per manual Hosts rule (2026-12-05)
 
 **Status: accepted at the user's request.** This supersedes the group-level
-address fields in the two Hosts decisions below. Manual rules now store
+address fields, match selection and duplicate identity in the two Hosts
+decisions below. Manual rules now store
 `address` alongside `id`, `type`, `rule` and `enable`. Each row owns one IPv4
 or IPv6 literal. The existing rule-name input becomes the address input;
 groups retain their name, color, enable flag and priority but have no shared
 target address. Routing groups and subscription contracts are unchanged.
 
-JSON/YAML reads accept legacy group `ipv4`/`ipv6` fields. A rule without an
-explicit address inherits the old group address; if both families exist,
-it expands to two rows with the same pattern, type and enable flag. The first
-row retains the original ID; additional IDs cannot collide with any existing
-group or rule ID. An explicit row address takes precedence and is validated,
-never silently replaced by a legacy value. Canonical writes emit per-rule
-addresses and omit the old group address fields and rule labels.
+The user explicitly requested no migration for the earlier group-level
+address format because this feature has not had a stable release. JSON/YAML
+and the frontend require an address on each rule; the compatibility decoder,
+dual-stack expansion and migration ID allocation are removed. Canonical
+writes emit per-rule addresses without group address fields or rule labels.
 
 Duplicates are identified by type, normalized pattern and normalized address.
-The winning manual group still follows priority then collection order, ahead
-of all subscriptions. All its enabled rules matching the query contribute
-addresses, including overlapping exact, namespace, wildcard and regex rules.
-The response deduplicates equal IPs and returns the requested family only.
-Missing-family NOERROR/NODATA, TTL 60, disabled-rule behavior and atomic
-validation/publication remain unchanged; row order is not a first-match
-selector inside a group.
+Manual sources still precede subscriptions, and explicit numeric group
+priority remains first. At equal priority, the user's requested specificity
+order is exact Domain, longest dot-boundary Namespace suffix, then
+Wildcard/Regex. This applies both within one group and across groups.
+Collection order breaks otherwise equal group matches. Arbitrary glob and
+regex containment is not inferred from expression length: fallback patterns
+within the winning group use first matching pattern order. Every enabled row
+with the winning group, type and canonical pattern contributes its address;
+broader matches do not contribute. The response deduplicates equal IPs and
+returns the requested family only. Missing-family NOERROR/NODATA, TTL 60,
+disabled-rule behavior and atomic validation/publication remain unchanged.
+Several addresses for the same chosen pattern still form one DNS answer.
 
 Hosts-list import expands aliases to one domain/address row and retains
 different addresses for the same domain. Copy emits ordinary `IP domain`
@@ -38,14 +42,16 @@ round-trips this metadata, while standard hosts consumers ignore it. Regex
 content is JSON-escaped rather than split at whitespace or `#`. Ordinary
 hosts-file subscriptions remain literal names and do not interpret metadata.
 
-Exact-name lookup keeps its hash index. Pattern rules are indexed by target
-address and use the existing matchers. The 1,024 effective-address limit is
-checked before publication: each group's distinct pattern-address pool,
-unioned with each exact-name address set, must fit the limit. This is a
-conservative bound for disjoint patterns, chosen so a valid published
-snapshot cannot overflow the bounded lookup accumulator. It does not limit
-the number of unrelated exact names to 1,024; the existing 100,000 stored-row
-limit remains.
+Exact-name lookup keeps its hash index. Namespace entries use a separate
+suffix hash index: query lookup checks the full name and each dot-boundary
+suffix, including descendants of arbitrary depth. Wildcard/Regex entries
+reuse the existing compiled matchers and group addresses by type and pattern.
+The single selected entry removes the previous query-time address union and
+its conservative cross-pattern limit. The 1,024 effective-address limit is
+checked per selected pattern before publication; the existing 100,000
+stored-row limit remains. Tests cover DNS A/AAAA answers, specificity across
+reordered groups and rows, disabled matches, family isolation and real
+HTTP configuration updates followed by UDP/TCP queries.
 
 ### Patterns in manual domain address groups (2026-12-05)
 

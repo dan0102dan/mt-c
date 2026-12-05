@@ -212,62 +212,6 @@ Deno.test("hosts portable transfer keeps every address row for repeated domains"
   assert.throws(() => assertImportApplied(plan.next, wrongAddress), /not confirmed/);
 });
 
-Deno.test(
-  "legacy portable group addresses expand without losing type, enable or identities",
-  () => {
-    const legacy = {
-      hosts: {
-        groups: [
-          {
-            id: "11111111",
-            name: "Legacy",
-            color: "#ffffff",
-            enable: true,
-            priority: 300,
-            ipv4: "192.0.2.1",
-            ipv6: "2001:db8::1",
-            rules: [
-              {
-                id: "22222222",
-                name: "Old label",
-                type: "namespace",
-                rule: "example.org",
-                enable: false,
-              },
-            ],
-          },
-        ],
-        subscriptions: [],
-      },
-    };
-    const imported = decodePortable(JSON.stringify(legacy));
-    const group = imported.hosts!.groups[0];
-    assert.equal(group.rules.length, 2);
-    assert.equal(group.rules[0].id, "22222222");
-    assert.notEqual(group.rules[1].id, group.rules[0].id);
-    assert.notEqual(group.rules[1].id, group.id);
-    assert.deepEqual(
-      group.rules.map(({ address }) => address),
-      ["192.0.2.1", "2001:db8::1"],
-    );
-    assert.ok(group.rules.every((rule) => rule.type === "namespace" && !rule.enable));
-    assert.equal("ipv4" in group, false);
-    assert.equal("ipv6" in group, false);
-    assert.equal("name" in group.rules[0], false);
-    const empty = { ...snapshot(), hosts: { groups: [], subscriptions: [] } };
-    const plan = planImport(empty, imported, options());
-    assert.deepEqual(plan.problems, []);
-    const payload = configForApply(server(), plan.next);
-    assertImportApplied(plan.next, payload);
-    const roundTrip = decodePortable(
-      JSON.stringify(exportSnapshot(plan.next, { application: "mt-c" })),
-    );
-    assert.deepEqual(roundTrip.hosts!.groups, plan.next.hosts!.groups);
-    assert.equal(legacy.hosts.groups[0].rules.length, 1);
-    assert.equal(legacy.hosts.groups[0].rules[0].name, "Old label");
-  },
-);
-
 Deno.test("hosts import keeps, replaces and copies sources with separate child identities", () => {
   const current = snapshot();
   const incoming = hosts();

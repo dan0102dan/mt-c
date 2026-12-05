@@ -14,7 +14,7 @@
 typedef struct mt_hosts_rule {
     mt_id_t id;
     char *address; /* One IPv4 or IPv6 literal, inferred from its syntax. */
-    char *type; /* NULL defaults to domain for legacy in-memory callers. */
+    char *type; /* NULL uses the ordinary domain default. */
     char *rule;
     bool enable;
 } mt_hosts_rule_t;
@@ -94,10 +94,12 @@ mt_err_t mt_hosts_parse(const char *text, mt_hosts_record_t ***records,
                        size_t *count, const atomic_bool *cancel);
 
 typedef struct mt_hosts_snapshot mt_hosts_snapshot_t;
-/* Manual groups precede subscriptions for a whole domain. Highest priority
- * within each source kind wins; equal priorities retain collection order.
- * The winning source supplies all distinct addresses of enabled matching rows.
- * No matching family for an overridden domain produces NOERROR/NODATA. */
+/* Manual rules precede subscriptions for a whole domain. Higher numeric group
+ * priority wins; ties prefer Domain, then the longest matching Namespace, then
+ * wildcard/regex. Equal matches retain group order; fallback patterns retain
+ * first occurrence order within a group. All enabled rows for the winning
+ * group/type/pattern supply their distinct addresses. A missing family for
+ * that winner produces NOERROR/NODATA; broader rules never fill it in. */
 mt_err_t mt_hosts_snapshot_build(const mt_hosts_config_t *config,
                                 mt_hosts_snapshot_t **out);
 void mt_hosts_snapshot_free(mt_hosts_snapshot_t *snapshot);

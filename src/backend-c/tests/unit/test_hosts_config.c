@@ -9,8 +9,8 @@ static const char *config =
     "configVersion: 0.8\ngroups: []\nsubscriptions: []\nhosts:\n"
     "  groups:\n"
     "  - id: aabbccdd\n    name: Telegram\n    color: '#AABBCC'\n    enable: true\n"
-    "    ipv4: 149.154.167.220\n    ipv6: '2001:0DB8::1'\n"
-    "    rules: [{id: '00000001', name: '', type: domain, rule: 'My.Telegram.Org.', enable: true}]\n"
+    "    rules: [{id: '00000001', type: domain, rule: 'My.Telegram.Org.', address: 149.154.167.220, enable: true},"
+    " {id: '00000004', type: domain, rule: 'My.Telegram.Org.', address: '2001:0DB8::1', enable: true}]\n"
     "  subscriptions:\n"
     "  - id: '11223344'\n    name: Hosts\n    url: https://example.test/hosts\n    enable: true\n"
     "    interval: 86400\n    last_update: 100\n"
@@ -43,43 +43,6 @@ TEST hosts_yaml_json_roundtrip_and_snapshot(void) {
     cJSON_Delete(snapshot); free(text); mt_config_clear(&a); mt_config_clear(&b); PASS();
 }
 
-TEST legacy_targets_expand_stably_and_explicit_addresses_win(void) {
-    const char *text = "{\"groups\":["
-        "{\"id\":\"00000001\",\"name\":\"Legacy\",\"ipv4\":\"192.0.2.1\",\"ipv6\":\"2001:0DB8::1\",\"rules\":["
-        "{\"id\":\"00000002\",\"type\":\"namespace\",\"rule\":\"Example.Test.\",\"enable\":false},"
-        "{\"id\":\"00000003\",\"type\":\"domain\",\"rule\":\"explicit.test\",\"address\":\"192.0.2.9\",\"enable\":true}]},"
-        "{\"id\":\"00000004\",\"name\":\"IPv6\",\"ipv4\":\"  \",\"ipv6\":\"2001:db8::2\",\"rules\":["
-        "{\"id\":\"00000005\",\"rule\":\"six.test\",\"enable\":true}]},"
-        "{\"id\":\"00000006\",\"name\":\"Empty\",\"rules\":[]}]}";
-    cJSON *input = cJSON_Parse(text); ASSERT(input);
-    mt_hosts_config_t a = {0}, b = {0}, clone = {0};
-    ASSERT_EQ(MT_OK, mt_hosts_config_parse_json(input, &a, true, NULL, 0));
-    ASSERT_EQ(MT_OK, mt_hosts_config_parse_json(input, &b, true, NULL, 0));
-    cJSON_Delete(input);
-    ASSERT_EQ(3u, a.groups[0]->n_rules);
-    ASSERT_STR_EQ("192.0.2.1", a.groups[0]->rules[0]->address);
-    ASSERT_STR_EQ("2001:db8::1", a.groups[0]->rules[1]->address);
-    ASSERT_STR_EQ("192.0.2.9", a.groups[0]->rules[2]->address);
-    ASSERT_STR_EQ("namespace", a.groups[0]->rules[1]->type);
-    ASSERT_STR_EQ("example.test", a.groups[0]->rules[1]->rule);
-    ASSERT(!a.groups[0]->rules[0]->enable); ASSERT(!a.groups[0]->rules[1]->enable);
-    char id[MT_ID_STR_LEN]; mt_id_format(a.groups[0]->rules[1]->id, id);
-    ASSERT_STR_EQ("00000007", id); /* all later original IDs reserved first */
-    mt_id_format(a.groups[0]->rules[0]->id, id); ASSERT_STR_EQ("00000002", id);
-    ASSERT_EQ(1u, a.groups[1]->n_rules); ASSERT_STR_EQ("2001:db8::2", a.groups[1]->rules[0]->address);
-    ASSERT_EQ(0u, a.groups[2]->n_rules);
-    ASSERT_EQ(MT_OK, mt_hosts_config_clone(&clone, &a));
-    cJSON *first = mt_hosts_config_json(&a, true), *second = mt_hosts_config_json(&b, true);
-    cJSON *cloned = mt_hosts_config_json(&clone, true); ASSERT(first && second && cloned);
-    ASSERT(cJSON_Compare(first, second, true)); ASSERT(cJSON_Compare(first, cloned, true));
-    const cJSON *group = cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(first, "groups"), 0);
-    ASSERT(!cJSON_GetObjectItemCaseSensitive(group, "ipv4")); ASSERT(!cJSON_GetObjectItemCaseSensitive(group, "ipv6"));
-    const cJSON *row = cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(group, "rules"), 0);
-    ASSERT(!cJSON_GetObjectItemCaseSensitive(row, "name"));
-    cJSON_Delete(first); cJSON_Delete(second); cJSON_Delete(cloned);
-    mt_hosts_config_clear(&a); mt_hosts_config_clear(&b); mt_hosts_config_clear(&clone); PASS();
-}
-
 TEST manual_duplicate_identity_includes_type_pattern_and_address(void) {
     const char *text = "{\"groups\":[{\"id\":\"aabbccdd\",\"name\":\"Multiple\",\"rules\":["
         "{\"id\":\"00000001\",\"rule\":\"EXAMPLE.TEST.\",\"address\":\"192.0.2.1\"},"
@@ -100,11 +63,12 @@ TEST manual_duplicate_identity_includes_type_pattern_and_address(void) {
     ASSERT_EQ(0u, cfg.n_groups); cJSON_Delete(input); PASS();
 }
 
-TEST invalid_explicit_row_address_never_uses_legacy_target(void) {
-    const char *values[] = {"\"\"", "\"bad\"", "null", "123", "\"192.0.2.1, 2001:db8::1\""};
+TEST manual_rule_requires_its_own_valid_address(void) {
+    const char *values[] = {"", ",\"address\":\"\"", ",\"address\":\"bad\"", ",\"address\":null",
+        ",\"address\":123", ",\"address\":\"192.0.2.1, 2001:db8::1\""};
     for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); i++) {
-        char text[512]; snprintf(text, sizeof(text), "{\"groups\":[{\"name\":\"Legacy\",\"ipv4\":\"192.0.2.1\","
-            "\"rules\":[{\"rule\":\"example.test\",\"address\":%s}]}]}", values[i]);
+        char text[512]; snprintf(text, sizeof(text), "{\"groups\":[{\"name\":\"Addresses\","
+            "\"rules\":[{\"rule\":\"example.test\"%s}]}]}", values[i]);
         cJSON *input = cJSON_Parse(text); ASSERT(input); mt_hosts_config_t cfg = {0};
         ASSERT_EQ(MT_ERR_INVAL, mt_hosts_config_parse_json(input, &cfg, false, NULL, 0));
         ASSERT_EQ(0u, cfg.n_groups); cJSON_Delete(input);
@@ -112,7 +76,7 @@ TEST invalid_explicit_row_address_never_uses_legacy_target(void) {
     PASS();
 }
 
-TEST legacy_config_stays_unchanged_and_hosts_overlay_is_explicit(void) {
+TEST omitted_hosts_are_preserved_and_explicit_empty_hosts_clear(void) {
     mt_config_t c = {0}; ASSERT_EQ(MT_OK, mt_config_init_defaults(&c));
     const char *old = "configVersion: 0.8\ngroups: []\nsubscriptions: []\n";
     ASSERT_EQ(MT_OK, mt_config_load_buffer(&c, old, strlen(old)));
@@ -129,13 +93,13 @@ TEST legacy_config_stays_unchanged_and_hosts_overlay_is_explicit(void) {
     mt_config_clear(&c); PASS();
 }
 
-TEST typed_manual_rules_survive_json_yaml_clone_and_legacy_default(void) {
+TEST typed_manual_rules_survive_json_yaml_clone_and_domain_default(void) {
     const char *text = "configVersion: 0.8\nhosts:\n  groups:\n"
-        "  - id: aabbccdd\n    name: Patterns\n    ipv4: 192.0.2.1\n    enable: true\n    rules:\n"
-        "    - {id: '00000001', rule: ' EXAMPLE.TEST. ', enable: true}\n"
-        "    - {id: '00000002', type: namespace, rule: ' EXAMPLE.TEST. ', enable: true}\n"
-        "    - {id: '00000003', type: wildcard, rule: ' *.EXAMPLE.TEST ', enable: true}\n"
-        "    - {id: '00000004', type: regex, rule: ' (?-i)^UP\\D\\.example\\.test$ ', enable: false}\n";
+        "  - id: aabbccdd\n    name: Patterns\n    enable: true\n    rules:\n"
+        "    - {id: '00000001', rule: ' EXAMPLE.TEST. ', address: 192.0.2.1, enable: true}\n"
+        "    - {id: '00000002', type: namespace, rule: ' EXAMPLE.TEST. ', address: 192.0.2.2, enable: true}\n"
+        "    - {id: '00000003', type: wildcard, rule: ' *.EXAMPLE.TEST ', address: 192.0.2.3, enable: true}\n"
+        "    - {id: '00000004', type: regex, rule: ' (?-i)^UP\\D\\.example\\.test$ ', address: '2001:db8::1', enable: false}\n";
     mt_config_t a = {0}, b = {0}; mt_hosts_config_t clone = {0};
     ASSERT_EQ(MT_OK, mt_config_init_defaults(&a)); ASSERT_EQ(MT_OK, mt_config_init_defaults(&b));
     ASSERT_EQ(MT_OK, mt_config_load_buffer(&a, text, strlen(text)));
@@ -197,19 +161,19 @@ TEST manual_pattern_validation_is_type_specific_and_bounded(void) {
 
 TEST invalid_hosts_cannot_replace_previous_hosts(void) {
     const char *invalid[] = {
-        "{groups: [{id: aabbccdd, name: X, ipv4: bad}]}",
-        "{groups: [{id: aabbccdd, name: X, ipv4: '2001:db8::1'}]}",
-        "{groups: [{id: aabbccdd, name: X, ipv4: '192.0.2.1', priority: 0}]}",
-        "{groups: [{id: aabbccdd, name: X, ipv4: '192.0.2.1', rules: [{id: '00000001', rule: '*.example.test'}]}]}",
-        "{groups: [{id: aabbccdd, name: X, ipv4: '192.0.2.1', rules: [{id: '00000001', type: regex, rule: '[', enable: false}]}]}",
-        "{groups: [{id: aabbccdd, name: X, ipv4: '192.0.2.1', rules: [{id: '00000001', type: namespace, rule: '.example.test'}]}]}",
-        "{groups: [{id: aabbccdd, name: X, ipv4: '192.0.2.1', rules: [{id: '00000001', type: subnet, rule: '192.0.2.0/24'}]}]}",
-        "{groups: [{id: aabbccdd, name: X, ipv4: '192.0.2.1', rules: [{id: '00000001', type: wildcard, rule: '*.EXAMPLE.test'}, {id: '00000002', type: wildcard, rule: '*.example.test'}]}]}",
-        "{groups: [{id: aabbccdd, name: X, ipv4: '192.0.2.1', rules: [{id: '00000001', type: namespace, rule: 'EXAMPLE.test.'}, {id: '00000002', type: namespace, rule: 'example.test'}]}]}",
-        "{groups: [{id: aabbccdd, name: X, ipv4: '192.0.2.1', enable: 'true'}]}",
+        "{groups: [{id: aabbccdd, name: X, rules: [{rule: example.test, address: bad}]}]}",
+        "{groups: [{id: aabbccdd, name: X, rules: [{rule: example.test, address: '2001:db8::zz'}]}]}",
+        "{groups: [{id: aabbccdd, name: X, priority: 0}]}",
+        "{groups: [{id: aabbccdd, name: X, rules: [{id: '00000001', rule: '*.example.test', address: '192.0.2.1'}]}]}",
+        "{groups: [{id: aabbccdd, name: X, rules: [{id: '00000001', type: regex, rule: '[', address: '192.0.2.1', enable: false}]}]}",
+        "{groups: [{id: aabbccdd, name: X, rules: [{id: '00000001', type: namespace, rule: '.example.test', address: '192.0.2.1'}]}]}",
+        "{groups: [{id: aabbccdd, name: X, rules: [{id: '00000001', type: subnet, rule: '192.0.2.0/24', address: '192.0.2.1'}]}]}",
+        "{groups: [{id: aabbccdd, name: X, rules: [{id: '00000001', type: wildcard, rule: '*.EXAMPLE.test', address: '192.0.2.1'}, {id: '00000002', type: wildcard, rule: '*.example.test', address: '192.0.2.1'}]}]}",
+        "{groups: [{id: aabbccdd, name: X, rules: [{id: '00000001', type: namespace, rule: 'EXAMPLE.test.', address: '192.0.2.1'}, {id: '00000002', type: namespace, rule: 'example.test', address: '192.0.2.1'}]}]}",
+        "{groups: [{id: aabbccdd, name: X, enable: 'true'}]}",
         "{groups: [], groups: []}",
-        "{groups: [{id: aabbccdd, name: X, ipv4: '192.0.2.1', rules: [{id: aabbccdd, rule: 'example.test'}]}]}",
-        "{groups: [{id: aabbccdd, name: X, ipv4: '192.0.2.1', rules: [{id: '01020304', rule: 'example.test'}]}, {id: '01020304', name: Y, ipv4: '192.0.2.2'}]}",
+        "{groups: [{id: aabbccdd, name: X, rules: [{id: aabbccdd, rule: 'example.test', address: '192.0.2.1'}]}]}",
+        "{groups: [{id: aabbccdd, name: X, rules: [{id: '01020304', rule: 'example.test', address: '192.0.2.1'}]}, {id: '01020304', name: Y}]}",
         "{subscriptions: [{id: aabbccdd, name: X, url: 'https://example.test/hosts', rules: [{id: aabbccdd, rule: 'example.test', address: '192.0.2.1'}]}]}",
         "{subscriptions: [{id: aabbccdd, name: X, url: 'file:///tmp/hosts'}]}",
     };
@@ -306,11 +270,10 @@ GREATEST_MAIN_DEFS();
 int main(int argc, char **argv) {
     GREATEST_MAIN_BEGIN();
     RUN_TEST(hosts_yaml_json_roundtrip_and_snapshot);
-    RUN_TEST(legacy_targets_expand_stably_and_explicit_addresses_win);
     RUN_TEST(manual_duplicate_identity_includes_type_pattern_and_address);
-    RUN_TEST(invalid_explicit_row_address_never_uses_legacy_target);
-    RUN_TEST(legacy_config_stays_unchanged_and_hosts_overlay_is_explicit);
-    RUN_TEST(typed_manual_rules_survive_json_yaml_clone_and_legacy_default);
+    RUN_TEST(manual_rule_requires_its_own_valid_address);
+    RUN_TEST(omitted_hosts_are_preserved_and_explicit_empty_hosts_clear);
+    RUN_TEST(typed_manual_rules_survive_json_yaml_clone_and_domain_default);
     RUN_TEST(manual_pattern_validation_is_type_specific_and_bounded);
     RUN_TEST(invalid_hosts_cannot_replace_previous_hosts);
     RUN_TEST(nfqueue_rejects_active_hosts_even_empty_enabled_sources);

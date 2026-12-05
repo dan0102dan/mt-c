@@ -14,21 +14,22 @@ definitions:
         type: string
         description: >-
           Domain and namespace use canonical lowercase ASCII or punycode hostnames without a trailing DNS dot.
-          Namespace matches the name and its subdomains. Wildcard uses the existing * and ? matcher with
+          Namespace matches the name and its dot-boundary subdomains at any depth. Wildcard uses the existing * and ? matcher with
           ASCII case folding for Hosts. Regex uses the routing PCRE2 engine; pattern case and escapes are preserved.
           Input limits are 255 UTF-8 bytes for domain/namespace (253 after hostname normalization)
           and 4096 UTF-8 bytes for wildcard/regex. Wildcard accepts ASCII letters, digits, hyphens, dots,
           * and ?, with no leading/trailing dot, adjacent dots or adjacent stars.
-          Omitted type means domain for compatibility with existing Hosts configurations.
+          Omitted type defaults to domain.
       enable: {type: boolean}
   types.HostsGroup:
     type: object
     description: >-
       Each rule owns one IP address. Matching manual groups take precedence over subscriptions;
-      higher priority wins, then collection order. All enabled matching rules in the winning group
-      contribute their distinct addresses. A more specific pattern has no extra priority.
-      Legacy group ipv4/ipv6 fields are accepted on input and expanded into per-rule addresses;
-      two families produce two rows. Canonical responses omit those group fields and legacy rule labels.
+      higher numeric priority wins. At equal priority, domain wins over the longest matching namespace,
+      followed by wildcard/regex. Collection order breaks remaining group ties; wildcard/regex patterns
+      within a group use first matching pattern order, not expression length. Only enabled rows with
+      the winning group, type and canonical pattern contribute their distinct addresses.
+      A missing requested address family returns NOERROR/NODATA without broader-pattern fallback.
     required: [id, name, rules]
     properties:
       id: {type: string, pattern: '^[0-9a-f]{8}$'}

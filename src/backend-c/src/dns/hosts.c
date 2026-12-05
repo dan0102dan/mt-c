@@ -269,36 +269,36 @@ typedef struct hosts_address {
     uint8_t length;
 } hosts_address_t;
 
+typedef enum hosts_match_kind {
+    HOSTS_MATCH_PATTERN,
+    HOSTS_MATCH_NAMESPACE,
+    HOSTS_MATCH_DOMAIN,
+} hosts_match_kind_t;
+
 typedef struct hosts_domain {
     hosts_address_t *addresses;
     size_t count, capacity;
-    size_t source;
+    size_t source, specificity;
     uint16_t priority;
+    hosts_match_kind_t kind;
     bool manual;
 } hosts_domain_t;
 
 typedef struct hosts_pattern {
     mt_rule_matcher_t *matcher;
+    hosts_domain_t result;
     bool raw_subject;
 } hosts_pattern_t;
 
-typedef struct hosts_pattern_set {
-    /* Each address owns its matching rules. Namespaces retain the routing matcher's suffix index. Wildcards and
-     * regexes retain their actual checked, compiled single-rule objects. */
-    mt_matcher_t *namespaces;
-    hosts_pattern_t *patterns;
-    size_t count, capacity;
-} hosts_pattern_set_t;
-
 typedef struct hosts_pattern_group {
-    hosts_pattern_set_t *sets; /* Same indexes as result.addresses. */
-    size_t sets_capacity;
-    mt_lookup_t by_address;
-    hosts_domain_t result;
+    mt_lookup_t names; /* type + canonical pattern -> entry index */
+    hosts_pattern_t *patterns;
+    size_t count, capacity, source;
+    uint16_t priority;
 } hosts_pattern_group_t;
 
 struct mt_hosts_snapshot {
-    mt_lookup_t names;
+    mt_lookup_t names, namespaces;
     hosts_domain_t *domains;
     size_t count, capacity, addresses;
     hosts_pattern_group_t *groups;
@@ -312,31 +312,31 @@ void mt_hosts_snapshot_free(mt_hosts_snapshot_t *snapshot)
     free(snapshot->domains);
     for (size_t i = 0; i < snapshot->n_groups; i++) {
         hosts_pattern_group_t *group = &snapshot->groups[i];
-        for (size_t j = 0; j < group->result.count; j++) {
-            hosts_pattern_set_t *set = &group->sets[j];
-            mt_matcher_free(set->namespaces);
-            for (size_t k = 0; k < set->count; k++) { mt_rule_matcher_free(set->patterns[k].matcher); }
-            free(set->patterns);
+        for (size_t j = 0; j < group->count; j++) {
+            mt_rule_matcher_free(group->patterns[j].matcher);
+            free(group->patterns[j].result.addresses);
         }
-        free(group->sets);
-        mt_lookup_clear(&group->by_address);
-        free(group->result.addresses);
+        free(group->patterns);
+        mt_lookup_clear(&group->names);
     }
     free(snapshot->groups);
     mt_lookup_clear(&snapshot->names);
+    mt_lookup_clear(&snapshot->namespaces);
     free(snapshot);
 }
 
 static mt_err_t select_domain(mt_hosts_snapshot_t *snapshot, const char *name,
-                              bool manual, size_t source, uint16_t priority,
-                              hosts_domain_t **selected)
+                              bool is_namespace, bool manual, size_t source,
+                              uint16_t priority, hosts_domain_t **selected)
 {
     *selected = NULL;
+    if (is_namespace && (!name || strlen(name) > 255)) { return MT_ERR_INVAL; }
     char domain[254];
     mt_err_t err = canonical_domain(name, domain);
     if (err != MT_OK) { return err; }
+    mt_lookup_t *names = is_namespace ? &snapshot->namespaces : &snapshot->names;
     size_t index;
-    if (mt_lookup_get(&snapshot->names, domain, strlen(domain), &index)) {
+    if (mt_lookup_get(names, domain, strlen(domain), &index)) {
         if (!snapshot->domains || index >= snapshot->count) { return MT_ERR_STATE; }
         hosts_domain_t *entry = &snapshot->domains[index];
         if (entry->manual && !manual) { return MT_OK; }
@@ -363,10 +363,12 @@ static mt_err_t select_domain(mt_hosts_snapshot_t *snapshot, const char *name,
         snapshot->capacity = next;
     }
     index = snapshot->count;
-    err = mt_lookup_put(&snapshot->names, domain, strlen(domain), index, NULL);
+    err = mt_lookup_put(names, domain, strlen(domain), index, NULL);
     if (err != MT_OK) { return err; }
     snapshot->domains[index] = (hosts_domain_t){
         .manual = manual, .source = source, .priority = priority,
+        .kind = is_namespace ? HOSTS_MATCH_NAMESPACE : HOSTS_MATCH_DOMAIN,
+        .specificity = is_namespace ? strlen(domain) : 0,
     };
     snapshot->count++;
     *selected = &snapshot->domains[index];
@@ -418,106 +420,67 @@ static mt_err_t add_pattern_group(mt_hosts_snapshot_t *snapshot,
         snapshot->group_capacity = next;
     }
     hosts_pattern_group_t *group = &snapshot->groups[snapshot->n_groups++];
-    *group = (hosts_pattern_group_t){.result = {
-        .manual = true, .source = index, .priority = source->priority,
-    }};
+    *group = (hosts_pattern_group_t){.source = index, .priority = source->priority};
     *out = group;
     return MT_OK;
 }
 
-static mt_err_t add_pattern(hosts_pattern_set_t *group, const char *type,
-                            const char *pattern)
+/* Rows with the same type and canonical pattern share one compiled matcher and
+ * one address set. Entries retain first-occurrence order for incomparable
+ * wildcard/regex matches; later rows add IPs without changing that order. */
+static mt_err_t add_pattern(mt_hosts_snapshot_t *snapshot,
+                            hosts_pattern_group_t *group,
+                            const mt_hosts_rule_t *rule)
 {
-    if (!pattern) { return MT_ERR_INVAL; }
-    char *normalized = strdup(pattern);
+    if (!rule->rule || !rule->type ||
+        (strcmp(rule->type, MT_RULE_WILDCARD) && strcmp(rule->type, MT_RULE_REGEX))) {
+        return MT_ERR_INVAL;
+    }
+    char *normalized = strdup(rule->rule);
     if (!normalized) { return MT_ERR_NOMEM; }
-    /* Compile regex only once here and retain the same checked object. The
-     * permissive routing aggregate add API intentionally accepts bad regex,
-     * so using it here could publish a silently inactive override on failure. */
+    const char *type = rule->type;
     mt_err_t err = normalize_rule(type, &normalized, false);
-    if (err == MT_OK && !strcmp(type, MT_RULE_NAMESPACE)) {
-        if (!group->namespaces) { group->namespaces = mt_matcher_new(); }
-        err = group->namespaces ? mt_matcher_add(group->namespaces, type, normalized) : MT_ERR_NOMEM;
-    } else if (err == MT_OK) {
+    if (err != MT_OK) { free(normalized); return err; }
+    char key[MT_HOSTS_MAX_PATTERN_BYTES + sizeof(MT_RULE_WILDCARD)];
+    size_t type_len = strlen(type) + 1, pattern_len = strlen(normalized);
+    memcpy(key, type, type_len); memcpy(key + type_len, normalized, pattern_len);
+    size_t index;
+    if (!mt_lookup_get(&group->names, key, type_len + pattern_len, &index)) {
         mt_rule_matcher_t *matcher = mt_rule_matcher_new(type, normalized);
         if (!matcher) { err = MT_ERR_NOMEM; }
         else if (!mt_rule_matcher_ok(matcher)) { err = MT_ERR_INVAL; }
+        if (err == MT_OK && group->count >= MT_HOSTS_MAX_RECORDS) { err = MT_ERR_LIMIT; }
         if (err == MT_OK && group->count == group->capacity) {
             size_t next = group->capacity ? group->capacity * 2 : 8;
             hosts_pattern_t *grown = realloc(group->patterns, next * sizeof(*grown));
             if (!grown) { err = MT_ERR_NOMEM; }
             else { group->patterns = grown; group->capacity = next; }
         }
+        index = group->count;
+        if (err == MT_OK) {
+            err = mt_lookup_put(&group->names, key, type_len + pattern_len, index, NULL);
+        }
         if (err == MT_OK) {
             group->patterns[group->count++] = (hosts_pattern_t){
                 .matcher = matcher, .raw_subject = !strcmp(type, MT_RULE_REGEX),
+                .result = {.manual = true, .source = group->source,
+                           .priority = group->priority, .kind = HOSTS_MATCH_PATTERN},
             };
         } else { mt_rule_matcher_free(matcher); }
     }
     free(normalized);
-    return err;
-}
-
-/* A distinct IP appears once even when several of its patterns match. This
- * keeps the shared namespace index and compiled wildcard/regex matchers while
- * associating every matcher with the address actually configured on its row. */
-static mt_err_t add_pattern_address(mt_hosts_snapshot_t *snapshot,
-                                    hosts_pattern_group_t *group,
-                                    const mt_hosts_rule_t *rule)
-{
-    char canonical[INET6_ADDRSTRLEN];
-    mt_err_t err = canonical_address(rule->address, AF_UNSPEC, false, canonical);
     if (err != MT_OK) { return err; }
-    hosts_address_t address = {0};
-    if (inet_pton(AF_INET, canonical, address.bytes) == 1) { address.length = 4; }
-    else if (inet_pton(AF_INET6, canonical, address.bytes) == 1) { address.length = 16; }
-    else { return MT_ERR_INVAL; }
-    size_t index;
-    if (!mt_lookup_get(&group->by_address, address.bytes, address.length, &index)) {
-        index = group->result.count;
-        if (index == group->sets_capacity) {
-            size_t next = group->sets_capacity ? group->sets_capacity * 2 : 8;
-            hosts_pattern_set_t *grown = realloc(group->sets, next * sizeof(*grown));
-            if (!grown) { return MT_ERR_NOMEM; }
-            memset(grown + group->sets_capacity, 0, (next - group->sets_capacity) * sizeof(*grown));
-            group->sets = grown;
-            group->sets_capacity = next;
-        }
-        err = add_address(snapshot, &group->result, canonical, AF_UNSPEC);
-        if (err == MT_OK) {
-            err = mt_lookup_put(&group->by_address, address.bytes, address.length, index, NULL);
-        }
-        if (err != MT_OK) { return err; }
-    }
-    /* The lookup stores indexes into two parallel arrays. Validate that
-     * association before forming a pointer, including the existing-IP path. */
-    if (!group->sets || index >= group->sets_capacity || index >= group->result.count) {
+    /* The opaque lookup supplies an array index, so verify the association
+     * before pointer arithmetic on both new and existing-pattern paths. */
+    if (!group->patterns || index >= group->count || index >= group->capacity) {
         return MT_ERR_STATE;
     }
-    return add_pattern(&group->sets[index], rule->type, rule->rule);
-}
-
-/* Since arbitrary regular expressions can overlap, use a safe upper bound:
- * each exact name plus every distinct pattern IP in its group must fit the
- * 1024-address answer limit. Unrelated exact names are not combined. Checking
- * before publication avoids a silently truncated or failing DNS answer later. */
-static mt_err_t check_pattern_union(const hosts_pattern_group_t *group,
-                                    const hosts_domain_t *exact)
-{
-    size_t total = group->result.count;
-    if (total + exact->count <= HOSTS_MAX_ADDRESSES) { return MT_OK; }
-    for (size_t i = 0; i < exact->count; i++) {
-        const hosts_address_t *address = &exact->addresses[i];
-        if (!mt_lookup_get(&group->by_address, address->bytes, address->length, NULL) &&
-            ++total > HOSTS_MAX_ADDRESSES) { return MT_ERR_LIMIT; }
-    }
-    return MT_OK;
+    return add_address(snapshot, &group->patterns[index].result, rule->address, AF_UNSPEC);
 }
 
 static int pattern_group_order(const void *left, const void *right)
 {
-    const hosts_domain_t *a = &((const hosts_pattern_group_t *)left)->result;
-    const hosts_domain_t *b = &((const hosts_pattern_group_t *)right)->result;
+    const hosts_pattern_group_t *a = left, *b = right;
     if (a->priority != b->priority) { return a->priority > b->priority ? -1 : 1; }
     return a->source < b->source ? -1 : a->source > b->source ? 1 : 0;
 }
@@ -535,8 +498,6 @@ mt_err_t mt_hosts_snapshot_build(const mt_hosts_config_t *config,
     }
     mt_hosts_snapshot_t *snapshot = calloc(1, sizeof(*snapshot));
     if (!snapshot) { return MT_ERR_NOMEM; }
-    size_t *patterns_by_source = config->n_groups ? calloc(config->n_groups, sizeof(*patterns_by_source)) : NULL;
-    if (config->n_groups && !patterns_by_source) { mt_hosts_snapshot_free(snapshot); return MT_ERR_NOMEM; }
     mt_err_t err = MT_OK;
     for (size_t i = 0; i < config->n_groups && err == MT_OK; i++) {
         const mt_hosts_group_t *group = config->groups[i];
@@ -549,27 +510,19 @@ mt_err_t mt_hosts_snapshot_build(const mt_hosts_config_t *config,
             const mt_hosts_rule_t *rule = group->rules[j];
             if (!rule || !rule->enable) { continue; }
             const char *type = rule->type ? rule->type : MT_RULE_DOMAIN;
-            if (strcmp(type, MT_RULE_DOMAIN)) {
-                if (!patterns) {
-                    err = add_pattern_group(snapshot, group, i, &patterns);
-                    if (err == MT_OK) { patterns_by_source[i] = snapshot->n_groups; }
-                }
-                if (err == MT_OK) { err = add_pattern_address(snapshot, patterns, rule); }
+            bool is_namespace = !strcmp(type, MT_RULE_NAMESPACE);
+            if (strcmp(type, MT_RULE_DOMAIN) && !is_namespace) {
+                if (!patterns) { err = add_pattern_group(snapshot, group, i, &patterns); }
+                if (err == MT_OK) { err = add_pattern(snapshot, patterns, rule); }
                 continue;
             }
             hosts_domain_t *entry = NULL;
-            err = select_domain(snapshot, rule->rule, true, i, group->priority, &entry);
+            err = select_domain(snapshot, rule->rule, is_namespace, true, i, group->priority, &entry);
             if (err == MT_OK && entry) {
                 err = add_address(snapshot, entry, rule->address, AF_UNSPEC);
             }
         }
     }
-    for (size_t i = 0; i < snapshot->count && err == MT_OK; i++) {
-        const hosts_domain_t *entry = &snapshot->domains[i];
-        size_t pattern = patterns_by_source[entry->source];
-        if (pattern) { err = check_pattern_union(&snapshot->groups[pattern - 1], entry); }
-    }
-    free(patterns_by_source);
     for (size_t i = 0; i < config->n_subscriptions && err == MT_OK; i++) {
         const mt_hosts_subscription_t *sub = config->subscriptions[i];
         if (!sub || !sub->enable) { continue; }
@@ -580,7 +533,7 @@ mt_err_t mt_hosts_snapshot_build(const mt_hosts_config_t *config,
             const mt_hosts_record_t *record = sub->rules[j];
             if (!record || !record->enable) { continue; }
             hosts_domain_t *entry = NULL;
-            err = select_domain(snapshot, record->rule, false, i, sub->priority, &entry);
+            err = select_domain(snapshot, record->rule, false, false, i, sub->priority, &entry);
             if (err == MT_OK && entry) { err = add_address(snapshot, entry, record->address, AF_UNSPEC); }
         }
     }
@@ -604,44 +557,28 @@ bool mt_hosts_config_active(const mt_hosts_config_t *config)
     return false;
 }
 
-/* Bounded on-stack set: merging exact and pattern addresses is linear in the
- * number of hits, with no DNS-path heap work before constructing the reply. */
-typedef struct answer_addresses {
-    hosts_address_t values[HOSTS_MAX_ADDRESSES];
-    uint16_t slots[HOSTS_MAX_ADDRESSES * 2]; /* value index + 1, zero means empty */
-    size_t count;
-} answer_addresses_t;
-
-static mt_err_t answer_address_add(answer_addresses_t *set, const hosts_address_t *address)
+/* Numeric priority remains explicit. Within a priority, exact names outrank
+ * namespaces; the longest matching namespace is the most specific suffix.
+ * Equal matches keep source order. Wildcard/regex specificity is not guessed. */
+static bool better_match(const hosts_domain_t *candidate, const hosts_domain_t *current)
 {
-    uint32_t hash = UINT32_C(2166136261);
-    for (size_t i = 0; i < address->length; i++) {
-        hash = (hash ^ address->bytes[i]) * UINT32_C(16777619);
-    }
-    size_t slot = hash % (HOSTS_MAX_ADDRESSES * 2);
-    while (set->slots[slot]) {
-        const hosts_address_t *existing = &set->values[set->slots[slot] - 1];
-        if (existing->length == address->length &&
-            !memcmp(existing->bytes, address->bytes, address->length)) { return MT_OK; }
-        slot = (slot + 1) % (HOSTS_MAX_ADDRESSES * 2);
-    }
-    if (set->count >= HOSTS_MAX_ADDRESSES) { return MT_ERR_LIMIT; }
-    set->values[set->count++] = *address;
-    set->slots[slot] = (uint16_t)set->count;
-    return MT_OK;
+    if (!current) { return true; }
+    if (candidate->manual != current->manual) { return candidate->manual; }
+    if (candidate->priority != current->priority) { return candidate->priority > current->priority; }
+    if (candidate->kind != current->kind) { return candidate->kind > current->kind; }
+    if (candidate->specificity != current->specificity) { return candidate->specificity > current->specificity; }
+    return candidate->source < current->source;
 }
 
-static bool pattern_set_matches(const hosts_pattern_set_t *set,
-                                 const char *presented, const char *folded)
+static const char *next_namespace_suffix(const char *name)
 {
-    if (set->namespaces && mt_matcher_match(set->namespaces, folded)) { return true; }
-    for (size_t i = 0; i < set->count; i++) {
-        const hosts_pattern_t *pattern = &set->patterns[i];
-        if (mt_rule_matcher_match(pattern->matcher, pattern->raw_subject ? presented : folded)) {
-            return true;
-        }
+    for (const char *cursor = name; *cursor; cursor++) {
+        /* The DNS presentation escapes literal dots and backslashes inside
+         * labels. Skip escape pairs rather than treating them as separators. */
+        if (*cursor == '\\' && cursor[1]) { cursor++; continue; }
+        if (*cursor == '.') { return cursor + 1; }
     }
-    return false;
+    return NULL;
 }
 
 mt_err_t mt_hosts_answer(const mt_hosts_snapshot_t *snapshot,
@@ -675,40 +612,33 @@ mt_err_t mt_hosts_answer(const mt_hosts_snapshot_t *snapshot,
         if (!snapshot->domains || index >= snapshot->count) { return MT_ERR_STATE; }
         entry = &snapshot->domains[index];
     }
-    answer_addresses_t matched;
-    matched.count = 0;
-    /* Exact-only configurations need no scratch-set initialization. Values
-     * are written on insertion; only the hash slots need clearing. */
-    if (snapshot->n_groups) { memset(matched.slots, 0, sizeof(matched.slots)); }
-    hosts_domain_t combined = {0};
-    for (size_t i = 0; i < snapshot->n_groups; i++) {
-        const hosts_pattern_group_t *group = &snapshot->groups[i];
-        const hosts_domain_t *candidate = &group->result;
-        /* Equal source must still be visited: its patterns add addresses to
-         * the same group's exact hit. Lower-ranked groups cannot contribute. */
-        if (entry && entry->manual && (candidate->priority < entry->priority ||
-            (candidate->priority == entry->priority && candidate->source > entry->source))) { break; }
-        bool same = entry && entry->manual && candidate->source == entry->source;
-        if (same) {
-            for (size_t j = 0; j < entry->count; j++) {
-                mt_err_t err = answer_address_add(&matched, &entry->addresses[j]);
-                if (err != MT_OK) { return err; }
+    /* Probe only full names and dot-boundary suffixes. This is the namespace
+     * matcher's apex/descendant semantics with a result-bearing hash index;
+     * lookup is bounded by DNS name length, never the number of exact rules. */
+    if (snapshot->namespaces.len) {
+        for (const char *suffix = folded; suffix && *suffix; suffix = next_namespace_suffix(suffix)) {
+            if (mt_lookup_get(&snapshot->namespaces, suffix, strlen(suffix), &index)) {
+                if (!snapshot->domains || index >= snapshot->count) { return MT_ERR_STATE; }
+                const hosts_domain_t *candidate = &snapshot->domains[index];
+                if (better_match(candidate, entry)) { entry = candidate; }
             }
         }
-        bool matches = same;
-        for (size_t j = 0; j < candidate->count; j++) {
-            if (!pattern_set_matches(&group->sets[j], presented, folded)) { continue; }
-            matches = true;
-            mt_err_t err = answer_address_add(&matched, &candidate->addresses[j]);
-            if (err != MT_OK) { return err; }
-        }
-        if (matches) {
-            combined = *candidate;
-            combined.addresses = matched.values;
-            combined.count = matched.count;
-            entry = &combined;
+    }
+    for (size_t i = 0; i < snapshot->n_groups; i++) {
+        const hosts_pattern_group_t *group = &snapshot->groups[i];
+        /* Groups are sorted by priority and collection order. At the same
+         * priority a concrete Domain/Namespace always outranks a fallback. */
+        if (entry && entry->manual && (group->priority < entry->priority ||
+            (group->priority == entry->priority && entry->kind != HOSTS_MATCH_PATTERN))) { break; }
+        bool found = false;
+        for (size_t j = 0; j < group->count; j++) {
+            const hosts_pattern_t *pattern = &group->patterns[j];
+            if (!mt_rule_matcher_match(pattern->matcher, pattern->raw_subject ? presented : folded)) { continue; }
+            if (better_match(&pattern->result, entry)) { entry = &pattern->result; }
+            found = true;
             break;
         }
+        if (found) { break; } /* First matching fallback pattern owns the RRset. */
     }
     if (!entry) { return MT_ERR_NOENT; }
     size_t count = 0;

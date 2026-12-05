@@ -78,10 +78,9 @@ static mt_err_t number_value(const cJSON *j, const char *key, uint32_t *out,
     *out = (uint32_t)v->valuedouble;
     return MT_OK;
 }
-static mt_err_t id_value(const cJSON *j, mt_id_t *id, mt_lookup_t *used, bool reserved) {
+static mt_err_t id_value(const cJSON *j, mt_id_t *id, mt_lookup_t *used) {
     const cJSON *v = field(j, "id");
     if (v && (!cJSON_IsString(v) || mt_id_parse(v->valuestring, id) != MT_OK)) { return MT_ERR_INVAL; }
-    if (v && reserved) { return MT_OK; }
     if (!v) {
         do {
             mt_err_t err = mt_random_bytes(id->b, sizeof(id->b));
@@ -113,37 +112,6 @@ static mt_err_t array_size(const cJSON *j, size_t *n) {
     return *n > MT_HOSTS_MAX_RECORDS ? MT_ERR_LIMIT : MT_OK;
 }
 
-/* Reserve every supplied ID before migration allocates extra dual-stack rows.
- * A generated row must never steal an identity from a later rule or group. */
-static mt_err_t reserve_json_id(const cJSON *j, mt_lookup_t *ids) {
-    const cJSON *value = field(j, "id");
-    if (!value) { return MT_OK; }
-    mt_id_t id;
-    if (!cJSON_IsString(value) || mt_id_parse(value->valuestring, &id) != MT_OK) { return MT_ERR_INVAL; }
-    bool inserted = false;
-    mt_err_t err = mt_lookup_put(ids, id.b, sizeof(id.b), 0, &inserted);
-    return err != MT_OK ? err : inserted ? MT_OK : MT_ERR_EXIST;
-}
-
-static mt_err_t reserve_group_ids(const cJSON *groups, mt_lookup_t *ids) {
-    const cJSON *group;
-    cJSON_ArrayForEach(group, groups) {
-        if (!object_valid(group)) { return MT_ERR_INVAL; }
-        mt_err_t err = reserve_json_id(group, ids);
-        if (err != MT_OK) { return err; }
-        const cJSON *rows = field(group, "rules"), *row;
-        size_t count = 0;
-        err = array_size(rows, &count);
-        if (err != MT_OK) { return err; }
-        cJSON_ArrayForEach(row, rows) {
-            if (!object_valid(row)) { return MT_ERR_INVAL; }
-            err = reserve_json_id(row, ids);
-            if (err != MT_OK) { return err; }
-        }
-    }
-    return MT_OK;
-}
-
 static mt_err_t append_manual_rule(mt_hosts_group_t *group, mt_hosts_rule_t *rule,
                                     mt_lookup_t *pairs) {
     /* Embedded separators cannot collide with a regex containing punctuation. */
@@ -161,25 +129,13 @@ static mt_err_t append_manual_rule(mt_hosts_group_t *group, mt_hosts_rule_t *rul
     return err;
 }
 
-/* Stable across repeated loads of a legacy file before it is saved. Matches
- * the frontend importer: smallest unused nonzero eight-hex-digit identity. */
-static mt_err_t migrated_id(mt_lookup_t *ids, uint32_t *cursor, mt_id_t *id) {
-    do {
-        if (*cursor == 0) { return MT_ERR_LIMIT; }
-        uint32_t value = (*cursor)++;
-        id->b[0] = (uint8_t)(value >> 24); id->b[1] = (uint8_t)(value >> 16);
-        id->b[2] = (uint8_t)(value >> 8); id->b[3] = (uint8_t)value;
-    } while (mt_lookup_get(ids, id->b, sizeof(id->b), NULL));
-    return mt_lookup_put(ids, id->b, sizeof(id->b), 0, NULL);
-}
-
-static mt_err_t parse_group(const cJSON *j, mt_hosts_group_t **out, mt_lookup_t *ids, uint32_t *migration_cursor) {
+static mt_err_t parse_group(const cJSON *j, mt_hosts_group_t **out, mt_lookup_t *ids) {
     *out = NULL;
     if (!object_valid(j)) { return MT_ERR_INVAL; }
     mt_hosts_group_t *g = calloc(1, sizeof(*g));
     if (!g) { return MT_ERR_NOMEM; }
     uint32_t priority = 0;
-    mt_err_t err = id_value(j, &g->id, ids, true);
+    mt_err_t err = id_value(j, &g->id, ids);
     if (err == MT_OK) { err = string_value(j, "name", &g->name, NULL, 255, true); }
     if (err == MT_OK) { err = string_value(j, "color", &g->color, "#ffffff", 7, false); }
     if (err == MT_OK) {
@@ -189,21 +145,9 @@ static mt_err_t parse_group(const cJSON *j, mt_hosts_group_t **out, mt_lookup_t 
     if (err == MT_OK) { err = boolean_value(j, "enable", &g->enable, false); }
     if (err == MT_OK) { err = number_value(j, "priority", &priority, MT_GROUP_DEFAULT_PRIORITY, MT_PRIORITY_MIN, MT_PRIORITY_MAX); }
     g->priority = (uint16_t)priority;
-    /* Legacy group targets are read once and expanded into independent rows.
-     * Explicit row addresses never fall back, including an empty/invalid one. */
-    char *ipv4 = NULL, *ipv6 = NULL;
-    if (err == MT_OK) { err = string_value(j, "ipv4", &ipv4, "", 64, false); }
-    if (err == MT_OK) { err = string_value(j, "ipv6", &ipv6, "", 64, false); }
-    if (err == MT_OK) { err = mt_hosts_normalize_address(&ipv4, AF_INET, true); }
-    if (err == MT_OK) { err = mt_hosts_normalize_address(&ipv6, AF_INET6, true); }
     const cJSON *rules = field(j, "rules"), *item;
     size_t count = 0;
     if (err == MT_OK) { err = array_size(rules, &count); }
-    if (err == MT_OK && *ipv4 && *ipv6) {
-        cJSON_ArrayForEach(item, rules) {
-            if (!field(item, "address") && ++count > MT_HOSTS_MAX_RECORDS) { err = MT_ERR_LIMIT; break; }
-        }
-    }
     if (err == MT_OK && count && !(g->rules = calloc(count, sizeof(*g->rules)))) { err = MT_ERR_NOMEM; }
     mt_lookup_t pairs = {0};
     cJSON_ArrayForEach(item, rules) {
@@ -211,33 +155,17 @@ static mt_err_t parse_group(const cJSON *j, mt_hosts_group_t **out, mt_lookup_t 
         mt_hosts_rule_t *r = calloc(1, sizeof(*r));
         if (!r) { err = MT_ERR_NOMEM; break; }
         if (!object_valid(item)) { mt_hosts_rule_free(r); err = MT_ERR_INVAL; break; }
-        err = id_value(item, &r->id, ids, true);
-        /* Read and validate the historical optional name, then retire it. */
-        char *name = NULL;
-        if (err == MT_OK) { err = string_value(item, "name", &name, "", 255, false); }
-        free(name);
+        err = id_value(item, &r->id, ids);
         if (err == MT_OK) { err = string_value(item, "type", &r->type, MT_RULE_DOMAIN, 9, true); }
         if (err == MT_OK) { err = string_value(item, "rule", &r->rule, NULL, MT_HOSTS_MAX_PATTERN_BYTES, true); }
         if (err == MT_OK) { err = mt_hosts_normalize_rule(r->type, &r->rule); }
         if (err == MT_OK) { err = boolean_value(item, "enable", &r->enable, false); }
-        bool legacy = field(item, "address") == NULL;
-        if (err == MT_OK) { err = string_value(item, "address", &r->address, *ipv4 ? ipv4 : ipv6, 64, true); }
+        if (err == MT_OK) { err = string_value(item, "address", &r->address, NULL, 64, true); }
         if (err == MT_OK) { err = mt_hosts_normalize_address(&r->address, AF_UNSPEC, false); }
         if (err != MT_OK) { mt_hosts_rule_free(r); break; }
         err = append_manual_rule(g, r, &pairs);
-        if (err != MT_OK) { break; }
-        if (legacy && *ipv4 && *ipv6) {
-            mt_hosts_rule_t *other = calloc(1, sizeof(*other));
-            if (!other) { err = MT_ERR_NOMEM; break; }
-            other->enable = r->enable;
-            other->type = strdup(r->type); other->rule = strdup(r->rule); other->address = strdup(ipv6);
-            err = other->type && other->rule && other->address ? MT_OK : MT_ERR_NOMEM;
-            if (err == MT_OK) { err = migrated_id(ids, migration_cursor, &other->id); }
-            if (err != MT_OK) { mt_hosts_rule_free(other); break; }
-            err = append_manual_rule(g, other, &pairs);
-        }
     }
-    free(ipv4); free(ipv6); mt_lookup_clear(&pairs);
+    mt_lookup_clear(&pairs);
     if (err != MT_OK) { mt_hosts_group_free(g); return err; }
     *out = g; return MT_OK;
 }
@@ -247,7 +175,7 @@ static mt_err_t parse_record(const cJSON *j, mt_hosts_record_t **out, mt_lookup_
     if (!object_valid(j)) { return MT_ERR_INVAL; }
     mt_hosts_record_t *r = calloc(1, sizeof(*r));
     if (!r) { return MT_ERR_NOMEM; }
-    mt_err_t err = id_value(j, &r->id, ids, false);
+    mt_err_t err = id_value(j, &r->id, ids);
     if (err == MT_OK) { err = string_value(j, "rule", &r->rule, NULL, 255, true); }
     if (err == MT_OK) { err = string_value(j, "address", &r->address, NULL, 64, true); }
     if (err == MT_OK) { err = mt_hosts_normalize_domain(&r->rule); }
@@ -266,7 +194,7 @@ static mt_err_t parse_subscription(const cJSON *j, mt_hosts_subscription_t **out
     if (!object_valid(j)) { return MT_ERR_INVAL; }
     mt_hosts_subscription_t *s = calloc(1, sizeof(*s));
     if (!s) { return MT_ERR_NOMEM; }
-    mt_err_t err = id_value(j, &s->id, ids, false);
+    mt_err_t err = id_value(j, &s->id, ids);
     uint32_t priority = 0;
     if (err == MT_OK) { err = string_value(j, "name", &s->name, NULL, 255, true); }
     if (err == MT_OK) { err = string_value(j, "url", &s->url, NULL, 4096, true); }
@@ -319,12 +247,11 @@ mt_err_t mt_hosts_config_parse_json(const cJSON *j, mt_hosts_config_t *out,
     if (err == MT_OK) { err = array_size(subs, &ns); }
     if (err == MT_OK && ng && !(out->groups = calloc(ng, sizeof(*out->groups)))) { err = MT_ERR_NOMEM; }
     if (err == MT_OK && ns && !(out->subscriptions = calloc(ns, sizeof(*out->subscriptions)))) { err = MT_ERR_NOMEM; }
-    mt_lookup_t ids = {0}; size_t records = 0; uint32_t migration_cursor = 1;
-    if (err == MT_OK) { err = reserve_group_ids(groups, &ids); }
+    mt_lookup_t ids = {0}; size_t records = 0;
     cJSON_ArrayForEach(item, groups) {
         if (err != MT_OK) { break; }
         mt_hosts_group_t *g = NULL;
-        err = parse_group(item, &g, &ids, &migration_cursor);
+        err = parse_group(item, &g, &ids);
         if (err == MT_OK) { out->groups[out->n_groups++] = g; records += g->n_rules; }
         if (records > MT_HOSTS_MAX_RECORDS) { err = MT_ERR_LIMIT; }
     }

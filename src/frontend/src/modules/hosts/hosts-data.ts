@@ -67,16 +67,8 @@ const HostSubscriptionSchema = object({
   rules: array(HostSubscriptionRuleSchema),
   overrides: optional(array(HostSubscriptionOverrideSchema)),
 });
-// Keep the old group targets only at the decoding boundary. Every canonical
-// collection and editor uses one address per rule after migration.
-const LegacyHostGroupSchema = object({
-  ...HostGroupSchema.entries,
-  ipv4: optional(string(), ""),
-  ipv6: optional(string(), ""),
-  rules: array(object({ ...HostRuleSchema.entries, address: optional(string()) })),
-});
 const HostsConfigSchema = object({
-  groups: array(LegacyHostGroupSchema),
+  groups: array(HostGroupSchema),
   subscriptions: array(HostSubscriptionSchema),
 });
 
@@ -85,7 +77,7 @@ export type HostGroup = InferOutput<typeof HostGroupSchema>;
 export type HostSubscriptionRule = InferOutput<typeof HostSubscriptionRuleSchema>;
 export type HostSubscriptionOverride = InferOutput<typeof HostSubscriptionOverrideSchema>;
 export type HostSubscription = InferOutput<typeof HostSubscriptionSchema>;
-export type HostsConfig = { groups: HostGroup[]; subscriptions: HostSubscription[] };
+export type HostsConfig = InferOutput<typeof HostsConfigSchema>;
 
 // The existing Name cell edits the single IP in Hosts. Mapping address to name
 // reuses the same search, sorting, DnD and draft machinery without two copies of
@@ -122,39 +114,7 @@ export function decodeHostsConfig(value: unknown): HostsConfig {
     const result = parse(HostsConfigSchema, value);
     uniqueIdentities(result.groups);
     uniqueIdentities(result.subscriptions);
-    const used = new Set(
-      result.groups.flatMap((group) => [group.id, ...group.rules.map((rule) => rule.id)]),
-    );
-    let nextId = 1;
-    const freshId = () => {
-      while (used.has(nextId.toString(16).padStart(8, "0"))) nextId++;
-      const id = nextId.toString(16).padStart(8, "0");
-      used.add(id);
-      nextId++;
-      return id;
-    };
-    for (const group of result.groups) {
-      if (validHostIPv6(group.ipv4) || validHostIPv4(group.ipv6))
-        throw new HostsDataError("Invalid domain addresses data");
-    }
-    const groups: HostGroup[] = result.groups.map(({ ipv4, ipv6, rules, ...group }) => ({
-      ...group,
-      rules: rules.flatMap((rule) => {
-        // An explicit field, even an unfinished draft, always wins over a
-        // legacy group target. No malformed value is silently repaired.
-        const addresses =
-          rule.address !== undefined
-            ? [rule.address]
-            : [ipv4, ipv6].filter((address) => address.trim());
-        if (!addresses.length) addresses.push("");
-        return addresses.map((address, index) => ({
-          ...rule,
-          id: index ? freshId() : rule.id,
-          address,
-        }));
-      }),
-    }));
-    return { groups, subscriptions: result.subscriptions };
+    return result;
   } catch (error) {
     if (error instanceof HostsDataError) throw error;
     throw new HostsDataError("Invalid domain addresses data");
