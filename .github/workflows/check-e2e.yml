@@ -1,0 +1,52 @@
+name: Checking browser behavior
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Playwright ${{ matrix.variant }} ${{ matrix.shard }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: generic
+            entware_kn: '0'
+            shard: 1/4
+            grep: --grep-invert @entware_kn
+          - variant: generic
+            entware_kn: '0'
+            shard: 2/4
+            grep: --grep-invert @entware_kn
+          - variant: generic
+            entware_kn: '0'
+            shard: 3/4
+            grep: --grep-invert @entware_kn
+          - variant: generic
+            entware_kn: '0'
+            shard: 4/4
+            grep: --grep-invert @entware_kn
+          - variant: keenetic
+            entware_kn: '1'
+            shard: 1/1
+            grep: --grep @entware_kn
+    env:
+      VITE_ENTWARE_KN: ${{ matrix.entware_kn }}
+      PW_PREVIEW_DIR: dist
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup-frontend
+      - uses: actions/download-artifact@v5
+        with:
+          name: frontend-${{ matrix.variant }}
+          path: src/frontend/dist
+      - name: Install Playwright Chromium
+        working-directory: src/frontend
+        run: bun x --bun --no-install playwright install --with-deps chromium
+      - name: Run browser tests
+        working-directory: src/frontend
+        run: bun run test:e2e ${{ matrix.grep }} --shard=${{ matrix.shard }} --workers=4

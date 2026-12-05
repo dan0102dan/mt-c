@@ -2,14 +2,9 @@ name: Build OpenWrt and Entware packages
 
 on:
   workflow_call:
-    inputs:
-      release_tag:
-        description: Existing release tag for manual uploads (empty on PR/push)
-        required: false
-        type: string
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   # Which OpenWrt target/subtarget builds a given package architecture is
@@ -166,6 +161,9 @@ jobs:
               else:
                   matrix.append(item)
 
+          # The snapshot MIPS64 SDKs take longest. Start them first so they
+          # overlap the rest of the matrix instead of forming its final tail.
+          matrix.sort(key=lambda item: item["openwrt_version"] != "snapshot")
           print(f"configs={json.dumps(matrix, separators=(',', ':'))}")
           PY
 
@@ -174,7 +172,7 @@ jobs:
     needs: prepare
     runs-on: ubuntu-24.04
     permissions:
-      contents: write
+      contents: read
       packages: read
     strategy:
       fail-fast: false
@@ -405,21 +403,30 @@ jobs:
           esac
           echo "openwrt_version=$OPENWRT_VERSION" >> "$GITHUB_OUTPUT"
 
-      - name: Set up Node.JS
+      - name: Download shared frontend bundle
         if: steps.toolchain.outputs.ready == 'true'
-        uses: actions/setup-node@v5
+        uses: actions/download-artifact@v5
         with:
-          node-version: 22
+          name: frontend-${{ endsWith(matrix.name, '_kn') && 'keenetic' || 'generic' }}
+          path: src/frontend/dist
+
+      - name: Download shared package metadata
+        uses: actions/download-artifact@v5
+        with:
+          name: frontend-version
+          path: .build
 
       - name: Prepare Entware package feed
         id: entware_feed
         if: steps.toolchain.outputs.entware_config != ''
         run: |
           mkdir -p .build
-          eval export $(make _return_export_dynamic_env);
+          set -a
+          . .build/package.env
+          set +a
           cp "${{ matrix.config }}" .config
-          make build_frontend FRONTEND_OUT_DIR="${GITHUB_WORKSPACE}/src/frontend/dist"
-          make _return_export_dynamic_env > .build/entware-package.env
+          test -s src/frontend/dist/index.html
+          cp .build/package.env .build/entware-package.env
 
           feed_dir="${RUNNER_TEMP}/mt-c-feed-${{ matrix.name }}"
           artifacts_dir="${RUNNER_TEMP}/mt-c-artifacts-${{ matrix.name }}"
@@ -507,11 +514,12 @@ jobs:
         run: |
           set -eu
           mkdir -p .build
-          eval export $(make _return_export_dynamic_env);
+          set -a
+          . .build/package.env
+          set +a
           cp "${{ matrix.config }}" .config
-          make build_frontend FRONTEND_OUT_DIR="${GITHUB_WORKSPACE}/src/frontend/dist"
-          make _return_export_dynamic_env > .build/openwrt-package.env
-          . .build/openwrt-package.env
+          test -s src/frontend/dist/index.html
+          cp .build/package.env .build/openwrt-package.env
 
           version="${{ steps.toolchain.outputs.openwrt_version }}"
           target="${{ steps.toolchain.outputs.openwrt_target }}"
@@ -700,26 +708,10 @@ jobs:
 
           (
             cd "$sdk_dir"
-            # Native inventory uses rpcd-mod-luci as well as base/packages.
-            # Keep luci, while avoiding unrelated routing/telephony/video. `base` is also declared
-            # src-git-full, i.e. the entire openwrt.git history, where a
-            # shallow clone builds the same packages. Together this is
-            # what lets the matrix run more jobs in parallel without the
-            # feed servers throttling. Fall back to the SDK's own list if
-            # the layout ever stops matching.
-            awk '
-              $1 ~ /^src-git(-full)?$/ && ($2 == "base" || $2 == "packages" || $2 == "luci") {
-                # url;ref names a branch or tag, which clones shallow
-                # fine; url^sha needs a fetch by commit the server may
-                # refuse on a shallow clone, so leave those alone.
-                if ($3 !~ /\^/) { $1 = "src-git" }
-                print
-              }
-            ' feeds.conf.default > feeds.conf
-            if [ "$(wc -l < feeds.conf)" -ne 3 ]; then
-              echo "unexpected feeds.conf.default layout; using it unchanged" >&2
-              rm -f feeds.conf
-            fi
+            # New SDKs put --root=package before the base feed name.
+            # Preserve its options/revision while selecting only required feeds.
+            python3 "$GITHUB_WORKSPACE/tools/ci/select-openwrt-feeds.py" \
+              feeds.conf.default feeds.conf
 
             : > "$log_dir/feeds-update.log"
             feeds_updated=false
@@ -746,14 +738,19 @@ jobs:
             # headers or libraries. Build compile-time dependencies first.
             # cJSON installs a private static archive into staging. PCRE2,
             # yaml, libmnl and curl remain normal runtime libraries.
-            make package/libubox/compile package/ubus/compile \
-                 package/yaml/{clean,compile} \
-                 package/pcre2/{clean,compile} \
-                 package/libmnl/{clean,compile} \
-                 package/curl/{clean,compile} \
-                 package/libcjson/{clean,compile} \
-                 V=s > "$log_dir/deps-build.log" 2>&1
-            make package/mt-c/{clean,compile} V=s > "$log_dir/build.log" 2>&1
+            jobs=$(nproc)
+            # Never run clean and compile as parallel goals: clean can remove
+            # outputs while their compiler is still using them.
+            make -j"$jobs" package/yaml/clean package/pcre2/clean \
+                 package/libmnl/clean package/curl/clean package/libcjson/clean \
+                 V=s > "$log_dir/deps-clean.log" 2>&1
+            # Separate top-level goals share dependency staging. Let one SDK
+            # invocation own that graph; its recursive compiler uses all CPUs.
+            for package in libubox ubus yaml pcre2 libmnl curl libcjson; do
+              make -j"$jobs" "package/$package/compile" V=s
+            done > "$log_dir/deps-build.log" 2>&1
+            make package/mt-c/clean V=s > "$log_dir/clean.log" 2>&1
+            make -j"$jobs" package/mt-c/compile V=s > "$log_dir/build.log" 2>&1
           )
 
       - name: Report OpenWrt SDK build failure
@@ -945,7 +942,7 @@ jobs:
           fi
 
       - name: Upload package artifact 1
-        if: ${{ github.event_name != 'release' && github.event_name != 'workflow_dispatch' && steps.package_outputs.outputs.package_1_path != '' }}
+        if: steps.package_outputs.outputs.package_1_path != ''
         uses: actions/upload-artifact@v6
         with:
           name: ${{ steps.package_outputs.outputs.package_1_name }}
@@ -956,7 +953,7 @@ jobs:
       # Boot OpenWrt 24.10.4/opkg and 25.12.5/apk using the exact
       # cross-built SDK artifacts above, not host-repacked copies.
       # PR and maintained-branch push smoke gate, fetching the latest stable
-      # Router Emulator; release/manual upload behavior remains unchanged.
+      # Router Emulator. Release uploads happen only in ci.yml after all gates.
       # Resolve latest once per package smoke job. Both archives and their
       # SHA256 digests must come from the SAME stable GitHub release.
       - name: Prepare lower-version package for upgrade test
@@ -1042,18 +1039,3 @@ jobs:
             .build/router-emulator-smoke/router-emulator-release.json
           if-no-files-found: warn
           retention-days: 7
-
-      - name: Upload package assets to release
-        if: ${{ github.event_name == 'release' || github.event_name == 'workflow_dispatch' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
-          PACKAGE_1: ${{ steps.package_outputs.outputs.package_1_path }}
-        run: |
-          for package in "$PACKAGE_1"; do
-            if [ -n "$package" ]; then
-              gh release upload "$RELEASE_TAG" "$package" \
-                --repo "$GITHUB_REPOSITORY" \
-                --clobber
-            fi
-          done

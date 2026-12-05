@@ -5,6 +5,7 @@ This suite checks orchestration, not compilation of an actual OpenWrt SDK.
 Run from any directory with: python3 tools/ci/tests/test_openwrt_sdk.py
 """
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -119,6 +120,47 @@ elif cmd == "curl":
 else:
     stop("unexpected stub command")
 '''
+
+
+class FeedSelectionTests(unittest.TestCase):
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location(
+            "select_openwrt_feeds", ROOT / "tools/ci/select-openwrt-feeds.py"
+        )
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        self.select = module.select_feeds
+
+    def test_release_feeds_are_shallow_without_unrelated_clones(self):
+        result = self.select(
+            "src-git-full base https://example/base.git;v24.10\n"
+            "src-git packages https://example/packages.git;openwrt-24.10\n"
+            "src-git luci https://example/luci.git;openwrt-24.10\n"
+            "src-git routing https://example/routing.git\n"
+        )
+        self.assertEqual(result.splitlines(), [
+            "src-git base https://example/base.git;v24.10",
+            "src-git packages https://example/packages.git;openwrt-24.10",
+            "src-git luci https://example/luci.git;openwrt-24.10",
+        ])
+
+    def test_snapshot_keeps_root_option_and_pinned_commit(self):
+        result = self.select(
+            "src-git-full --root=package base https://example/base.git^abcdef\n"
+            "src-git packages https://example/packages.git\n"
+            "src-git luci https://example/luci.git\n"
+            "src-git video https://example/video.git\n"
+        )
+        self.assertEqual(len(result.splitlines()), 3)
+        self.assertIn("src-git-full --root=package base https://example/base.git^abcdef", result)
+        self.assertNotIn("video", result)
+
+    def test_missing_or_ambiguous_required_feeds_fail(self):
+        feeds = "src-git packages https://example/packages.git\nsrc-git luci https://example/luci.git\n"
+        with self.assertRaisesRegex(ValueError, "missing required feeds: base"):
+            self.select(feeds)
+        with self.assertRaisesRegex(ValueError, "Duplicate required feed: packages"):
+            self.select(feeds + "src-git packages https://example/other.git\n")
 
 
 class SdkTests(unittest.TestCase):

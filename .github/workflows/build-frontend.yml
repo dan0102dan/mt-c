@@ -1,0 +1,94 @@
+name: Build frontend bundles
+
+on:
+  workflow_call:
+    inputs:
+      release_tag:
+        description: Existing release tag to verify for release/manual builds
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: Resolve package version
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - name: Verify release source
+        if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
+        run: |
+          if [ -z "$RELEASE_TAG" ]; then
+            echo "::error::A release tag is required for a release build" >&2
+            exit 1
+          fi
+          tag_sha=$(git rev-parse --verify "refs/tags/${RELEASE_TAG}^{commit}")
+          checkout_sha=$(git rev-parse HEAD)
+          if [ "$tag_sha" != "$checkout_sha" ]; then
+            printf '::error::Release tag %s points to %s, but this workflow checked out %s\n' \
+              "$RELEASE_TAG" "$tag_sha" "$checkout_sha" >&2
+            exit 1
+          fi
+      - name: Resolve shared build metadata
+        run: |
+          mkdir -p .build
+          make --no-print-directory _return_export_dynamic_env > .build/package.env
+      - uses: actions/upload-artifact@v6
+        with:
+          name: frontend-version
+          path: .build/package.env
+          if-no-files-found: error
+          retention-days: 7
+
+  bundle:
+    name: Build ${{ matrix.variant }} bundle
+    needs: version
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: generic
+            entware_kn: '0'
+          - variant: keenetic
+            entware_kn: '1'
+    env:
+      VITE_ENTWARE_KN: ${{ matrix.entware_kn }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup-frontend
+      - uses: actions/download-artifact@v5
+        with:
+          name: frontend-version
+          path: .build
+      - name: Build production bundle
+        working-directory: src/frontend
+        run: |
+          set -a
+          . ../../.build/package.env
+          set +a
+          export VITE_PKG_VERSION="$PKG_VERSION_DISPLAY"
+          export VITE_PKG_VERSION_IS_DEV=false
+          if [ -n "$PKG_VERSION_PRERELEASE" ]; then
+            export VITE_PKG_VERSION_IS_DEV=true
+          fi
+          bun run build --outDir "../../.build/frontend-${{ matrix.variant }}"
+      - name: Verify platform isolation
+        run: |
+          python3 tools/tests/keenetic_policy_isolation.py \
+            --${{ matrix.variant }}-frontend .build/frontend-${{ matrix.variant }}
+      - uses: actions/upload-artifact@v6
+        with:
+          name: frontend-${{ matrix.variant }}
+          path: .build/frontend-${{ matrix.variant }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

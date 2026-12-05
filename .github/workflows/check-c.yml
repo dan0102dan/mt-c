@@ -6,65 +6,54 @@ on:
 # Keep native tests and the MIPS cross toolchain on the validated LTS.
 # Upgrade the distro explicitly rather than inheriting ubuntu-latest migrations.
 jobs:
-  build_test:
-    name: Build, test, sanitize (${{ matrix.variant }})
+  check:
+    name: ${{ matrix.task }} (${{ matrix.variant }})
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - variant: generic
-            entware_kn: '0'
-          - variant: keenetic
-            entware_kn: '1'
+        variant: [generic, keenetic]
+        task: [build-test, sanitize, static_analysis, fuzz]
     env:
-      ENTWARE_KN: ${{ matrix.entware_kn }}
+      ENTWARE_KN: ${{ matrix.variant == 'keenetic' && '1' || '0' }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
-
+      - uses: actions/checkout@v5
       - name: Install tooling
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang-tidy cppcheck libpcre2-dev libyaml-dev libmnl-dev libcjson-dev libcurl4-openssl-dev
-
-      - name: Build (warnings as errors)
+          sudo apt-get install -y libpcre2-dev libyaml-dev libmnl-dev libcjson-dev libcurl4-openssl-dev
+          case "${{ matrix.task }}" in
+            build-test) sudo apt-get install -y iproute2 ;;
+            static_analysis) sudo apt-get install -y clang-tidy cppcheck ;;
+            fuzz) sudo apt-get install -y clang libclang-rt-18-dev ;;
+          esac
+      - name: Build and run unit tests
+        if: matrix.task == 'build-test'
         working-directory: src/backend-c
-        run: make CFLAGS_EXTRA=-Werror
-
+        run: |
+          make -j"$(nproc)" CFLAGS_EXTRA=-Werror
+          make -j"$(nproc)" test
       - name: Check platform payload isolation
+        if: matrix.task == 'build-test'
         run: |
           python3 tools/tests/keenetic_policy_isolation.py \
             --${{ matrix.variant }}-binary src/backend-c/build/host/magitrickled-c
-
-      - name: Unit tests
-        working-directory: src/backend-c
-        run: make test
-
       - name: Route profile failover on real kernel
+        if: matrix.task == 'build-test'
         working-directory: src/backend-c
-        run: |
-          sudo apt-get install -y iproute2
-          sudo unshare --net env MT_TEST_PROFILE_NETNS=1 build/host/tests/test_profile_routes
-
-      - name: Sanitizers (ASan+UBSan)
+        run: sudo unshare --net env MT_TEST_PROFILE_NETNS=1 build/host/tests/test_profile_routes
+      - name: Run ${{ matrix.task }}
+        if: matrix.task != 'build-test'
         working-directory: src/backend-c
-        run: make sanitize
-
-      - name: Static analysis
-        working-directory: src/backend-c
-        run: make static_analysis
-
-      - name: Fuzz smoke (libFuzzer, short)
-        working-directory: src/backend-c
-        run: |
-          sudo apt-get install -y clang libclang-rt-18-dev || \
-            sudo apt-get install -y clang
-          make fuzz FUZZ_RUNS=200000
+        run: make -j"$(nproc)" ${{ matrix.task }} FUZZ_RUNS=200000
 
   openwrt_native:
-    name: OpenWrt native ubus integration
+    name: OpenWrt native ubus (${{ matrix.task }})
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        task: [build-test, sanitize]
     steps:
       - uses: actions/checkout@v5
       - name: Install tooling
@@ -74,24 +63,26 @@ jobs:
       - name: Build native OpenWrt libraries
         run: sh tools/ci/openwrt-host-libs.sh "$RUNNER_TEMP/openwrt-native"
       - name: Build and test, including real ubusd
+        if: matrix.task == 'build-test'
         working-directory: src/backend-c
         run: |
           export LD_LIBRARY_PATH="$RUNNER_TEMP/openwrt-native/lib"
           export MT_TEST_UBUSD="$RUNNER_TEMP/openwrt-native/sbin/ubusd"
-          make PLATFORM=openwrt BUILD=openwrt-native \
+          make -j"$(nproc)" PLATFORM=openwrt BUILD=openwrt-native \
             CFLAGS_EXTRA="-Werror -isystem $RUNNER_TEMP/openwrt-native/include" \
             LDFLAGS_EXTRA="-L$RUNNER_TEMP/openwrt-native/lib" all
           python3 ../../tools/tests/keenetic_policy_isolation.py --generic-binary build/openwrt-native/magitrickled-c
-          fakeroot -- make PLATFORM=openwrt BUILD=openwrt-native \
+          fakeroot -- make -j"$(nproc)" PLATFORM=openwrt BUILD=openwrt-native \
             CFLAGS_EXTRA="-Werror -isystem $RUNNER_TEMP/openwrt-native/include" \
             LDFLAGS_EXTRA="-L$RUNNER_TEMP/openwrt-native/lib" test
       - name: Sanitize native ubus integration
+        if: matrix.task == 'sanitize'
         working-directory: src/backend-c
         run: |
           export LD_LIBRARY_PATH="$RUNNER_TEMP/openwrt-native/lib"
           export MT_TEST_UBUSD="$RUNNER_TEMP/openwrt-native/sbin/ubusd"
           sudo env "LD_LIBRARY_PATH=$LD_LIBRARY_PATH" "MT_TEST_UBUSD=$MT_TEST_UBUSD" \
-            make PLATFORM=openwrt BUILD=openwrt-sanitize \
+            make -j"$(nproc)" PLATFORM=openwrt BUILD=openwrt-sanitize \
             OPT="-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -fno-pie" \
             CFLAGS_EXTRA="-Werror -isystem $RUNNER_TEMP/openwrt-native/include" \
             LDFLAGS_EXTRA="-fsanitize=address,undefined -no-pie -L$RUNNER_TEMP/openwrt-native/lib" \
@@ -112,7 +103,7 @@ jobs:
       - name: Run differential/regression suites
         working-directory: src/backend-c
         # sudo: the HTTP contract suite exercises the real /var/lib/magitrickle path
-        run: sudo -E env "PATH=$PATH" sh tests/differential/run_diff.sh
+        run: sudo -E env "PATH=$PATH" "MAKEFLAGS=-j$(nproc)" sh tests/differential/run_diff.sh
 
   cross_build:
     name: Cross-build skeleton (mipsel)
@@ -129,7 +120,7 @@ jobs:
       - name: Cross build
         working-directory: src/backend-c
         run: |
-          make CROSS_COMPILE=mipsel-linux-gnu- CFLAGS_EXTRA=-Werror
+          make -j"$(nproc)" CROSS_COMPILE=mipsel-linux-gnu- CFLAGS_EXTRA=-Werror
           # No feed sysroot is set up here, so this is core-only (see the
           # Makefile's `all` rule) -- mt-dnstool is the dependency-free
           # binary that build actually produces; magitrickled-c itself

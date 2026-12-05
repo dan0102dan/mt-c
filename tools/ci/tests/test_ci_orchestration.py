@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
-"""Guard the tests -> SDK builds -> emulator CI contract from regressions."""
+"""Guard parallel builds, complete test coverage and gated publication."""
+import os
 from pathlib import Path
+import subprocess
+import tempfile
+import textwrap
 import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -12,22 +16,28 @@ def workflow(name):
 
 
 class TestCIOrchestration(unittest.TestCase):
-    def test_all_four_checks_gate_packaging(self):
+    def test_every_check_gates_publication_but_not_package_compilation(self):
         ci = workflow("ci.yml")
-        for job, source in (
+        jobs = (
+            ("frontend_assets", "build-frontend.yml"),
             ("frontend", "check.yml"),
+            ("browser_tests", "check-e2e.yml"),
             ("backend", "check-c.yml"),
             ("netfilter", "check-netfilter.yml"),
             ("package_contracts", "check-packaging.yml"),
-        ):
+            ("packages", "build.yml"),
+        )
+        publish = ci.split("  publish:\n", 1)[1]
+        packages = ci.split("  packages:\n", 1)[1].split("  publish:\n", 1)[0]
+        for job, source in jobs:
             self.assertIn(f"  {job}:\n", ci)
             self.assertIn(f"uses: ./.github/workflows/{source}", ci)
-        self.assertIn(
-            "needs: [frontend, backend, netfilter, package_contracts]", ci
-        )
-        for job in ("frontend", "backend", "netfilter", "package_contracts"):
-            self.assertIn(f"needs.{job}.result == 'success'", ci)
-        self.assertIn("uses: ./.github/workflows/build.yml", ci)
+            self.assertIn(f"needs.{job}.result == 'success'", publish)
+        self.assertIn("needs: frontend_assets", packages)
+        self.assertNotIn("needs.frontend.result", packages)
+        self.assertIn("contents: read", packages)
+        self.assertIn("gh release upload", publish)
+        self.assertNotIn("gh release upload", workflow("build.yml"))
         self.assertIn("  pull_request:", ci)
         self.assertIn("  release:", ci)
         self.assertIn("  workflow_dispatch:", ci)
@@ -37,7 +47,7 @@ class TestCIOrchestration(unittest.TestCase):
         self.assertIn("cancel-in-progress: true", ci)
         for name in (
             "check.yml", "check-c.yml", "check-netfilter.yml",
-            "check-packaging.yml", "build.yml",
+            "check-packaging.yml", "build.yml", "build-frontend.yml", "check-e2e.yml",
         ):
             content = workflow(name)
             self.assertIn("  workflow_call:", content)
@@ -51,8 +61,9 @@ class TestCIOrchestration(unittest.TestCase):
         build = workflow("build.yml")
         self.assertIn("Upload package artifact 1", build)
         self.assertIn("actions/upload-artifact@v6", build)
-        self.assertIn("github.event_name != 'release'", build)
-        self.assertIn("github.event_name != 'workflow_dispatch'", build)
+        upload = build.split("      - name: Upload package artifact 1\n", 1)[1].split("\n      - name:", 1)[0]
+        self.assertNotIn("github.event_name", upload)
+        self.assertIn("steps.package_outputs.outputs.package_1_path != ''", upload)
         self.assertIn("if-no-files-found: error", build)
 
     def test_real_emulator_runs_for_pr_and_push(self):
@@ -97,11 +108,71 @@ class TestCIOrchestration(unittest.TestCase):
 
     def test_release_uploads_still_available(self):
         ci = workflow("ci.yml")
-        build = workflow("build.yml")
         self.assertIn("Existing release tag to rebuild and populate", ci)
         self.assertIn("inputs.release_tag", ci)
-        self.assertIn("gh release upload", build)
-        self.assertIn("github.event.release.tag_name || inputs.release_tag", build)
+        self.assertIn("gh release upload", ci)
+        self.assertIn("github.event.release.tag_name || inputs.release_tag", ci)
+        self.assertIn("pattern: mt-c_*", ci)
+        self.assertIn("No verified packages to publish", ci)
+
+
+    def test_every_package_uses_the_shared_platform_bundle(self):
+        build = workflow("build.yml")
+        self.assertNotIn("make build_frontend", build)
+        self.assertIn("frontend-${{ endsWith(matrix.name, '_kn') && 'keenetic' || 'generic' }}", build)
+        self.assertIn("name: frontend-version", build)
+        self.assertIn("test -s src/frontend/dist/index.html", build)
+        self.assertIn(". .build/package.env", build)
+        assets = workflow("build-frontend.yml")
+        self.assertIn("--${{ matrix.variant }}-frontend", assets)
+        self.assertIn("_return_export_dynamic_env", assets)
+
+    def test_browser_shards_cover_generic_and_keenetic_tags(self):
+        browser = workflow("check-e2e.yml")
+        for shard in ("1/4", "2/4", "3/4", "4/4"):
+            self.assertIn(f"shard: {shard}", browser)
+        self.assertEqual(browser.count("grep: --grep-invert @entware_kn"), 4)
+        self.assertEqual(browser.count("grep: --grep @entware_kn"), 1)
+        self.assertIn("PW_PREVIEW_DIR: dist", browser)
+        self.assertIn("fail-fast: false", browser)
+
+    def test_frontend_setup_has_one_runtime_without_package_download_fallback(self):
+        setup = (ROOT / ".github/actions/setup-frontend/action.yml").read_text()
+        self.assertIn("bun install --frozen-lockfile", setup)
+        self.assertIn("oven-sh/setup-bun", setup)
+        for name in ("check.yml", "build.yml", "build-frontend.yml", "check-e2e.yml"):
+            content = workflow(name)
+            for old_runtime in ("setup-node", "setup-deno", "npm ci", "npm run", "npx "):
+                self.assertNotIn(old_runtime, content)
+        self.assertIn("bun x --bun --no-install playwright", workflow("check-e2e.yml"))
+
+
+    def test_release_source_guard_rejects_a_different_or_missing_tag(self):
+        assets = workflow("build-frontend.yml")
+        step = assets.split("      - name: Verify release source\n", 1)[1].split(
+            "      - name: Resolve shared build metadata", 1
+        )[0]
+        script = textwrap.dedent(step.split("        run: |\n", 1)[1])
+        self.assertIn("github.event.release.tag_name || inputs.release_tag", step)
+        self.assertIn("release_tag: ${{ inputs.release_tag || '' }}", workflow("ci.yml"))
+        with tempfile.TemporaryDirectory(prefix="release-source-") as directory:
+            def git(*args):
+                return subprocess.run(
+                    ["git", "-c", "user.name=CI test", "-c", "user.email=ci@example.invalid", *args],
+                    cwd=directory, check=True, capture_output=True, text=True
+                )
+            git("init", "--quiet")
+            git("commit", "--allow-empty", "--quiet", "-m", "tagged source")
+            git("tag", "old-release")
+            git("commit", "--allow-empty", "--quiet", "-m", "current source")
+            git("tag", "current-release")
+            for tag, succeeds in (("current-release", True), ("old-release", False), ("missing-release", False), ("", False)):
+                with self.subTest(tag=tag):
+                    result = subprocess.run(
+                        ["bash", "-e", "-c", script], cwd=directory,
+                        env={**os.environ, "RELEASE_TAG": tag}, capture_output=True, text=True,
+                    )
+                    self.assertEqual(result.returncode == 0, succeeds, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

@@ -488,20 +488,23 @@ $(BUILDDIR)/dnsqueue-peer: tests/kernel/dnsqueue_peer.c $(LIB_OBJS)
 
 # corpus/ is a working directory (gitignored); it is seeded from the small
 # committed seeds/ set so a fresh checkout gets useful starting inputs.
-fuzz: $(FUZZ_BINS)
-	@set -e; for f in $(FUZZ_BINS); do \
-	    name=$$(basename $$f); \
-	    echo "== $$f ($(FUZZ_RUNS) runs)"; \
-	    mkdir -p tests/fuzz/corpus/$$name; \
-	    [ -d tests/fuzz/seeds/$$name ] && \
-	        cp -n tests/fuzz/seeds/$$name/* tests/fuzz/corpus/$$name/ 2>/dev/null || true; \
-	    if $$f -runs=$(FUZZ_RUNS) -max_len=1600 \
-	        tests/fuzz/corpus/$$name >"$$f.log" 2>&1; then \
-	        tail -3 "$$f.log"; \
+# Each harness owns its corpus and log, so make's jobserver can run them
+# concurrently without sharing mutable inputs between fuzz processes.
+FUZZ_RUN_TARGETS := $(addprefix run-fuzz/,$(notdir $(FUZZ_BINS)))
+.PHONY: $(FUZZ_RUN_TARGETS)
+fuzz: $(FUZZ_RUN_TARGETS)
+$(FUZZ_RUN_TARGETS): run-fuzz/%: $(BUILDDIR)/fuzz/%
+	@set -e; \
+	    echo "== $< ($(FUZZ_RUNS) runs)"; \
+	    mkdir -p tests/fuzz/corpus/$*; \
+	    [ -d tests/fuzz/seeds/$* ] && \
+	        cp -n tests/fuzz/seeds/$*/* tests/fuzz/corpus/$*/ 2>/dev/null || true; \
+	    if $< -runs=$(FUZZ_RUNS) -max_len=1600 \
+	        tests/fuzz/corpus/$* >"$<.log" 2>&1; then \
+	        tail -3 "$<.log"; \
 	    else \
-	        status=$$?; cat "$$f.log"; exit $$status; \
-	    fi; \
-	done
+	        status=$$?; cat "$<.log"; exit $$status; \
+	    fi
 
 # Reproducible CPU benchmark, intentionally not a wall-clock CI pass/fail gate.
 .PHONY: bench_large_rules
@@ -516,17 +519,29 @@ $(BUILDDIR)/bench-subscription-overrides: ../../tools/bench/subscription-overrid
 
 # ---- analysis ---------------------------------------------------------
 
-static_analysis:
-	@if command -v clang-tidy >/dev/null; then \
-	    clang-tidy --quiet $(LIB_SRCS) $(MAIN_SRC) $(CONFIGTOOL_SRC) $(DNSTOOL_SRC) $(CACHETOOL_SRC) $(TEST_SUPPORT_SRCS) -- $(CSTD) -Iinclude -Itests/unit \
-	        -D_POSIX_C_SOURCE=200809L -DMT_VERSION=\"$(MT_VERSION)\" \
-	        $(if $(filter 1,$(ENTWARE_KN)),-DMT_ENTWARE_KN); \
-	else echo "clang-tidy not found (skipped)"; fi
+ANALYSIS_SRCS := $(LIB_SRCS) $(MAIN_SRC) $(CONFIGTOOL_SRC) $(DNSTOOL_SRC) $(CACHETOOL_SRC) $(TEST_SUPPORT_SRCS)
+TIDY_CHECKS := $(addprefix tidy/,$(ANALYSIS_SRCS))
+.PHONY: static_analysis_clang static_analysis_cppcheck $(TIDY_CHECKS)
+static_analysis: static_analysis_clang static_analysis_cppcheck
+
+# Each translation unit is independent; -j controls analysis as well as build.
+ifneq ($(shell command -v clang-tidy 2>/dev/null),)
+static_analysis_clang: $(TIDY_CHECKS)
+$(TIDY_CHECKS): tidy/%: %
+	clang-tidy --quiet $< -- $(CSTD) -Iinclude -Itests/unit \
+	    -D_POSIX_C_SOURCE=200809L -DMT_VERSION=\"$(MT_VERSION)\" \
+	    $(if $(filter 1,$(ENTWARE_KN)),-DMT_ENTWARE_KN)
+else
+static_analysis_clang:
+	@echo "clang-tidy not found (skipped)"
+endif
+
+static_analysis_cppcheck:
 	@if command -v cppcheck >/dev/null; then \
 	    cppcheck --std=c11 --enable=warning,performance,portability \
 	        --error-exitcode=1 --inline-suppr -Iinclude -Itests/unit \
 	        -D_POSIX_C_SOURCE=200809L $(if $(filter 1,$(ENTWARE_KN)),-DMT_ENTWARE_KN) \
-	        $(LIB_SRCS) $(MAIN_SRC) $(CONFIGTOOL_SRC) $(DNSTOOL_SRC) $(CACHETOOL_SRC) $(TEST_SUPPORT_SRCS); \
+	        $(ANALYSIS_SRCS); \
 	else echo "cppcheck not found (skipped)"; fi
 
 clean:
