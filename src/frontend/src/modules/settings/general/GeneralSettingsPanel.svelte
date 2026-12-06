@@ -580,6 +580,9 @@
   .endpoint-grid {
     grid-template-columns: minmax(0, 3fr) minmax(8rem, 1fr);
   }
+  .field-grid + .endpoint-grid {
+    margin-top: var(--space-4);
+  }
   .interface-picker :global([data-select-trigger]:disabled),
   .log-field :global([data-select-trigger]:disabled) {
     opacity: 0.55;
