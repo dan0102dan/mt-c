@@ -657,16 +657,25 @@ test("hosts Auto preview preserves mixed addresses and metadata after invalid in
   await textarea.blur();
   await expect(dialog.locator(".line-row.invalid")).toContainText("999.1.1.1 broken.example");
   await expect(dialog.getByRole("alert")).toHaveCount(0);
-  await expect(dialog.locator(".count-badge", { hasText: "INVALID" })).toContainText("1");
+  const invalidCount = dialog.locator(".count-badge", { hasText: "INVALID" });
+  await expect(invalidCount).toContainText("1");
+  await expect(invalidCount).toHaveRole("button");
   await expect(dialog.getByRole("button", { name: "Import", exact: true })).toBeDisabled();
   await page.keyboard.press("Control+Enter");
   await expect(dialog).toBeVisible();
   await expect(card.locator(".rule")).toHaveCount(0);
   expect(state.groupWrites).toEqual([]);
-  await dialog.locator(".results-view").click();
+  await invalidCount.click();
+  await expect(textarea).toBeFocused();
   await expect(textarea).toHaveValue(invalid);
   await expect(textarea).toHaveAttribute("aria-invalid", "true");
-  await textarea.fill(invalid.replace("999.1.1.1", "192.0.2.2"));
+  await expect
+    .poll(() =>
+      textarea.evaluate((node: HTMLTextAreaElement) => [node.selectionStart, node.selectionEnd]),
+    )
+    .toEqual([invalid.lastIndexOf("\n") + 1, invalid.length]);
+  await page.keyboard.insertText("192.0.2.2 broken.example");
+  await expect(textarea).toHaveValue(invalid.replace("999.1.1.1", "192.0.2.2"));
   await textarea.blur();
   await expect(dialog.getByRole("alert")).toHaveCount(0);
   await expect(dialog.getByRole("button", { name: "Import", exact: true })).toBeEnabled();
@@ -719,6 +728,201 @@ test("hosts Auto preview preserves mixed addresses and metadata after invalid in
   expect(writesToRouting(state)).toEqual([]);
   expect(state.unexpected).toEqual([]);
 });
+
+test("Russian mobile hosts INVALID count supports keyboard correction, undo and the next source error", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const state = await backend(page, { locale: "ru", groups: [{ ...hostGroup(), rules: [] }] });
+  await page.goto("/");
+  await openMainTab(page, "Адреса доменов");
+  const hosts = page.getByRole("tabpanel", { name: "Адреса доменов", exact: true });
+  await page
+    .getByRole("tablist", { name: "Источники адресов доменов", exact: true })
+    .getByRole("tab", { name: "Группы", exact: true })
+    .click();
+  const card = hosts.locator('.group[data-uuid="b0000001"]');
+  await expand(card);
+  await card.locator(".group-actions [data-dropdown-menu-trigger]").click();
+  await page.getByRole("button", { name: "Импортировать список", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Импортировать список", exact: true });
+  const textarea = dialog.getByRole("textbox", {
+    name: "Список правил или текст hosts",
+    exact: true,
+  });
+  const firstInvalid = "  999.1.1.1 first.example # сохранить комментарий";
+  const secondInvalid = "\t999.2.2.2 second.example";
+  const text = [
+    "# Исходные строки",
+    "",
+    "192.0.2.10 valid.example alias-one.example alias-two.example # aliases",
+    "# Перед первой ошибкой",
+    "",
+    firstInvalid,
+    "",
+    "192.0.2.20 other.example another-alias.example",
+    secondInvalid,
+    "# Конец списка",
+  ].join("\n");
+  await textarea.fill(text);
+  await textarea.blur();
+  const preview = dialog.locator(".results-view");
+  const invalidCount = dialog.getByRole("button", {
+    name: /^INVALID \d+: Перейти к первой ошибочной строке$/,
+  });
+  await expect(preview).toBeVisible();
+  await expect(invalidCount).toHaveAccessibleName("INVALID 2: Перейти к первой ошибочной строке");
+  await expect(invalidCount).toBeInViewport();
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "Импортировать", exact: true })).toBeDisabled();
+  await preview.focus();
+  await page.keyboard.press("Tab");
+  await expect(invalidCount).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(textarea).toBeFocused();
+  await expect(textarea).toHaveValue(text);
+  await expect
+    .poll(() =>
+      textarea.evaluate((node: HTMLTextAreaElement) => [node.selectionStart, node.selectionEnd]),
+    )
+    .toEqual([text.indexOf(firstInvalid), text.indexOf(firstInvalid) + firstInvalid.length]);
+
+  const correctedLine = firstInvalid.replace("999.1.1.1", "192.0.2.11");
+  const corrected = text.replace(firstInvalid, correctedLine);
+  await page.keyboard.insertText(correctedLine);
+  await expect(textarea).toHaveValue(corrected);
+  await textarea.press("Control+Z");
+  await expect(textarea).toHaveValue(text);
+  await textarea.press("Control+Shift+Z");
+  await expect(textarea).toHaveValue(corrected);
+  await textarea.blur();
+  await expect(invalidCount).toHaveAccessibleName("INVALID 1: Перейти к первой ошибочной строке");
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "Импортировать", exact: true })).toBeDisabled();
+  await invalidCount.click();
+  await expect(textarea).toBeFocused();
+  await expect(textarea).toHaveValue(corrected);
+  await expect
+    .poll(() =>
+      textarea.evaluate((node: HTMLTextAreaElement) => [node.selectionStart, node.selectionEnd]),
+    )
+    .toEqual([
+      corrected.indexOf(secondInvalid),
+      corrected.indexOf(secondInvalid) + secondInvalid.length,
+    ]);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(card.locator(".rule")).toHaveCount(0);
+  await expect(page.locator("#save-host-groups")).toBeDisabled();
+  expect(state.groups[0].rules).toEqual([]);
+  expect(state.groupWrites).toEqual([]);
+  expect(state.subscriptionWrites).toEqual([]);
+  expect(writesToRouting(state)).toEqual([]);
+  expect(state.unexpected).toEqual([]);
+});
+
+for (const { limit, rowCount, lastPreview, suffix } of [
+  { limit: "500-row", rowCount: 500, lastPreview: 499, suffix: "example.test" },
+  {
+    limit: "32 KiB text",
+    rowCount: 160,
+    lastPreview: 127,
+    // A 246-character DNS name makes each hosts line 256 characters: 128 fit.
+    suffix: ["a".repeat(63), "b".repeat(63), "c".repeat(63), "d".repeat(46)].join("."),
+  },
+]) {
+  test(`hosts INVALID count selects source lines beyond the ${limit} preview limit`, async ({
+    page,
+  }) => {
+    const state = await backend(page, { groups: [{ ...hostGroup(), rules: [] }] });
+    const names = Array.from(
+      { length: rowCount },
+      (_, index) => `host${String(index).padStart(3, "0")}.${suffix}`,
+    );
+    const lines = names.map((name) => `192.0.2.1 ${name}`);
+    const invalid = [...lines, "999.1.1.1 broken.example"].join("\n");
+    await page.goto("/");
+    const hosts = await openHosts(page);
+    const card = hosts.locator('.group[data-uuid="b0000001"]');
+    const save = page.locator("#save-host-groups");
+    const dialog = await openHostsRuleImport(page, card);
+    const textarea = dialog.getByRole("textbox", { name: "Rule list or hosts text", exact: true });
+    const importButton = dialog.getByRole("button", { name: "Import", exact: true });
+    await textarea.fill(invalid);
+    await textarea.blur();
+    const preview = dialog.locator(".results-view");
+    await expect(preview).toBeVisible();
+    await expect(preview.locator(".line-text").first()).toHaveText(lines[0]);
+    await expect(preview.locator(".line-row.invalid")).toHaveCount(0);
+    await expect(
+      dialog.locator(".count-badge", { hasText: "domain" }).locator(".count-val"),
+    ).toHaveText(String(rowCount));
+    const invalidCount = dialog.locator(".count-badge", { hasText: "INVALID" });
+    await expect(invalidCount.locator(".count-val")).toHaveText("1");
+    await expect(invalidCount).toHaveRole("button");
+    await expect(dialog.getByRole("alert")).toHaveCount(0);
+    await preview.evaluate((node) => node.scrollTo(0, node.scrollHeight));
+    await expect(preview.locator(".line-text").last()).toHaveText(lines[lastPreview]);
+    await expect(preview.locator(".line-row.invalid")).toHaveCount(0);
+    await expect(preview.locator(".ellipsis-row")).toBeVisible();
+    await expect(importButton).toBeDisabled();
+    await page.keyboard.press("Control+Enter");
+    await expect(dialog).toBeVisible();
+    await expect(card.locator(".rule")).toHaveCount(0);
+    await expect(save).toBeDisabled();
+    expect(state.groups[0].rules).toEqual([]);
+    expect(state.groupWrites).toEqual([]);
+
+    await invalidCount.click();
+    await expect(textarea).toBeFocused();
+    await expect(textarea).toHaveValue(invalid);
+    await expect(textarea).toHaveAttribute("aria-invalid", "true");
+    await expect
+      .poll(() =>
+        textarea.evaluate((node: HTMLTextAreaElement) => [node.selectionStart, node.selectionEnd]),
+      )
+      .toEqual([invalid.lastIndexOf("\n") + 1, invalid.length]);
+    await expect
+      .poll(() =>
+        textarea.evaluate((node: HTMLTextAreaElement) => {
+          const { lineHeight, paddingTop } = getComputedStyle(node);
+          const sourceRow = node.value.slice(0, node.selectionStart).split("\n").length - 1;
+          const top = parseFloat(paddingTop) + sourceRow * parseFloat(lineHeight);
+          return (
+            top < node.scrollTop + node.clientHeight &&
+            top + parseFloat(lineHeight) > node.scrollTop
+          );
+        }),
+      )
+      .toBe(true);
+    await page.keyboard.insertText("192.0.2.2 broken.example");
+    await expect(textarea).toHaveValue(invalid.replace("999.1.1.1", "192.0.2.2"));
+    await textarea.blur();
+    await expect(preview).toBeVisible();
+    await expect(dialog.getByRole("alert")).toHaveCount(0);
+    await expect(dialog.locator(".count-badge", { hasText: "INVALID" })).toHaveCount(0);
+    await expect(
+      dialog.locator(".count-badge", { hasText: "domain" }).locator(".count-val"),
+    ).toHaveText(String(rowCount + 1));
+    await expect(importButton).toBeEnabled();
+    await importButton.click();
+    await expect(dialog).toBeHidden();
+    await expect(card.locator(".group-rules-header-column.total")).toHaveText(`#${rowCount + 1}`);
+    expect(state.groups[0].rules).toEqual([]);
+    expect(state.groupWrites).toEqual([]);
+
+    await save.click();
+    await expect.poll(() => state.groupWrites.length).toBe(1);
+    await expect(save).toBeDisabled();
+    expect(state.groupWrites[0].groups[0].rules.map(({ id: _id, ...rule }) => rule)).toEqual([
+      ...names.map((rule) => ({ address: "192.0.2.1", type: "domain", rule, enable: true })),
+      { address: "192.0.2.2", type: "domain", rule: "broken.example", enable: true },
+    ]);
+    expect(state.diskGroups[0].rules).toEqual(state.groupWrites[0].groups[0].rules);
+    expect(writesToRouting(state)).toEqual([]);
+    expect(state.unexpected).toEqual([]);
+  });
+}
 
 test("hosts URL preview and Add remain a draft until the explicit Save button", async ({
   page,

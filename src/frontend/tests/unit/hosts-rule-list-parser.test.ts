@@ -1,5 +1,5 @@
-import { test } from "bun:test";
 import assert from "node:assert/strict";
+import { test } from "bun:test";
 
 import {
   buildImportedRules,
@@ -238,6 +238,70 @@ test("Hosts preview remains bounded while later rules and errors are still parse
   assert.equal(long.lines[0].text.length, RULE_LIST_TEXT_LIMIT);
   assert(long.lines[0].text.endsWith("…"));
   assert.equal(long.error?.line, 1);
+});
+
+test("Hosts errors retain source locations at both sides of the preview row limit", () => {
+  for (const validLines of [499, 500]) {
+    const text = [
+      ...Array.from({ length: validLines }, (_, index) => `192.0.2.1 item${index}.example.org`),
+      "192.0.2.999 broken.example",
+    ].join("\n");
+    const session = new RuleListParserSession(undefined, parseHostRuleList);
+    const response = session.handle({ id: 1, type: "parse", version: 1, text, ruleType: "auto" });
+    assert.equal(response.type, "preview");
+    if (response.type !== "preview") throw new Error("Expected preview");
+    assert.equal(response.preview.lines.length, 500);
+    assert.deepEqual(response.preview.error, {
+      message: "Invalid hosts line",
+      line: validLines + 1,
+    });
+    assert.equal(response.preview.stats.INVALID, 1);
+    assert.equal(
+      response.preview.lines.some((line) => line.type === "INVALID"),
+      validLines === 499,
+    );
+    assert.equal(session.handle({ id: 2, type: "apply", version: 1 }).type, "error");
+  }
+});
+
+test("Hosts errors retain source locations when preview text is omitted or truncated", () => {
+  const invalid = "192.0.2.999 broken.example";
+  for (const remaining of [0, invalid.length - 1, invalid.length]) {
+    const comment = `#${"x".repeat(RULE_LIST_TEXT_LIMIT - remaining - 1)}`;
+    const parsed = parseHostRuleList(`${comment}\n${invalid}`, "auto");
+    assert.deepEqual(parsed.error, {
+      message: "Invalid hosts line",
+      line: 2,
+    });
+    assert.equal(
+      parsed.lines.reduce((length, line) => length + line.text.length, 0),
+      RULE_LIST_TEXT_LIMIT,
+    );
+    assert.equal(parsed.stats.INVALID, 1);
+    assert.equal(parsed.totalLines, 2);
+    assert.equal(parsed.lines.length, remaining ? 2 : 1);
+    if (remaining) assert.equal(parsed.lines.at(-1)?.type, "INVALID");
+  }
+});
+
+test("Hosts error source lines are independent of expanded aliases and later errors", () => {
+  const aliases = Array.from({ length: 500 }, (_, index) => `alias${index}.example.org`);
+  const invalid = "192.0.2.999 broken.example";
+  const omitted = parseHostRuleList(`192.0.2.1 ${aliases.join(" ")}\n${invalid}`, "auto");
+  assert.equal(omitted.lines.length, 500);
+  assert.deepEqual(omitted.error, { message: "Invalid hosts line", line: 2 });
+  assert.equal(
+    omitted.lines.some((line) => line.type === "INVALID"),
+    false,
+  );
+
+  const visible = parseHostRuleList(
+    `${invalid}\n192.0.2.1 ${aliases.join(" ")}\n${invalid}`,
+    "auto",
+  );
+  assert.equal(visible.lines.length, 500);
+  assert.deepEqual(visible.error, { message: "Invalid hosts line", line: 1 });
+  assert.equal(visible.stats.INVALID, 2);
 });
 
 test("empty or comments-only imports have no applicable rules", () => {

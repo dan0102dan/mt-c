@@ -12,6 +12,7 @@
   import {
     boundedRuleListLines,
     type ParsedRuleLine,
+    type RuleListPreview,
     type RuleListType,
   } from "../modules/groups/rule-list-parser";
   import type { RuleListParserClient } from "../modules/groups/rule-list-parser-client";
@@ -64,11 +65,12 @@
   let selectedRuleType = $state<RuleListType>("auto");
   let previewScroller = $state<HTMLDivElement>();
   let previewLineHeight = $state(22.8);
-  let previewError = $state<{ message: string; line?: number }>();
+  let previewError = $state<RuleListPreview["error"]>();
   let importError = $state("");
   const errorId = $props.id();
   const hasError = $derived(Boolean(previewError || importError));
-  // Per-line errors are already identified by INVALID rows and their count.
+  // The INVALID counter opens the source line, including errors beyond the
+  // bounded preview. Only errors without a source location need extra text.
   const errorMessage = $derived(
     previewError && !previewError.line ? t(previewError.message) : importError,
   );
@@ -349,6 +351,34 @@
     await tick();
     textAreaRef?.focus();
   }
+
+  async function focusFirstInvalidLine() {
+    const line = previewError?.line;
+    const editor = textAreaRef;
+    if (!open || clearEditorPending || isParsing || isApplying || !line || !editor) return;
+    const requestedVersion = version;
+    isEditing = true;
+    await tick();
+    if (!open || clearEditorPending || requestedVersion !== version || editor !== textAreaRef)
+      return;
+
+    // Preview rows can expand aliases or omit input. Locate the original line
+    // in the retained native buffer without rewriting its value or undo stack.
+    const text = editor.value;
+    let start = 0;
+    for (let sourceLine = 1; sourceLine < line; sourceLine++) {
+      const newline = text.indexOf("\n", start);
+      if (newline === -1) return;
+      start = newline + 1;
+    }
+    const newline = text.indexOf("\n", start);
+    editor.focus({ preventScroll: true });
+    editor.setSelectionRange(start, newline === -1 ? text.length : newline, "backward");
+    const { lineHeight, paddingY } = getTextMetrics();
+    editor.scrollTop =
+      (line - 1) * lineHeight + paddingY / 2 - (editor.clientHeight - lineHeight) / 2;
+    editor.scrollLeft = 0;
+  }
 </script>
 
 <svelte:window onkeydown={handleKeydown} onresize={() => scheduleEditorResize(true)} />
@@ -451,12 +481,25 @@
     {#snippet counts()}
       <div class="counts">
         {#each Object.entries(stats) as [type, count]}
-          <span
-            class="badge count-badge"
-            style="--badge-color: {TYPE_COLORS[type] || 'var(--text-2)'}"
-          >
-            {TYPE_LABELS[type] || type} <span class="count-val">{count}</span>
-          </span>
+          {#if type === "INVALID" && previewError?.line}
+            <button
+              type="button"
+              class="badge count-badge"
+              style="--badge-color: {TYPE_COLORS[type]}"
+              aria-label={`${TYPE_LABELS[type]} ${count}: ${t("Go to first invalid line")}`}
+              title={t("Go to first invalid line")}
+              onclick={focusFirstInvalidLine}
+            >
+              {TYPE_LABELS[type]} <span class="count-val">{count}</span>
+            </button>
+          {:else}
+            <span
+              class="badge count-badge"
+              style="--badge-color: {TYPE_COLORS[type] || 'var(--text-2)'}"
+            >
+              {TYPE_LABELS[type] || type} <span class="count-val">{count}</span>
+            </span>
+          {/if}
         {/each}
       </div>
     {/snippet}
@@ -693,6 +736,18 @@
     display: inline-flex;
     align-items: center;
     gap: 0.35rem;
+  }
+
+  button.count-badge {
+    border: 0;
+    font-family: inherit;
+    line-height: inherit;
+    cursor: pointer;
+  }
+
+  button.count-badge:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
 
   .count-val {
