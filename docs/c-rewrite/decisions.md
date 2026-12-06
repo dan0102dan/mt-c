@@ -5195,7 +5195,7 @@ guarantee recovery from arbitrary package corruption or power loss.
 
 ## D-98 — Keep synthetic upgrade versions separate from persisted configuration (2026-12-06)
 
-**Status: accepted for disposable emulator packages at the user's request.**
+**Status: superseded by D-99 for all builds; historical decision.**
 The WebUI upgrade test uses a deliberately high real package/binary version,
 `999.999.999`, followed by failed attempts at `999.999.1000` and
 `999.999.1001`. Saving that number as `configVersion` would reproduce D-36's
@@ -5228,3 +5228,28 @@ document containing `configVersion: 999.999.999`. The browser driver repeats the
 invalid-archive attempt explicitly, requires a new job ID and checks its saved
 error after reload before proceeding to the hook-failure scenario. These checks
 do not claim compatibility with a future production configuration generation.
+
+## D-99 — Version the persisted YAML format independently (2026-12-06)
+
+**Status: accepted at the user's request before release 1.0.0.** The former
+version-on-save rule (D-36/D-98) would write `configVersion: 1.0.0` after a
+normal major-release update, and the unchanged loader would then reject its own
+configuration at the next startup. It also affected unversioned developer builds.
+
+The single production writer constant in `include/magitrickle/version.h` is
+`MT_CONFIG_VERSION = "0.8.8"` (the current compatible format). Application and
+package identity remain `MT_VERSION`. This is a format marker, not an application
+release number: change it only when intentionally changing the YAML format.
+The existing `0.` loader gate, explicit serializer parameter (including tools
+and golden fixtures), file layout, fields and bundled legacy defaults remain
+unchanged. No migration, loader relaxation, or special test-only version override
+is needed. Existing 0.x YAML files are read normally and receive the canonical
+marker on the next save.
+
+All existing production persistence boundaries continue to use the constant.
+Remove the temporary D-98 SDK/Makefile override and emulator CLI option. The
+settings harness now runs the real save path with application version 1.0.0
+without overriding the format version; the YAML roundtrip, compiled-header
+checks (including unattached/999.999.999), and the real guest update/restart
+verify the fixed format marker and preserved data. This does not claim support
+for an incompatible future YAML generation.

@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "magitrickle/yamlio.h"
+#include "magitrickle/version.h"
 
 static mt_err_t load_str(mt_config_t *cfg, const char *doc)
 {
@@ -348,9 +349,10 @@ TEST save_shape_matches_committed_fixture(void)
     ASSERT_STR_EQ(want, out);
     free(out);
 
-    /* A synthetic binary version does not extend the supported YAML version
-     * gate. Disposable upgrade builds must save their source config version. */
-    ASSERT_EQ(MT_OK, mt_config_save_buffer(&cfg, "0.99.0", &out, &out_len));
+    /* The production YAML version is independent of the application version.
+     * A supported old config must roundtrip with the canonical writer version. */
+    ASSERT_EQ(MT_OK, mt_config_save_buffer(&cfg, MT_CONFIG_VERSION, &out, &out_len));
+    ASSERT(strstr(out, "configVersion: 0.8.8\n") == out);
     mt_config_t restored;
     ASSERT_EQ(MT_OK, mt_config_init_defaults(&restored));
     ASSERT_EQ(MT_OK, mt_config_load_buffer(&restored, out, out_len));
@@ -358,7 +360,7 @@ TEST save_shape_matches_committed_fixture(void)
     ASSERT_EQ(1u, restored.groups[0]->n_rules);
     char *again = NULL;
     size_t again_len = 0;
-    ASSERT_EQ(MT_OK, mt_config_save_buffer(&restored, "0.99.0", &again, &again_len));
+    ASSERT_EQ(MT_OK, mt_config_save_buffer(&restored, MT_CONFIG_VERSION, &again, &again_len));
     ASSERT_EQ(out_len, again_len);
     ASSERT_STR_EQ(out, again);
     free(again);

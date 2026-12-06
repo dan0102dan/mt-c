@@ -445,6 +445,9 @@ def run_webui_upgrade(serial, package, baseline_release, log_dir, browser_script
             (log_dir / "update-fixture-requests.json").write_text(json.dumps(fixture.events, indent=2) + "\n")
     check_upgraded_service(serial)
     preserve_upgrade_config(log_dir, preserved)
+    # The actual file must use the same canonical writer version as a normal
+    # release, not the synthetic application version.
+    serial.run("grep -Fx 'configVersion: 0.8.8' /etc/magitrickle/state/config.yaml")
     if not before_hook:
         raise SmokeFailure("browser did not exercise the failing package lifecycle hook")
     recovered = record_daemon_evidence(serial, "current-after-hook-failure", log_dir)

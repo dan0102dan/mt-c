@@ -76,14 +76,12 @@ test identity `999.999.999-1`. The high numeric version is needed by the previou
 WebUI's release discovery and post-restart identity check. The primary production
 artifact is untouched and remains downloadable. The extra build reuses staged
 dependencies with `NO_DEPS=1`, runs only in these two jobs, and is never published.
-The helper's explicit `--config-version` preserves the real production package
-version (`PKG_VERSION` for IPK, `PKG_VERSION_APK` for APK) when saving configuration.
-It rejects a high test identity without a safe `0.x` configuration version before
-building. `MAGITRICKLE_CONFIG_VERSION` passes this through the normal SDK recipe
-to `MT_CONFIG_VERSION`; the default remains `MT_VERSION` for all normal builds.
-Only these two compile-time strings differ. Compiler/runtime flags and the
-production loader's `0.x` validation remain unchanged, and the test never rewrites
-the guest's saved YAML. Build metadata records `effective_config_version`.
+The persisted YAML format version is the same fixed `MT_CONFIG_VERSION` (`0.8.8`)
+used by every production build (D-99). No separate SDK/CI configuration-version
+override is needed. Only the application identity differs. Compiler/runtime
+flags and the production loader's `0.x` validation remain unchanged; the test
+never rewrites the guest's saved YAML and checks its canonical version marker
+after the failing-hook recovery restart.
 
 On fresh flash the harness first proves that `iptables-save`/`iptables-restore`
 are absent, installs the real previous package through the guest package manager,

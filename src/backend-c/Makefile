@@ -21,7 +21,6 @@ CC       := $(CROSS_COMPILE)gcc
 BUILD    ?= $(if $(CROSS_COMPILE),cross-$(patsubst %-,%,$(CROSS_COMPILE)),host)
 BUILDDIR := build/$(BUILD)
 MT_VERSION ?= unattached
-MT_CONFIG_VERSION ?=
 MT_BUILD_TARGET ?=
 MT_PACKAGE_REVISION ?= 1
 
@@ -49,7 +48,6 @@ CFLAGS   ?=
 CFLAGS   += $(CSTD) $(OPT) $(WARNINGS) -Iinclude -MMD -MP \
             -D_POSIX_C_SOURCE=200809L \
             -DMT_VERSION=\"$(MT_VERSION)\" -fno-common \
-            $(if $(MT_CONFIG_VERSION),-DMT_CONFIG_VERSION=\"$(MT_CONFIG_VERSION)\") \
             -DMT_BUILD_TARGET=\"$(MT_BUILD_TARGET)\" -DMT_PACKAGE_REVISION=$(MT_PACKAGE_REVISION) \
             $(if $(filter 1,$(ENTWARE_KN)),-DMT_ENTWARE_KN) \
             $(if $(filter entware,$(PLATFORM)),-DMT_PLATFORM_ENTWARE) \
@@ -549,11 +547,11 @@ static_analysis_cppcheck:
 clean:
 	rm -rf build
 
-# Do not retain stale installed/configuration-version or target metadata.
+# Do not retain stale installed-version or target metadata.
 .PHONY: update-build-info-force
 $(BUILDDIR)/.update-build-info: update-build-info-force
 	@mkdir -p $(dir $@)
-	@printf '%s\n' '$(MT_VERSION)|$(MT_CONFIG_VERSION)|$(MT_BUILD_TARGET)|$(MT_PACKAGE_REVISION)|$(PLATFORM)|$(ENTWARE_KN)' > $@.tmp
+	@printf '%s\n' '$(MT_VERSION)|$(MT_BUILD_TARGET)|$(MT_PACKAGE_REVISION)|$(PLATFORM)|$(ENTWARE_KN)' > $@.tmp
 	@cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@
 
 $(LIB_OBJS) $(MAIN_OBJ): $(BUILDDIR)/.update-build-info

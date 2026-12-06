@@ -167,10 +167,10 @@ startup recovery, authentication, unchanged configuration and restoration.
 The two OpenWrt router-emulator CI targets use a real previous GitHub release
 with an exact firmware/architecture/format match. They install it with the guest
 package manager, then use its actual WebUI to update to current source built by
-the same SDK with a test-only numeric version `999.999.999`. This build explicitly
-keeps the ordinary source version for configuration writes through
-`MT_CONFIG_VERSION`; the normal build default and the YAML loader are unchanged
-(D-98). Normal CI artifacts keep their original version. A disposable HTTPS fixture advertises this candidate;
+the same SDK with a test-only numeric version `999.999.999`. All builds use the
+fixed YAML format version `MT_CONFIG_VERSION` (`0.8.8`), independent of release
+identity; the YAML loader is unchanged (D-99). Normal CI artifacts keep their
+original application version. A disposable HTTPS fixture advertises this candidate;
 production HTTPS, target, size and digest checks remain active. The next fixture
 release has a deliberately invalid archive with a valid digest to exercise the
 real opkg/apk error path, then repeats the failed update with a new job ID. After

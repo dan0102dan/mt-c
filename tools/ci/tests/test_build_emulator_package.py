@@ -242,19 +242,18 @@ class SDKArtifactTests(unittest.TestCase):
 
 
 class SDKVersionTests(unittest.TestCase):
-    def test_high_identity_requires_real_safe_configuration_version(self):
-        for config in (None, "", "999.999.999", "1.0.0", "0.", "0.8 bad",
-                       '0.8"', "0.8$(touch bad)", "0.8\nEXTRA:=1", "0.8/extra"):
-            with self.subTest(config=config), self.assertRaisesRegex(ValueError, "configuration version"):
-                package.version_makefile("999.999.999", "1", config)
+    def test_package_identity_accepts_major_release_and_high_test_version(self):
+        for identity in ("0.8.8", "1.0.0", "999.999.999", "0.8.8_pre20261206120000"):
+            with self.subTest(identity=identity):
+                self.assertEqual(package.version_makefile(identity, "1"),
+                                 f"MAGITRICKLE_VERSION:={identity}\nMAGITRICKLE_RELEASE:=1\n")
         for identity, revision in (("999;echo bad", "1"), ("999.999.999", "1\nEXTRA:=1")):
             with self.subTest(identity=identity, revision=revision), self.assertRaises(ValueError):
-                package.version_makefile(identity, revision, "0.8.8")
+                package.version_makefile(identity, revision)
 
-    def test_real_sdk_recipe_passes_only_an_explicit_config_override(self):
-        # Evaluate the real package recipe and its nested make invocation, so
-        # default builds cannot accidentally receive a high configVersion and
-        # real ~git/IPK and _pre/APK versions survive C/make/shell plumbing.
+    def test_real_sdk_recipe_does_not_override_configuration_version(self):
+        # Exercise the real recipe's nested make invocation. The same fixed
+        # YAML format must be used for ordinary, major and synthetic releases.
         with tempfile.TemporaryDirectory() as directory:
             sdk = Path(directory)
             (sdk / "rules.mk").write_text(
@@ -264,21 +263,36 @@ class SDKVersionTests(unittest.TestCase):
             (sdk / "package.mk").write_text("")
             recipe = (SCRIPT.parent / "openwrt-package/Makefile").read_text()
             (sdk / "Makefile").write_text(recipe + "\nfixture-compile:\n\t$(Build/Compile)\n")
-            for config in (None, "0.8.8", "0.8.8~git20261206120000.abcdef0", "0.8.8_pre20261206120000"):
-                identity = "0.8.8" if config is None else "999.999.999"
-                with self.subTest(config=config):
-                    (sdk / "version.mk").write_text(package.version_makefile(identity, "1", config))
+            for identity in ("0.8.8", "1.0.0", "999.999.999", "0.8.8_pre20261206120000"):
+                with self.subTest(identity=identity):
+                    (sdk / "version.mk").write_text(package.version_makefile(identity, "1"))
                     backend = sdk / f"build/mt-c-{identity}/src/backend-c"
                     backend.mkdir(parents=True, exist_ok=True)
                     (backend / "Makefile").write_text(
-                        "all:\n\t@printf '%s\\n' '$(MT_VERSION)' '$(MT_CONFIG_VERSION)' "
-                        "'$(origin MT_CONFIG_VERSION)' '$(CFLAGS_EXTRA)' '$(LDFLAGS_EXTRA)' > observed\n")
+                        "all:\n\t@printf '%s\\n' '$(MT_VERSION)' '$(origin MT_CONFIG_VERSION)' "
+                        "'$(CFLAGS_EXTRA)' '$(LDFLAGS_EXTRA)' > observed\n")
                     result = subprocess.run(["make", "-s", "fixture-compile", f"TOPDIR={sdk}"],
                                             cwd=sdk, capture_output=True, text=True)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertEqual((backend / "observed").read_text().splitlines(),
-                                     [identity, config or "", "undefined" if config is None else "command line",
-                                      "-Os -fno-common", "-Wl,--gc-sections"])
+                                     [identity, "undefined", "-Os -fno-common", "-Wl,--gc-sections"])
+
+    def test_compiled_configuration_version_is_independent_of_application_identity(self):
+        # Compile the actual production header, including the dev default.
+        include = SCRIPT.parents[2] / "src/backend-c/include"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, binary = root / "version.c", root / "version"
+            source.write_text('#include <stdio.h>\n#include "magitrickle/version.h"\n'
+                              'int main(void) { puts(MT_VERSION); puts(MT_CONFIG_VERSION); }\n')
+            for identity in (None, "0.8.7.6", "1.0.0", "999.999.999"):
+                with self.subTest(identity=identity):
+                    command = ["cc", "-std=c11", "-Wall", "-Werror", "-I", str(include)]
+                    if identity is not None:
+                        command.append(f'-DMT_VERSION="{identity}"')
+                    subprocess.run([*command, str(source), "-o", str(binary)], check=True)
+                    self.assertEqual(subprocess.check_output([str(binary)], text=True).splitlines(),
+                                     [identity or "unattached", "0.8.8"])
 
 
 class HostBuildCleanupTests(unittest.TestCase):
