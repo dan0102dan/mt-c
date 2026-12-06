@@ -17,6 +17,7 @@ Source: `config/config.go`, `config/app.go`, `config.go`
 |---|---|---|---|
 | File location | `<AppStateDir>/config.yaml` (platform table in `constant/path_*.go`) | Gap | IT |
 | configVersion gate | must have prefix `0.` else load fails (`ErrConfigUnsupportedVersion`); missing file = OK (defaults) | Gap | DIFF |
+| Saved configVersion (D-98) | normal builds write `MT_VERSION`, including the historical `unattached` dev default. Disposable upgrade-test builds may explicitly set `MT_CONFIG_VERSION` to the supported source version while reporting a synthetic binary/package version; the load gate is unchanged | YAML roundtrip/rejection and production HTTP/settings save tests | UT+CT |
 | Overlay semantics | every present `app.*` scalar overrides the default; absent = keep default (pointer fields) | Gap | DIFF |
 | Defaults | DNS host `[::]:3553`, upstream `127.0.0.1:53`, remap53/fakePTR/dropAAAA all **enabled** (disable-flags false), maxIdleConns 10, maxConcurrent 100, timeout 5000 ms, HTTP `[::]:8080` enabled, auth disabled, skin `default`, chainPrefix `MT_`, ipset prefix `mt_`, additionalTTL 1 h, IPv4+IPv6 enabled, startMarkTableIndex 0x4D616769, link `[br0]`, showAllInterfaces false, logLevel info | Gap | DIFF |
 | Duration parsing | yaml v2 accepts Go duration strings (`5s`, `1h0m0s`) and bare integers = **nanoseconds**; legacy normalization: dnsProxy.timeout < 1 ms ⇒ treat as ms; additionalTTL < 1 s ⇒ treat as s (empirically verified) | Gap | DIFF |

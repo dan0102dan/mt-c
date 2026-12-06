@@ -4,7 +4,9 @@
 The caller supplies an official SDK acquired by download-openwrt-sdk.sh.
 --prepare-only stages its normal feed dependencies once; subsequent builds
 use NO_DEPS=1 so swapping baseline/candidate does not rebuild the kernel.
-No compiler flags, runtime dependency list or package layout are substituted.
+Only the application identity and optional configuration-writer version strings
+are overridden at compile time. Other compiler/runtime flags, loader validation,
+dependencies and package layout remain those of the production recipe.
 """
 import argparse
 import hashlib
@@ -20,6 +22,19 @@ import tempfile
 
 
 REPO = Path(__file__).resolve().parents[2]
+
+
+def version_makefile(version, revision, config_version=None):
+    """Keep the disposable package identity separate from its real 0.x schema."""
+    if not re.fullmatch(r"[0-9][A-Za-z0-9.+_-]*", version) or not re.fullmatch(r"[0-9]+", revision):
+        raise ValueError("invalid package version/revision")
+    effective = version if config_version is None else config_version
+    if not re.fullmatch(r"0\.[0-9][A-Za-z0-9.+_~\-]*", effective):
+        raise ValueError("effective configuration version must be a safe 0.x value; high test identities require --config-version")
+    contents = f"MAGITRICKLE_VERSION:={version}\nMAGITRICKLE_RELEASE:={revision}\n"
+    if config_version is not None:
+        contents += f"MAGITRICKLE_CONFIG_VERSION:={config_version}\n"
+    return contents
 
 
 def sha256(path):
@@ -153,23 +168,27 @@ def main():
     p.add_argument("--manifest", type=Path)
     p.add_argument("--version", default="0.8.5.3")
     p.add_argument("--revision", default="1")
+    p.add_argument("--config-version", help="real production 0.x version written to saved configuration")
     p.add_argument("--prepare-only", action="store_true")
     a = p.parse_args()
     sdk, source, output = a.sdk.resolve(), a.source.resolve(), a.output.resolve()
     if not (sdk / "Makefile").is_file() or not (sdk / "staging_dir/target-aarch64_cortex-a53_musl").is_dir():
         p.error("expected a verified aarch64_cortex-a53 musl SDK")
-    if not re.fullmatch(r"[0-9][A-Za-z0-9.+_-]*", a.version) or not re.fullmatch(r"[0-9]+", a.revision):
-        p.error("invalid package version/revision")
+    try:
+        versions = version_makefile(a.version, a.revision, a.config_version)
+    except ValueError as error:
+        p.error(str(error))
     if not a.prepare_only and (a.frontend is None or not (a.frontend / "index.html").is_file()):
         p.error("--frontend must contain the same built index.html for both variants")
     output.mkdir(parents=True, exist_ok=True)
     env = {k: v for k, v in os.environ.items() if not k.startswith("PKG_") and k not in
-           ("PLATFORM", "TARGET", "CROSS_COMPILE", "SYSROOT", "STAGING_DIR", "MAKEFLAGS", "MFLAGS", "MAKEOVERRIDES")}
+           ("PLATFORM", "TARGET", "CROSS_COMPILE", "SYSROOT", "STAGING_DIR", "MAKEFLAGS", "MFLAGS", "MAKEOVERRIDES",
+            "MT_CONFIG_VERSION", "MAGITRICKLE_CONFIG_VERSION")}
     env["FORCE_UNSAFE_CONFIGURE"] = "1"
     package = sdk / "package/net/mt-c"
     package.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(REPO / "tools/ci/openwrt-package/Makefile", package / "Makefile")
-    (package / "version.mk").write_text(f"MAGITRICKLE_VERSION:={a.version}\nMAGITRICKLE_RELEASE:={a.revision}\n")
+    (package / "version.mk").write_text(versions)
     cjson = sdk / "package/libs/libcjson"
     cjson.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(REPO / "tools/ci/openwrt-package-libcjson/Makefile", cjson / "Makefile")
@@ -211,6 +230,8 @@ def main():
                     package=published.name, sdk_package=artifact.name, package_sha256=sha256(artifact), binary_sha256=sha256(binary),
                     package_binary_sha256=hashlib.sha256(payload).hexdigest(),
                     sdk=str(sdk), version=a.version, revision=a.revision,
+                    config_version_override=a.config_version,
+                    effective_config_version=a.config_version if a.config_version is not None else a.version,
                     recipe_sha256=sha256(package / "Makefile"), source_archive_sha256=sha256(archive),
                     download_archive_sha256=sha256(cached_archive),
                     feeds_conf=(sdk / "feeds.conf").read_text(),

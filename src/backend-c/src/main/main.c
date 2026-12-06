@@ -283,7 +283,7 @@ static void auto_update_done(void *ud, mt_id_t id, mt_err_t err, bool changed)
     if (err == MT_ERR_CANCELED || err == MT_ERR_STATE || err == MT_ERR_NOENT) { return; }
     if (err != MT_OK) { MT_ERROR("failed to sync subscription: %s", mt_err_str(err)); }
     if (changed) {
-        mt_err_t serr = mt_app_save_config(d->app, d->config_path, MT_VERSION);
+        mt_err_t serr = mt_app_save_config(d->app, d->config_path, MT_CONFIG_VERSION);
         if (serr != MT_OK) { MT_ERROR("failed to save config file: %s", mt_err_str(serr)); }
     }
 }
@@ -642,7 +642,7 @@ static mt_err_t daemon_apply_live_settings(mt_app_config_t *next, void *userdata
     if (toggle_web && !persisted.app.http_web.host.port) {
         persisted.app.http_web.host.port = next->http_web.host.port;
     }
-    err = mt_config_save_file(&persisted, MT_VERSION, d->config_path);
+    err = mt_config_save_file(&persisted, MT_CONFIG_VERSION, d->config_path);
     if (err != MT_OK) { mt_httpd_destroy(new_web); return err; }
     char *previous_log_level = d->cfg->app.log_level;
     mt_settings_overlay_live(&d->cfg->app, next);
@@ -896,7 +896,7 @@ static mt_err_t daemon_start(struct daemon *d, mt_config_t *cfg, const char *con
         MT_ERROR("failed to enable scoped DNS remap: %s", mt_err_str(err));
         return err != MT_OK ? err : MT_ERR_SYS;
     }
-    if (mt_kn_policy_service_create(d->loop, d->app, config_path, MT_VERSION, NULL, &d->policy_service) != MT_OK) {
+    if (mt_kn_policy_service_create(d->loop, d->app, config_path, MT_CONFIG_VERSION, NULL, &d->policy_service) != MT_OK) {
         MT_ERROR("failed to create Keenetic policy service");
         return err != MT_OK ? err : MT_ERR_SYS;
     }
@@ -961,7 +961,7 @@ static mt_err_t daemon_start(struct daemon *d, mt_config_t *cfg, const char *con
     d->groups_ctx = (mt_groups_ctx_t){
         .app = d->app,
         .config_path = config_path,
-        .config_version = MT_VERSION,
+        .config_version = MT_CONFIG_VERSION,
     };
     d->system_ctx = (mt_system_ctx_t){
         .app = d->app,
@@ -969,13 +969,13 @@ static mt_err_t daemon_start(struct daemon *d, mt_config_t *cfg, const char *con
         .query_log = d->query_log,
         .dns_clients = d->dns_clients,
         .config_path = config_path,
-        .config_version = MT_VERSION,
+        .config_version = MT_CONFIG_VERSION,
     };
     d->subs_ctx = (mt_subs_ctx_t){
         .app = d->app,
         .fetcher = d->fetcher,
         .config_path = config_path,
-        .config_version = MT_VERSION,
+        .config_version = MT_CONFIG_VERSION,
     };
     d->auth_ctx = (mt_auth_ctx_t){
         .enabled = auth_enabled_fn,
@@ -1087,7 +1087,7 @@ static mt_err_t daemon_start_recovery(struct daemon *d, mt_config_t *cfg,
     if (err != MT_OK) { return err; }
     mt_settings_attach_loop(settings, d->loop);
     d->system_ctx = (mt_system_ctx_t){
-        .settings = settings, .config_path = config_path, .config_version = MT_VERSION,
+        .settings = settings, .config_path = config_path, .config_version = MT_CONFIG_VERSION,
     };
     d->auth_ctx = (mt_auth_ctx_t){.enabled = auth_enabled_fn, .state_dir = auth_state_dir_fn, .ud = cfg};
     d->static_ctx = (mt_static_ctx_t){.skins_dir = MT_APP_SHARE_DIR "/skins", .skin_name = static_skin_fn, .ud = cfg};
@@ -1160,7 +1160,7 @@ static mt_err_t daemon_apply_settings(struct daemon *d, mt_config_t *cfg,
     const char *stage = "stop previous routing";
     cfg->app = next;
     if (err == MT_OK) { err = daemon_start(d, cfg, path, settings, cache, &upstream, NULL); stage = d->failure_stage; }
-    if (err == MT_OK) { stage = "save configuration file"; err = mt_config_save_file(cfg, MT_VERSION, path); }
+    if (err == MT_OK) { stage = "save configuration file"; err = mt_config_save_file(cfg, MT_CONFIG_VERSION, path); }
     if (err == MT_OK) {
         mt_app_config_clear(&previous);
         mt_settings_finish(settings, NULL, false);

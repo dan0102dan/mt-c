@@ -80,7 +80,11 @@ try {
   await page.goto(router.href, { waitUntil: "domcontentloaded" });
   const previous = await info();
   assert.equal(previous.can_install, true, previous.reason);
-  assert.notEqual(previous.installed_version, "0.999.0", "start with the actual previous release");
+  assert.notEqual(
+    previous.installed_version,
+    "999.999.999",
+    "start with the actual previous release",
+  );
   let popup = await openPopup(page);
   await expect(popup.getByRole("button", { name: "Update", exact: true })).toBeEnabled();
   await record("before-update");
@@ -98,7 +102,7 @@ try {
         message: "the real package manager installs the new router binary",
       },
     )
-    .toEqual({ version: "0.999.0", revision: 1 });
+    .toEqual({ version: "999.999.999", revision: 1 });
   await expect(popup.getByRole("button", { name: "Up to date", exact: true })).toBeDisabled({
     timeout: 60000,
   });
@@ -124,7 +128,7 @@ try {
 
   const failed = await status();
   const diagnostics = failed.output;
-  assert.equal(failed.target_version, "0.999.1");
+  assert.equal(failed.target_version, "999.999.1000");
   assert.ok(failed.error, "a failed package manager supplies an error summary");
   assert.ok(
     typeof diagnostics === "string" && diagnostics.trim(),
@@ -132,7 +136,7 @@ try {
   );
   assert.ok(failed.exit_code !== undefined && failed.exit_code > 0);
   assert.ok(new TextEncoder().encode(diagnostics).length <= 8192);
-  assert.equal((await info()).installed_version, "0.999.0");
+  assert.equal((await info()).installed_version, "999.999.999");
   await expect(popup.getByRole("alert")).toContainText(diagnostics.trim(), { timeout: 15000 });
   await expect(popup.getByRole("button", { name: "Up to date", exact: true })).toHaveCount(0);
   assert.equal(await popup.locator(".update-output").textContent(), diagnostics);
@@ -147,6 +151,66 @@ try {
   assert.equal(restored.exit_code, failed.exit_code);
   assert.equal(restored.output, failed.output);
   await record("failure-after-reload");
+
+  // Publishing the same failure again also lets the host check that the
+  // preceding attempt removed its temporary package before this explicit retry.
+  const retryScenario = await fetch(new URL("/scenario/failure", fixture), { method: "POST" });
+  assert.equal(retryScenario.status, 200);
+  await expect(popup.getByRole("button", { name: "Update", exact: true })).toBeEnabled();
+  const [acceptedRetry] = await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        response.url() === new URL("/api/v1/system/update/install", router).href,
+    ),
+    popup.getByRole("button", { name: "Update", exact: true }).click(),
+  ]);
+  assert.equal(acceptedRetry.status(), 202);
+  const retryAck = parseStatus(await acceptedRetry.json());
+  assert.equal(retryAck.stage, "queued");
+  assert.ok(retryAck.job_id);
+  assert.notEqual(retryAck.job_id, restored.job_id, "the explicit retry reserves a new job");
+  await expect
+    .poll(
+      async () => {
+        const current = await status().catch(() => null);
+        return {
+          stage: current?.stage,
+          target: current?.target_version,
+          jobId: current?.job_id,
+        };
+      },
+      {
+        timeout: 180000,
+        intervals: [500, 1000, 2000],
+        message: "an explicit retry produces a new persistent package-manager failure",
+      },
+    )
+    .toEqual({ stage: "failed", target: "999.999.1000", jobId: retryAck.job_id });
+  const retried = await status();
+  const retryOutput = retried.output;
+  assert.ok(retried.error);
+  assert.ok(typeof retryOutput === "string" && retryOutput.trim());
+  assert.ok(retried.exit_code !== undefined && retried.exit_code > 0);
+  assert.ok(new TextEncoder().encode(retryOutput).length <= 8192);
+  assert.equal((await info()).installed_version, "999.999.999");
+  await expect(popup.getByRole("alert")).toContainText(retryOutput.trim(), { timeout: 15000 });
+  await expect(popup.getByRole("alert")).toContainText(`Exit code: ${retried.exit_code}`);
+  await expect(popup.getByRole("button", { name: "Up to date", exact: true })).toHaveCount(0);
+  assert.equal(await popup.locator(".update-output").textContent(), retryOutput);
+  await record("invalid-retry-failed");
+
+  await page.reload({ waitUntil: "domcontentloaded" });
+  popup = await openPopup(page);
+  await expect(popup.getByRole("alert")).toContainText(retryOutput.trim());
+  await expect(popup.getByRole("alert")).toContainText(`Exit code: ${retried.exit_code}`);
+  await expect(popup.getByRole("button", { name: "Up to date", exact: true })).toHaveCount(0);
+  const restoredRetry = await status();
+  assert.equal(restoredRetry.job_id, retried.job_id);
+  assert.equal(restoredRetry.error, retried.error);
+  assert.equal(restoredRetry.exit_code, retried.exit_code);
+  assert.equal(restoredRetry.output, retryOutput);
+  await record("invalid-retry-after-reload");
 
   // The next valid archive fails its actual pre-install hook after stopping
   // the daemon. The detached installer must bring HTTP back without help.
@@ -168,16 +232,20 @@ try {
         message: "HTTP recovers and reports the actual failed package hook",
       },
     )
-    .toEqual({ stage: "failed", target: "0.999.2" });
+    .toEqual({ stage: "failed", target: "999.999.1001" });
   const hookFailure = await status();
   const hookOutput = hookFailure.output;
   const marker = "MT_CI_UPGRADE_HOOK_FAILURE <script>window.mtciUnsafe=true</script>";
-  assert.notEqual(hookFailure.job_id, restored.job_id, "the new attempt replaces the old result");
+  assert.notEqual(
+    hookFailure.job_id,
+    restoredRetry.job_id,
+    "the new attempt replaces the old result",
+  );
   assert.ok(hookFailure.error);
   assert.ok(typeof hookOutput === "string" && hookOutput.includes(marker));
   assert.ok(hookFailure.exit_code !== undefined && hookFailure.exit_code > 0);
   assert.ok(new TextEncoder().encode(hookOutput).length <= 8192);
-  assert.equal((await info()).installed_version, "0.999.0");
+  assert.equal((await info()).installed_version, "999.999.999");
   await expect(popup.getByRole("alert")).toContainText(marker, { timeout: 15000 });
   await expect(popup.getByRole("alert")).toContainText(`Exit code: ${hookFailure.exit_code}`);
   await expect(popup.getByRole("button", { name: "Up to date", exact: true })).toHaveCount(0);

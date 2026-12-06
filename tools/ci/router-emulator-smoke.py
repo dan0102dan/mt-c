@@ -373,6 +373,34 @@ def record_daemon_evidence(serial, phase, log_dir):
     return record
 
 
+def check_update_package_cleanup(serial, phase, log_dir):
+    """Observe guest downloads without deleting anything on the updater's behalf."""
+    command = ('for mtci_path in /tmp/mt-c-update-*; do '
+               'if test -e "$mtci_path" || test -L "$mtci_path"; then '
+               "printf 'MTCI_UPDATE_LEFTOVER %s\\n' \"$mtci_path\"; fi; done; "
+               "printf 'MTCI_UPDATE_CLEANUP_DONE\\n'")
+    # A restarted daemon can answer before the detached installer exits. Give
+    # its EXIT trap a bounded chance to finish before recording a real leak.
+    deadline = time.monotonic() + 10
+    while True:
+        serial.run(command, timeout=20)
+        if not re.search(rb"(?:^|\n)MTCI_UPDATE_CLEANUP_DONE\r?\n", serial.recent):
+            raise SmokeFailure("guest did not confirm the update download directory scan")
+        leftovers = [path.decode() for path in re.findall(
+            rb"^MTCI_UPDATE_LEFTOVER ([^\r\n]+)\r?$", serial.recent, re.MULTILINE)]
+        if not leftovers or time.monotonic() >= deadline:
+            break
+        time.sleep(0.2)
+    record = dict(phase=phase, leftovers=leftovers)
+    evidence = log_dir / "update-package-cleanup.json"
+    entries = json.loads(evidence.read_text()) if evidence.exists() else []
+    entries.append(record)
+    evidence.write_text(json.dumps(entries, indent=2) + "\n")
+    if leftovers:
+        raise SmokeFailure(f"update left downloaded packages or directories after {phase}: {leftovers}")
+    print(f"PASS: no /tmp/mt-c-update-* remains after {phase}", flush=True)
+
+
 def run_webui_upgrade(serial, package, baseline_release, log_dir, browser_script,
                       hook_failure_package=None):
     if hook_failure_package is None:
@@ -396,7 +424,9 @@ def run_webui_upgrade(serial, package, baseline_release, log_dir, browser_script
         before_hook.update(record_daemon_evidence(serial, "current-before-hook-failure", log_dir))
 
     fixture = GitHubFixture(package, release["suffix"], log_dir.parent / "update-fixture",
-                            hook_failure_package, before_hook_failure=record_before_hook)
+                            hook_failure_package, before_hook_failure=record_before_hook,
+                            before_scenario_change=lambda previous, _next: check_update_package_cleanup(
+                                serial, previous, log_dir))
     # Test CA and host mapping exist only in the disposable guest. The browser
     # overrides only GitHub discovery; every router API and package operation is real.
     with fixture.serve():
@@ -409,6 +439,7 @@ def run_webui_upgrade(serial, package, baseline_release, log_dir, browser_script
                 subprocess.run(command, cwd=browser_script.parents[2], stdout=log,
                                stderr=subprocess.STDOUT, timeout=900, check=True)
             fixture.require_backend_downloads()
+            check_update_package_cleanup(serial, "hook-failure", log_dir)
         finally:
             fixture.restore_guest(serial)
             (log_dir / "update-fixture-requests.json").write_text(json.dumps(fixture.events, indent=2) + "\n")

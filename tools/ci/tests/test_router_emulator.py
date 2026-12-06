@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import tempfile
 import unittest
@@ -121,6 +122,41 @@ class RouterEmulatorTest(unittest.TestCase):
         serial.recent = b"printf 'MTCI_DAEMON_RECORD pid=%s bytes=%s sha256=%s\\n' ...\r\n"
         with self.assertRaisesRegex(smoke.SmokeFailure, "unambiguous"):
             smoke.record_daemon_evidence(serial, "current", self.directory)
+
+    def test_download_cleanup_observes_real_files_directories_and_dangling_links(self):
+        guest_tmp = self.directory / "guest-tmp"
+        guest_tmp.mkdir()
+        serial = MagicMock()
+
+        def scan(command, **_kwargs):
+            # Execute the guest shell scan in an isolated host directory. The
+            # scanner must report leaks, never erase them to make itself pass.
+            command = command.replace("/tmp/mt-c-update-*", shlex.quote(str(guest_tmp)) + "/mt-c-update-*")
+            result = subprocess.run(["sh", "-c", command], capture_output=True, check=True)
+            serial.recent = command.encode() + b"\r\n" + result.stdout
+
+        serial.run.side_effect = scan
+        smoke.check_update_package_cleanup(serial, "success", self.directory)
+        leaks = [guest_tmp / ("mt-c-update-" + suffix) for suffix in ("dir", "file", "symlink")]
+        leaks[0].mkdir()
+        (leaks[0] / "package.apk").write_bytes(b"downloaded package")
+        leaks[1].write_bytes(b"unexpected download file")
+        leaks[2].symlink_to(guest_tmp / "missing-target")
+        with patch.object(smoke.time, "monotonic", side_effect=[0, 11]), \
+                self.assertRaisesRegex(smoke.SmokeFailure, "left downloaded packages"):
+            smoke.check_update_package_cleanup(serial, "failure", self.directory)
+        records = json.loads((self.directory / "update-package-cleanup.json").read_text())
+        self.assertEqual(records[0], dict(phase="success", leftovers=[]))
+        self.assertEqual(records[1], dict(phase="failure", leftovers=sorted(map(str, leaks))))
+        self.assertEqual((leaks[0] / "package.apk").read_bytes(), b"downloaded package")
+        self.assertTrue(leaks[1].exists())
+        self.assertTrue(leaks[2].is_symlink())
+
+    def test_download_cleanup_cannot_pass_from_terminal_echo_alone(self):
+        serial = MagicMock()
+        serial.recent = b"printf 'MTCI_UPDATE_CLEANUP_DONE\\n'\r\n"
+        with self.assertRaisesRegex(smoke.SmokeFailure, "did not confirm"):
+            smoke.check_update_package_cleanup(serial, "success", self.directory)
 
     def test_webui_failure_cannot_fall_back_to_cli_install(self):
         with self.assertRaisesRegex(smoke.SmokeFailure, "real WebUI upgrade failed"):

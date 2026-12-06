@@ -12,9 +12,12 @@
 #include "fake_iptables.h"
 #include "fake_ipset_nl.h"
 
-/* Keep persisted fixtures reloadable in unversioned native builds (D-36). */
+/* Exercise the disposable upgrade build's version split (D-98). The actual
+ * daemon save paths must remain reloadable despite the high binary version. */
 #undef MT_VERSION
-#define MT_VERSION "0.99.0"
+#define MT_VERSION "999.999.999"
+#undef MT_CONFIG_VERSION
+#define MT_CONFIG_VERSION "0.99.0"
 
 int mt_settings_test_main(int argc, char **argv);
 #define main mt_settings_test_main
@@ -514,7 +517,7 @@ static harness_t *harness_start_config(uint16_t upstream, bool enabled_group, bo
     }
     snprintf(h->path, sizeof(h->path), "/tmp/mt-settings-test-XXXXXX");
     int fd = mkstemp(h->path); if (fd < 0) { goto fail; } close(fd);
-    if (mt_config_save_file(&h->config, MT_VERSION, h->path) != MT_OK) { goto fail; }
+    if (mt_config_save_file(&h->config, MT_CONFIG_VERSION, h->path) != MT_OK) { goto fail; }
     h->settings = mt_settings_create(&h->config); h->cache = mt_cache_create(0);
     if (!h->settings || !h->cache) { goto fail; }
     mt_err_t start = daemon_start_initial(&h->daemon, &h->config, h->path, h->settings, h->cache);
@@ -675,6 +678,24 @@ TEST dns_stub_retries_cross_protocol_port_collision_without_leaking_sockets(void
     ASSERT_EQ(1, udp_result); ASSERT_EQ(12, udp_answer);
     ASSERT_EQ(1, tcp_result); ASSERT_EQ(12, tcp_answer);
     PASS();
+}
+
+TEST synthetic_binary_version_keeps_http_saved_configuration_reloadable(void)
+{
+    dns_stub_t stub; ASSERT(stub_start(&stub, 12)); harness_t *h = harness_start(stub.port, true); ASSERT(h);
+    cJSON *response = NULL;
+    ASSERT_EQ(200, request(h->daemon.ports.http, "POST", "/api/v1/system/config/save", NULL, &response));
+    cJSON_Delete(response);
+    char *saved = read_file(h->path); ASSERT(saved);
+    ASSERT(strstr(saved, "configVersion: 0.99.0\n") == saved);
+    ASSERT(strstr(saved, "999.999.999") == NULL);
+    free(saved);
+    mt_config_t restored; ASSERT_EQ(MT_OK, mt_config_init_defaults(&restored));
+    ASSERT_EQ(MT_OK, mt_config_load_file(&restored, h->path));
+    ASSERT_EQ((size_t)1, restored.n_groups);
+    ASSERT_STR_EQ("Keep", restored.groups[0]->name);
+    mt_config_clear(&restored);
+    harness_stop(h); stub_stop(&stub); PASS();
 }
 
 TEST projection_is_strict_and_preserves_hidden_settings(void)
@@ -1593,6 +1614,7 @@ int main(int argc, char **argv)
     GREATEST_MAIN_BEGIN();
     mt_sub_fetch_global_init();
     RUN_TEST(dns_stub_retries_cross_protocol_port_collision_without_leaking_sockets);
+    RUN_TEST(synthetic_binary_version_keeps_http_saved_configuration_reloadable);
     RUN_TEST(projection_is_strict_and_preserves_hidden_settings);
     RUN_TEST(dns_transport_projection_accepts_legacy_clients_without_resetting_mode);
     RUN_TEST(dns_transport_projection_rejects_invalid_fields);

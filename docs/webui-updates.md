@@ -86,9 +86,15 @@ Do not replace the firmware's `/bin/sh` as a workaround.
 
 `<state-dir>/update/lock` keeps its existing `flock` serialization path, including
 an upgrade launched by an older updater. Obsolete `request.json`, `status.json`,
-`install.log` and backup files are not used. `/tmp/mt-c-update-*` contains only
-the verified package until the system command finishes. Old binaries omitted
-from a new package are removed by the package manager.
+`install.log` and backup files are not used. `/tmp/mt-c-update-*` holds one private
+package while it downloads and installs. Before handoff, every preparation
+failure or graceful shutdown removes the partial/verified package and its
+directory. After handoff, the shell's exit cleanup removes both after success,
+package-manager failure or restart failure. Repeated failed Update attempts do
+not keep old IPK/APK files; only the bounded last result described above remains.
+Forced termination before handoff or of the installer itself, or power loss,
+can prevent that cleanup; there is no automatic scavenger for those leftovers.
+Old binaries omitted from a new package are removed by the package manager.
 
 WebUI retains only its expected version/revision in **per-tab session storage**,
 not errors or an installation log. After restart, it waits for the installer lock
@@ -142,7 +148,9 @@ manager/init scripts to verify parent process-group death, inherited-fd isolatio
 exclusive locking, bounded diagnostic capture, restart failures, cleanup and no
 restart of a live daemon on manager failure. A stopped daemon receives one
 best-effort start without losing the original failure code. They never install
-a real package. Separate
+a real package. Repeated install/restart failures reuse one result directory and
+assert that each package, download directory and temporary result/output file is
+gone, while the saved job and output contain only the newest attempt. Separate
 Entware/OpenWrt variants verify platform-specific shell
 selection. The Entware variant rejects the firmware `/bin/sh` path and tests
 both an unavailable shell during capability checks and its disappearance before
@@ -159,19 +167,24 @@ startup recovery, authentication, unchanged configuration and restoration.
 The two OpenWrt router-emulator CI targets use a real previous GitHub release
 with an exact firmware/architecture/format match. They install it with the guest
 package manager, then use its actual WebUI to update to current source built by
-the same SDK with a test-only numeric version `0.999.0`. The leading `0.` keeps
-configuration save/reload inside the supported schema family. Normal CI artifacts keep
-their original version. A disposable HTTPS fixture advertises this candidate;
+the same SDK with a test-only numeric version `999.999.999`. This build explicitly
+keeps the ordinary source version for configuration writes through
+`MT_CONFIG_VERSION`; the normal build default and the YAML loader are unchanged
+(D-98). Normal CI artifacts keep their original version. A disposable HTTPS fixture advertises this candidate;
 production HTTPS, target, size and digest checks remain active. The next fixture
 release has a deliberately invalid archive with a valid digest to exercise the
-real opkg/apk error path. A further valid test package fails in its install
+real opkg/apk error path, then repeats the failed update with a new job ID. After
+each completed attempt, a guest filesystem check requires the downloaded package
+and its private directory to be gone; the harness does not delete them. A further
+valid test package fails in its install
 hooks after stopping the daemon, proving that the installer itself restores
 administrative access and retains the hook error. APK continues after a failed
 pre-upgrade hook, so its fixture also fails the post-upgrade hook and preserves
 the candidate's payload bytes; it does not assert package-database rollback.
-The guest also tests a
-missing `iptables-save`, recovery access and restoration, then runs the existing
-IPv4/IPv6 routing checks. See
+Only inside the disposable guest, a separate fault-injection test temporarily
+hides `iptables-save` to reproduce command-not-found startup failure. It checks
+administrative access, restores the command, and then runs the existing IPv4/IPv6
+routing checks. Normal package updates do not perform this fault injection. See
 [router emulator runtime](c-rewrite/router-emulator-runtime.md).
 
 The OpenWrt emulators exercise their real package and service managers; they do

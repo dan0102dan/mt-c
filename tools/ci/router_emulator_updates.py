@@ -28,12 +28,11 @@ import urllib.request
 REPOSITORY = "dan0102dan/mt-c"
 RELEASE_API = f"https://api.github.com/repos/{REPOSITORY}/releases?per_page=100"
 DOWNLOAD_ROOT = f"https://github.com/{REPOSITORY}/releases/download/"
-# Saving configuration writes the running application version. Keep the
-# disposable build inside the production loader's supported 0.x schema.
-# test_yamlio.c exercises actual save/load round trips for these three values.
-TEST_VERSION = "0.999.0"
-FAILURE_VERSION = "0.999.1"
-HOOK_FAILURE_VERSION = "0.999.2"
+# The SDK build keeps the real configuration-writer version separately;
+# these deliberately high values identify only disposable update packages.
+TEST_VERSION = "999.999.999"
+FAILURE_VERSION = "999.999.1000"
+HOOK_FAILURE_VERSION = "999.999.1001"
 BROKEN_PACKAGE = b"mt-c emulator fixture: intentionally invalid package archive\n"
 
 
@@ -151,13 +150,14 @@ class GitHubFixture:
     """Host-only HTTPS endpoint and loopback control for the browser test."""
 
     def __init__(self, package, suffix, directory, hook_failure_package=None,
-                 before_hook_failure=None):
+                 before_hook_failure=None, before_scenario_change=None):
         self.package = Path(package)
         self.suffix = suffix
         self.directory = Path(directory)
         self.directory.mkdir(parents=True, exist_ok=True)
         self.hook_failure_package = Path(hook_failure_package) if hook_failure_package else None
         self.before_hook_failure = before_hook_failure
+        self.before_scenario_change = before_scenario_change
         self.scenario = "success"
         self.events = []
         self.lock = threading.Lock()
@@ -258,12 +258,14 @@ class GitHubFixture:
                 scenario = self.path.removeprefix("/scenario/")
                 if (transport == "http" and self.path.startswith("/scenario/") and
                         scenario in fixture.scenarios() and scenario != "success"):
-                    if scenario == "hook-failure" and fixture.before_hook_failure:
-                        try:
+                    try:
+                        if fixture.before_scenario_change:
+                            fixture.before_scenario_change(fixture.scenario, scenario)
+                        if scenario == "hook-failure" and fixture.before_hook_failure:
                             fixture.before_hook_failure()
-                        except Exception as error:
-                            self.send_payload(json.dumps({"error": str(error)}).encode(), status=500)
-                            return
+                    except Exception as error:
+                        self.send_payload(json.dumps({"error": str(error)}).encode(), status=500)
+                        return
                     fixture.scenario = scenario
                     self.send_payload(json.dumps({"scenario": scenario}).encode())
                     return
@@ -311,7 +313,7 @@ class GitHubFixture:
                    timeout=20)
         serial.run("cat /tmp/mtci-update-ca.pem >> /etc/ssl/certs/ca-certificates.crt")
         serial.run(f"curl --silent --show-error --fail --connect-timeout 5 --max-time 10 '{RELEASE_API}' "
-                   "| grep -q '0.999.0'", timeout=20)
+                   f"| grep -q '{TEST_VERSION}'", timeout=20)
 
     def restore_guest(self, serial):
         serial.run("nft delete table ip mtci_github; "

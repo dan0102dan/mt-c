@@ -5192,3 +5192,39 @@ Settings tests inject initial `MT_ERR_NOENT`, check authenticated administration
 and failure status without a saved attempt, then recover DNS/routing through an
 identical General PUT. These tests do not establish physical-router behavior or
 guarantee recovery from arbitrary package corruption or power loss.
+
+## D-98 — Keep synthetic upgrade versions separate from persisted configuration (2026-12-06)
+
+**Status: accepted for disposable emulator packages at the user's request.**
+The WebUI upgrade test uses a deliberately high real package/binary version,
+`999.999.999`, followed by failed attempts at `999.999.1000` and
+`999.999.1001`. Saving that number as `configVersion` would reproduce D-36's
+documented reload failure: the production YAML loader accepts only the `0.`
+generation. Weakening that gate or rewriting the guest's configuration between
+attempts would conceal the failure being tested.
+
+`MT_CONFIG_VERSION` therefore defaults to the `MT_VERSION` macro itself. Only
+an explicitly supplied backend Makefile value emits a separate compiler define;
+the effective input also participates in the incremental build stamp. Production
+and ordinary development builds keep their existing version-on-save behavior,
+including the historical `unattached` development default. This does not define
+a new configuration format or authorize loading unsupported generations.
+
+The daemon passes `MT_CONFIG_VERSION` at its existing persistence boundaries:
+subscription sync, General settings, API model/system contexts, administrative
+recovery and Keenetic policy saves. CLI/startup reporting, installed-version API
+metadata, release comparisons and package identity continue to use `MT_VERSION`.
+The YAML serializer's explicit version parameter and the loader are unchanged.
+The emulator's SDK helper explicitly supplies the original package-safe source
+version through `MAGITRICKLE_CONFIG_VERSION`/`MT_CONFIG_VERSION` and records it in
+build metadata. The test candidate is compiled from the current source with the
+high binary version; it is not a relabeled production executable.
+
+The settings harness compiles the real daemon lifecycle with binary version
+`999.999.999` and configuration version `0.99.0`. Its HTTP configuration save and
+existing live/restart/recovery persistence tests must produce reloadable YAML.
+YAML coverage separately verifies a supported-version roundtrip and rejects a
+document containing `configVersion: 999.999.999`. The browser driver repeats the
+invalid-archive attempt explicitly, requires a new job ID and checks its saved
+error after reload before proceeding to the hook-failure scenario. These checks
+do not claim compatibility with a future production configuration generation.

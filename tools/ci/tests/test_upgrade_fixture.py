@@ -145,7 +145,7 @@ class UpgradeFixtureTest(unittest.TestCase):
                 source, result = parts(package), parts(output)
                 self.assertEqual(source["data.tar.gz"], result["data.tar.gz"])
                 control = unpack_tar(result["control.tar.gz"])
-                self.assertIn(b"Version: 0.999.2-1\n", control["control"][1])
+                self.assertIn(b"Version: 999.999.1001-1\n", control["control"][1])
                 self.assertIn(b"Installed-Size: 1000\n", control["control"][1])
                 self.assertIn(b"Depends: libc, libcurl4 (>= 8.0)\n", control["control"][1])
                 self.assertEqual(control["preinst"][1], fixture.HOOK_SCRIPT)
@@ -240,7 +240,7 @@ class UpgradeFixtureTest(unittest.TestCase):
         package = self.directory / "candidate.apk"
         package.write_bytes(b"original candidate APK")
         output = self.directory / "hook-failure.apk"
-        metadata = {"info": {"name": "mt-c", "version": "0.999.0-r1", "arch": "aarch64_cortex-a53",
+        metadata = {"info": {"name": "mt-c", "version": "999.999.999-r1", "arch": "aarch64_cortex-a53",
                              "depends": ["libc", "iptables-nft"], "provides": ["mt-c-any"]},
                     "paths": [], "scripts": {"post-upgrade": HOOK.decode(), "pre-deinstall": "keep this"}}
 
@@ -248,7 +248,7 @@ class UpgradeFixtureTest(unittest.TestCase):
             if args[0] == "adbdump":
                 return json.dumps(metadata)
             if args[0] == "version":
-                self.assertEqual(args, ("version", "-t", "0.999.2-r1", "0.999.0-r1"))
+                self.assertEqual(args, ("version", "-t", "999.999.1001-r1", "999.999.999-r1"))
                 return ">\n"
             if args[0] == "extract":
                 binary = Path(args[args.index("--destination") + 1]) / fixture.ELF_PATH
@@ -258,7 +258,7 @@ class UpgradeFixtureTest(unittest.TestCase):
             self.assertEqual(args[0], "mkpkg")
             pairs = list(zip(args[1::2], args[2::2]))
             info = dict(value.split(":", 1) for flag, value in pairs if flag == "--info")
-            self.assertEqual(info["version"], "0.999.2-r1")
+            self.assertEqual(info["version"], "999.999.1001-r1")
             self.assertEqual(info["depends"], "libc iptables-nft")
             scripts = {name: Path(path).read_bytes() for flag, value in pairs if flag == "--script"
                        for name, path in [value.split(":", 1)]}

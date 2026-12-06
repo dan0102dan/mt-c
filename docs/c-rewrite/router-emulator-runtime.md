@@ -72,13 +72,18 @@ size and SHA256 must match the unchanged downloaded package. A missing compatibl
 release fails the gate instead of using a fabricated baseline or another firmware.
 
 The already prepared SDK then compiles the current source once with the explicit
-test identity `0.999.0-1`. The numeric version is needed by the previous installed
+test identity `999.999.999-1`. The high numeric version is needed by the previous installed
 WebUI's release discovery and post-restart identity check. The primary production
 artifact is untouched and remains downloadable. The extra build reuses staged
 dependencies with `NO_DEPS=1`, runs only in these two jobs, and is never published.
-The major version stays `0`: configuration saves record the application version,
-and the production loader supports the `0.x` configuration generation. Real
-save/load round trips for all three fixture versions are covered by `test_yamlio.c`.
+The helper's explicit `--config-version` preserves the real production package
+version (`PKG_VERSION` for IPK, `PKG_VERSION_APK` for APK) when saving configuration.
+It rejects a high test identity without a safe `0.x` configuration version before
+building. `MAGITRICKLE_CONFIG_VERSION` passes this through the normal SDK recipe
+to `MT_CONFIG_VERSION`; the default remains `MT_VERSION` for all normal builds.
+Only these two compile-time strings differ. Compiler/runtime flags and the
+production loader's `0.x` validation remain unchanged, and the test never rewrites
+the guest's saved YAML. Build metadata records `effective_config_version`.
 
 On fresh flash the harness first proves that `iptables-save`/`iptables-restore`
 are absent, installs the real previous package through the guest package manager,
@@ -97,10 +102,11 @@ from uploaded evidence.
 
 After the successful update, the current installed WebUI exercises two failures:
 
-1. `0.999.1` has an invalid archive with a correct advertised size and hash. The
+1. `999.999.1000` has an invalid archive with a correct advertised size and hash. The
    real package manager must reject it, and its bounded raw diagnostics, nonzero
-   exit status and failed state must remain visible after a page reload.
-2. `0.999.2` is a valid test package with the current payload left byte-for-byte
+   exit status and failed state must remain visible after a page reload. A second
+   click retries the same invalid release and must produce a new job/result.
+2. `999.999.1001` is a valid test package with the current payload left byte-for-byte
    unchanged and a lifecycle script that stops the daemon, prints a unique marker
    containing literal HTML, and exits 7. IPK uses `preinst`. APK also fails its
    post-install/post-upgrade hooks because apk continues installation after a
@@ -114,10 +120,21 @@ The failing package is created with `build-upgrade-fixture.py --hook-failure`;
 APK uses the same SDK's host `apk mkpkg` and its matching fakeroot, with no third
 daemon build. A system fakeroot can fail to preload into the SDK's host executable;
 mixing those runtimes would make the fixture's ownership unreliable.
+The standalone fakeroot invocation sets `STAGING_DIR_HOST` to this SDK's relocated
+host directory, matching the environment which SDK make normally supplies.
 The legacy synthetic-baseline mode is retained for standalone comparison tooling
 and is not used by this WebUI gate. The relevant apk behavior is visible in the
 [upstream database installer](https://github.com/alpinelinux/apk-tools/blob/v3.0.0/src/database.c)
 (`apk_db_run_pending_script`, `apk_db_install_pkg`).
+
+After every completed attempt (success, invalid archive, retry and failed hook),
+the host reads the real guest `/tmp/mt-c-update-*` entries and requires none to
+remain, including empty directories or dangling symlinks. It never deletes them
+to satisfy the assertion. A bounded wait allows the detached installer's EXIT
+trap to finish after the restarted daemon answers. The observations are saved in
+`update-package-cleanup.json`; any residue fails the gate before the next attempt.
+The bounded persistent attempt/result/output records are kept for UI diagnostics.
+This gate does not claim cleanup after SIGKILL or loss of power.
 
 The guest then tests administrative recovery with a genuinely missing
 `iptables-save`, restores it, and runs the existing DHCP, DNS, all six rule types,
@@ -132,7 +149,7 @@ artifacts named `router-emulator-smoke-24.10.8-aarch64_cortex-a53` and
 `router-emulator-smoke-25.12.6-aarch64_cortex-a53` (the versions follow the matrix).
 They contain baseline release provenance, current SDK source/package hashes,
 failing-package provenance, TLS request paths, real serial output, Playwright
-trace/screenshots/status JSON and `daemon-size.json` recording actual running ELF
+trace/screenshots/status JSON, `update-package-cleanup.json`, and `daemon-size.json` recording actual running ELF
 sizes and hashes before/after the upgrade. They contain no CA private keys.
 
 For a PR branch and its run ID:

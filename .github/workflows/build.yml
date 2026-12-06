@@ -602,12 +602,19 @@ jobs:
           # SDK; never relabel/rewrite the production CI artifact or its ELF.
           # NO_DEPS=1 reuses staged dependencies; only these two smoke targets
           # compile the extra daemon. This artifact is never published.
+          # Keep the real production configuration-writer version while the
+          # test application identity is deliberately much higher.
+          config_version="$PKG_VERSION"
+          if [ "$PACKAGE_EXT" = apk ]; then
+            config_version="$PKG_VERSION_APK"
+          fi
           python3 tools/ci/build-emulator-package.py \
             --sdk "$SDK_DIR" --source "$GITHUB_WORKSPACE" \
             --frontend "$GITHUB_WORKSPACE/src/frontend/dist" \
-            --output "$test_root/candidate" --version 0.999.0 --revision 1
+            --output "$test_root/candidate" --version 999.999.999 --revision 1 \
+            --config-version "$config_version"
           shopt -s nullglob
-          candidates=("$test_root/candidate"/mt-c_0.999.0-*."$PACKAGE_EXT")
+          candidates=("$test_root/candidate"/mt-c_999.999.999-*."$PACKAGE_EXT")
           test "${#candidates[@]}" -eq 1
           cp "${candidates[0]}" "$test_root/webui-candidate.$PACKAGE_EXT"
 

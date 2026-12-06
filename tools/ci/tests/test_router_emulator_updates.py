@@ -11,7 +11,7 @@ import socket
 import ssl
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 import urllib.error
 import urllib.request
 
@@ -118,7 +118,9 @@ class HTTPSFixtureTests(unittest.TestCase):
             hook_package = root / "hook-failure.ipk"
             hook_package.write_bytes(b"valid test package with deliberate failing lifecycle hooks")
             before_hook = Mock()
-            fixture = updates.GitHubFixture(package, SUFFIX, root / "fixture", hook_package, before_hook)
+            checkpoint = Mock()
+            fixture = updates.GitHubFixture(package, SUFFIX, root / "fixture", hook_package, before_hook,
+                                            before_scenario_change=checkpoint)
             with fixture.serve():
                 def get(path, host, context):
                     with socket.create_connection(("127.0.0.1", fixture.tls_port), timeout=5) as raw:
@@ -137,7 +139,7 @@ class HTTPSFixtureTests(unittest.TestCase):
                 with self.assertRaises(ssl.SSLCertVerificationError):
                     get("/", "wrong.example", trusted)
                 metadata_path = "/repos/dan0102dan/mt-c/releases?per_page=100"
-                for scenario in ("success", "failure", "hook-failure"):
+                for scenario in ("success", "failure", "failure", "hook-failure"):
                     if scenario != "success":
                         request = urllib.request.Request(f"http://127.0.0.1:{fixture.control_port}/scenario/{scenario}", data=b"")
                         with urllib.request.urlopen(request) as response:
@@ -151,7 +153,16 @@ class HTTPSFixtureTests(unittest.TestCase):
                     self.assertEqual(payload, {"success": package.read_bytes(), "failure": updates.BROKEN_PACKAGE,
                                                "hook-failure": hook_package.read_bytes()}[scenario])
                 before_hook.assert_called_once_with()
+                self.assertEqual(checkpoint.call_args_list, [call("success", "failure"),
+                                 call("failure", "failure"), call("failure", "hook-failure")])
                 fixture.require_backend_downloads()
+                checkpoint.side_effect = RuntimeError("guest download remains")
+                request = urllib.request.Request(f"http://127.0.0.1:{fixture.control_port}/scenario/failure", data=b"")
+                with self.assertRaises(urllib.error.HTTPError) as failed:
+                    urllib.request.urlopen(request)
+                self.assertEqual(failed.exception.code, 500)
+                self.assertEqual(json.load(failed.exception), {"error": "guest download remains"})
+                self.assertEqual(fixture.scenario, "hook-failure")
                 with self.assertRaises(urllib.error.HTTPError):
                     urllib.request.urlopen(f"http://127.0.0.1:{fixture.control_port}/arbitrary-file")
             self.assertEqual(package.read_bytes(), b"unchanged current SDK package bytes")

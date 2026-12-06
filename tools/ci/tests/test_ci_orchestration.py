@@ -99,7 +99,7 @@ class TestCIOrchestration(unittest.TestCase):
         self.assertIn('"$test_root/hook-failure-package.json" --hook-failure', build)
         self.assertIn('"$SDK_DIR/staging_dir/host/bin/fakeroot" python3 tools/ci/build-upgrade-fixture.py', build)
         self.assertNotIn('            fakeroot python3 tools/ci/build-upgrade-fixture.py', build)
-        self.assertIn("--version 0.999.0 --revision 1", build)
+        self.assertIn("--version 999.999.999 --revision 1", build)
         for family in ("24.10.", "25.12."):
             self.assertEqual(build.count(f"startsWith(matrix.openwrt_version, '{family}')"),
                              7 if family == "24.10." else 5)

@@ -290,6 +290,62 @@ static void handoff(bool apk, int manager_status, int init_status, unsigned clos
     assert(rmdir(root) == 0);
 }
 
+static void repeated_failure_cleanup(bool apk, int manager_status) {
+    char root[] = "/tmp/mt-package-retry-XXXXXX";
+    assert(mkdtemp(root));
+    int dir = open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    assert(dir >= 0);
+    char temp[512], package[512], manager[512], init[512];
+    snprintf(temp, sizeof(temp), "%s/payload", root);
+    snprintf(package, sizeof(package), "%s/payload/package.%s", root, apk ? "apk" : "ipk");
+    snprintf(manager, sizeof(manager), "%s/manager", root);
+    snprintf(init, sizeof(init), "%s/init", root);
+    script(init, "#!/bin/sh\nexit 23\n");
+    update_job_t job = {.tag = "0.8.7.6", .release_id = 100};
+    for (unsigned attempt = 1; attempt <= 3; attempt++) {
+        /* Reuse the real last-result directory without clearing it between
+         * rejected installs/restarts, just as repeated Update presses do. */
+        assert(mkdir(temp, 0700) == 0);
+        script(package, "verified package fixture\n");
+        snprintf(job.job_id, sizeof(job.job_id), "%032u", attempt);
+        assert(save_attempt(dir, &job));
+        char text[128], expected[32];
+        snprintf(expected, sizeof(expected), "retry %u\n", attempt);
+        snprintf(text, sizeof(text), "#!/bin/sh\necho 'retry %u' >&2\nexit %d\n", attempt, manager_status);
+        script(manager, text);
+        int lock = open_lock(dir);
+        assert(lock >= 0 && flock(lock, LOCK_EX | LOCK_NB) == 0);
+        assert(launch_install(lock, manager, package, init, temp, apk, "/dev/null", root));
+        close(lock);
+        lock = open_lock(dir);
+        assert(lock >= 0);
+        bool unlocked = false;
+        for (unsigned i = 0; i < 500; i++) {
+            if (flock(lock, LOCK_EX | LOCK_NB) == 0) { unlocked = true; break; }
+            usleep(10000);
+        }
+        assert(unlocked);
+        install_result_t saved = {0};
+        assert(read_install_result(dir, &saved) == 1);
+        assert(!strcmp(saved.job.job_id, job.job_id) && !strcmp(saved.stage, "failed"));
+        assert(saved.exit_code == (manager_status ? manager_status : 23));
+        assert(!strcmp(saved.output, expected)); /* only this attempt is kept */
+        assert(access(package, F_OK) == -1 && errno == ENOENT);
+        assert(access(temp, F_OK) == -1 && errno == ENOENT);
+        assert(faccessat(dir, "attempt.tmp", F_OK, 0) == -1 && errno == ENOENT);
+        assert(faccessat(dir, "result.tmp", F_OK, 0) == -1 && errno == ENOENT);
+        assert(faccessat(dir, "output.tmp", F_OK, 0) == -1 && errno == ENOENT);
+        close(lock);
+    }
+    unlink(manager); unlink(init);
+    assert(unlinkat(dir, "attempt", 0) == 0);
+    assert(unlinkat(dir, "result", 0) == 0);
+    assert(unlinkat(dir, "output", 0) == 0);
+    assert(unlinkat(dir, "lock", 0) == 0);
+    close(dir);
+    assert(rmdir(root) == 0); /* no package/history files accumulated */
+}
+
 int main(void) {
     download_write_failure();
     saved_result_validation();
@@ -327,6 +383,10 @@ int main(void) {
     handoff(true, 7, 23, 0, false, true);
     handoff(false, 0, 23, 0, false, false);
     handoff(true, 0, 23, 0, false, false);
+    repeated_failure_cleanup(false, 7);
+    repeated_failure_cleanup(true, 7);
+    repeated_failure_cleanup(false, 0);
+    repeated_failure_cleanup(true, 0);
     int lock = open("/dev/null", O_RDONLY | O_CLOEXEC);
     assert(lock >= 0);
     assert(!launch_install(lock, "/nonexistent-manager", "/missing-package", "/missing-init",
