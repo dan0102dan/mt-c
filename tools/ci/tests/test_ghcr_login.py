@@ -158,9 +158,9 @@ class WorkflowContract(unittest.TestCase):
     def test_packages_read_is_job_scoped_and_cleanup_is_unconditional(self):
         before_jobs = self.workflow.split('jobs:\n', 1)[0]
         self.assertNotIn('packages:', before_jobs)
-        self.assertIn('    permissions:\n      contents: read\n      packages: read\n', self.build)
-        # runner.temp cannot be used at jobs.<job_id>.env level.
         job_header = self.build.split('    strategy:\n', 1)[0]
+        self.assertIn('      packages: read\n', job_header)
+        # runner.temp cannot be used at jobs.<job_id>.env level.
         self.assertNotIn('DOCKER_CONFIG', job_header)
         auth_step = self.build.split('      - name: Authenticate Entware builder registry\n', 1)[1].split('\n      - name:', 1)[0]
         sdk_step = self.build.split('      - name: Build with prebuilt Entware SDK\n', 1)[1].split('\n      - name:', 1)[0]

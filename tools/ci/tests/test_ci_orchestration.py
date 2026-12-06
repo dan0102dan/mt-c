@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Guard parallel builds, complete test coverage and gated publication."""
+"""Guard parallel builds, complete test coverage and per-package publication."""
 import importlib.util
 import json
 import os
@@ -18,8 +18,14 @@ def workflow(name):
     return (WORKFLOWS / name).read_text(encoding="utf-8")
 
 
+def release_upload_step():
+    return workflow("build.yml").split(
+        "      - name: Upload package to release\n", 1
+    )[1].split("\n      - name:", 1)[0]
+
+
 class TestCIOrchestration(unittest.TestCase):
-    def test_every_check_gates_publication_but_not_package_compilation(self):
+    def test_checks_remain_independent_of_package_publication(self):
         ci = workflow("ci.yml")
         jobs = (
             ("frontend_assets", "build-frontend.yml"),
@@ -30,17 +36,23 @@ class TestCIOrchestration(unittest.TestCase):
             ("package_contracts", "check-packaging.yml"),
             ("packages", "build.yml"),
         )
-        publish = ci.split("  publish:\n", 1)[1]
-        packages = ci.split("  packages:\n", 1)[1].split("  publish:\n", 1)[0]
+        packages = ci.split("  packages:\n", 1)[1]
         for job, source in jobs:
             self.assertIn(f"  {job}:\n", ci)
             self.assertIn(f"uses: ./.github/workflows/{source}", ci)
-            self.assertIn(f"needs.{job}.result == 'success'", publish)
-        self.assertIn("needs: frontend_assets", packages)
-        self.assertNotIn("needs.frontend.result", packages)
-        self.assertIn("contents: read", packages)
-        self.assertIn("gh release upload", publish)
-        self.assertNotIn("gh release upload", workflow("build.yml"))
+        self.assertEqual(
+            [line.strip() for line in packages.splitlines() if line.strip().startswith("needs:")],
+            ["needs: frontend_assets"],
+        )
+        self.assertNotIn("  publish:\n", ci)
+        self.assertNotIn("gh release upload", ci)
+        self.assertIn("contents: write", packages)
+        self.assertEqual(ci.count("contents: write"), 1)
+        build = workflow("build.yml")
+        matrix_job = build.split("  build:\n", 1)[1]
+        self.assertIn("contents: write", matrix_job)
+        self.assertIn("fail-fast: false", matrix_job)
+        self.assertIn("needs: prepare", matrix_job)
         self.assertIn("  pull_request:", ci)
         self.assertIn("  release:", ci)
         self.assertIn("  workflow_dispatch:", ci)
@@ -171,14 +183,31 @@ class TestCIOrchestration(unittest.TestCase):
         self.assertIn("test_ghcr_login.py", workflow("check-packaging.yml"))
         self.assertIn("Authenticate Entware builder registry", workflow("build.yml"))
 
-    def test_release_uploads_still_available(self):
+    def test_release_upload_follows_each_packages_own_checks(self):
         ci = workflow("ci.yml")
         self.assertIn("Existing release tag to rebuild and populate", ci)
-        self.assertIn("inputs.release_tag", ci)
-        self.assertIn("gh release upload", ci)
-        self.assertIn("github.event.release.tag_name || inputs.release_tag", ci)
-        self.assertIn("pattern: mt-c_*", ci)
-        self.assertIn("No verified packages to publish", ci)
+        packages = ci.split("  packages:\n", 1)[1]
+        self.assertIn("release_tag: ${{ github.event.release.tag_name || inputs.release_tag || '' }}", packages)
+        build = workflow("build.yml")
+        inputs = build.split("jobs:\n", 1)[0]
+        self.assertIn("      release_tag:\n", inputs)
+        upload = release_upload_step()
+        self.assertIn("if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'", upload)
+        self.assertIn("RELEASE_TAG: ${{ inputs.release_tag }}", upload)
+        self.assertIn("PACKAGE: ${{ steps.package_outputs.outputs.package_1_path }}", upload)
+        self.assertIn("GH_TOKEN: ${{ github.token }}", upload)
+        for override in ("always()", "failure()", "cancelled()", "continue-on-error"):
+            self.assertNotIn(override, upload)
+        upload_position = build.index("      - name: Upload package to release\n")
+        for check in (
+            "tools/ci/check-package-elf.py --platform entware",
+            "tools/ci/check-package-elf.py --platform openwrt",
+            "tools/ci/check-entware-ipk.py",
+            "tools/ci/check-openwrt-ipk-scripts.sh",
+            "tools/ci/check-openwrt-apk.py",
+            "Install and test IPK/APK in router emulator",
+        ):
+            self.assertLess(build.index(check), upload_position)
 
 
     def test_every_package_uses_the_shared_platform_bundle(self):
@@ -238,6 +267,88 @@ class TestCIOrchestration(unittest.TestCase):
                         env={**os.environ, "RELEASE_TAG": tag}, capture_output=True, text=True,
                     )
                     self.assertEqual(result.returncode == 0, succeeds, result.stdout + result.stderr)
+
+
+class TestReleaseUploadCommand(unittest.TestCase):
+    """Execute the actual workflow shell without making a GitHub request."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="release-upload-")
+        self.addCleanup(temporary.cleanup)
+        self.directory = Path(temporary.name)
+        self.calls = self.directory / "calls.jsonl"
+        executable = self.directory / "gh"
+        executable.write_text(
+            f"#!{sys.executable}\n"
+            "import json, os, sys\n"
+            "with open(os.environ['UPLOAD_CALLS'], 'a') as calls:\n"
+            "    calls.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+            "raise SystemExit(int(os.environ.get('UPLOAD_EXIT_CODE', '0')))\n",
+            encoding="utf-8",
+        )
+        executable.chmod(0o755)
+        self.script = textwrap.dedent(release_upload_step().split("        run: |\n", 1)[1])
+        self.env = {
+            **os.environ,
+            "PATH": f"{self.directory}{os.pathsep}{os.environ['PATH']}",
+            "UPLOAD_CALLS": str(self.calls),
+            "GH_TOKEN": "test-token",
+            "GITHUB_REPOSITORY": "owner/repository",
+            "RELEASE_TAG": "0.8.7.6",
+        }
+
+    def run_upload(self, package, **env):
+        return subprocess.run(
+            ["bash", "-e", "-c", self.script], cwd=self.directory,
+            env={**self.env, "PACKAGE": str(package), **env},
+            capture_output=True, text=True, timeout=10,
+        )
+
+    def upload_calls(self):
+        if not self.calls.exists():
+            return []
+        return [json.loads(line) for line in self.calls.read_text().splitlines()]
+
+    def test_uploads_only_its_own_ipk_or_apk_and_allows_replacement(self):
+        # A second package in the same directory must never be uploaded by
+        # this matrix job. Spaces remain within their original arguments.
+        (self.directory / "unrelated.ipk").write_bytes(b"another architecture")
+        for extension in ("ipk", "apk"):
+            with self.subTest(extension=extension):
+                package = self.directory / f"mt-c package.{extension}"
+                package.write_bytes(b"checked package")
+                tag = f"release tag {extension}"
+                for _ in range(2):
+                    result = self.run_upload(package, RELEASE_TAG=tag)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                expected = [
+                    "release", "upload", tag, str(package),
+                    "--repo", "owner/repository", "--clobber",
+                ]
+                self.assertEqual(self.upload_calls()[-2:], [expected, expected])
+
+    def test_missing_tag_or_missing_or_empty_package_never_calls_github(self):
+        package = self.directory / "valid.ipk"
+        package.write_bytes(b"checked package")
+        empty = self.directory / "empty.apk"
+        empty.touch()
+        for filename, tag in (
+            (package, ""),
+            (self.directory / "missing.ipk", "0.8.7.6"),
+            (empty, "0.8.7.6"),
+            ("", "0.8.7.6"),
+        ):
+            with self.subTest(package=str(filename), tag=tag):
+                result = self.run_upload(filename, RELEASE_TAG=tag)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.upload_calls(), [])
+
+    def test_upload_failure_fails_the_package_job(self):
+        package = self.directory / "checked.apk"
+        package.write_bytes(b"checked package")
+        result = self.run_upload(package, UPLOAD_EXIT_CODE="27")
+        self.assertEqual(result.returncode, 27, result.stdout + result.stderr)
+        self.assertEqual(len(self.upload_calls()), 1)
 
 
 if __name__ == "__main__":

@@ -2,6 +2,12 @@ name: Build OpenWrt and Entware packages
 
 on:
   workflow_call:
+    inputs:
+      release_tag:
+        description: Existing release tag to receive completed packages
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -27,7 +33,7 @@ jobs:
     needs: prepare
     runs-on: ubuntu-24.04
     permissions:
-      contents: read
+      contents: write
       packages: read
     strategy:
       fail-fast: false
@@ -44,6 +50,7 @@ jobs:
         uses: actions/checkout@v5
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Load declared build target
         id: toolchain
@@ -569,7 +576,7 @@ jobs:
       # Boot the declared OpenWrt 24.10/opkg and 25.12/apk versions using the exact
       # cross-built SDK artifacts above, not host-repacked copies.
       # PR and maintained-branch push smoke gate, fetching the latest stable
-      # Router Emulator. Release uploads happen only in ci.yml after all gates.
+      # Router Emulator. Release/manual builds publish each package below.
       # Resolve latest once per package smoke job. Both archives and their
       # SHA256 digests must come from the SAME stable GitHub release.
       - name: Prepare lower-version package for upgrade test
@@ -655,3 +662,16 @@ jobs:
             .build/router-emulator-smoke/router-emulator-release.json
           if-no-files-found: warn
           retention-days: 7
+
+      - name: Upload package to release
+        if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          PACKAGE: ${{ steps.package_outputs.outputs.package_1_path }}
+        run: |
+          set -euo pipefail
+          test -n "$RELEASE_TAG"
+          test -s "$PACKAGE"
+          gh release upload "$RELEASE_TAG" "$PACKAGE" \
+            --repo "$GITHUB_REPOSITORY" --clobber
