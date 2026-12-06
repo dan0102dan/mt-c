@@ -1,3 +1,4 @@
+import { test } from "bun:test";
 import assert from "node:assert/strict";
 
 import { groupDnsBursts, type DnsQuery } from "../../src/modules/settings/dns/data.ts";
@@ -16,7 +17,7 @@ const row = (
   protocol: "udp",
   ...extra,
 });
-Deno.test("nearby A/AAAA/HTTPS display together without altering raw queries", () => {
+test("nearby A/AAAA/HTTPS display together without altering raw queries", () => {
   const input = [row(3, 28, 1100), row(2, 65, 1010), row(1, 1, 1000)];
   const before = structuredClone(input),
     groups = groupDnsBursts(input);
@@ -32,7 +33,7 @@ Deno.test("nearby A/AAAA/HTTPS display together without altering raw queries", (
     [1000, 1010, 1100],
   );
 });
-Deno.test("different devices, transports and ordinary record types remain separate", () => {
+test("different devices, transports and ordinary record types remain separate", () => {
   const groups = groupDnsBursts([
     row(1, 1, 1000),
     row(2, 65, 1010, { client: "192.0.2.2" }),
@@ -42,14 +43,14 @@ Deno.test("different devices, transports and ordinary record types remain separa
   ]);
   assert.equal(groups.length, 5);
 });
-Deno.test("fixed one-second window does not slide and duplicate types are not swallowed", () => {
+test("fixed one-second window does not slide and duplicate types are not swallowed", () => {
   assert.equal(groupDnsBursts([row(1, 1, 1000), row(2, 65, 1900), row(3, 28, 2100)]).length, 2);
   assert.equal(groupDnsBursts([row(1, 1, 1000), row(2, 65, 2000)]).length, 1);
   assert.equal(groupDnsBursts([row(1, 1, 1000), row(2, 65, 2001)]).length, 2);
   assert.equal(groupDnsBursts([row(1, 1, 1000), row(2, 1, 1001)]).length, 2);
   assert.equal(groupDnsBursts([row(1, 1, 1000), row(2, 65, 999)]).length, 2);
 });
-Deno.test("first row is immediately visible and its anchor survives new sibling types", () => {
+test("first row is immediately visible and its anchor survives new sibling types", () => {
   const first = groupDnsBursts([row(1, 1, 1000)]);
   const updated = groupDnsBursts([row(2, 65, 1005), row(1, 1, 1000)]);
   assert.equal(first.length, 1);

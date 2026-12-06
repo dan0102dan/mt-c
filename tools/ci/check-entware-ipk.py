@@ -69,7 +69,7 @@ def read_ar(payload):
     return entries
 
 
-def read_package(package):
+def read_package(package, expected_architecture=None):
     original = package.read_bytes()
     is_ar = original.startswith(b"!<arch>\n")
     entries = read_ar(original) if is_ar else read_tar(original, "IPK")
@@ -93,6 +93,11 @@ def read_package(package):
         values = re.findall(rf"^{field}:[ \t]*(.*)$", fields, re.MULTILINE)
         if len(values) != 1 or not values[0].strip():
             raise PackageError(f"control must contain exactly one {field} field")
+        if field == "Architecture" and expected_architecture is not None:
+            architecture = values[0].strip()
+            if architecture != expected_architecture:
+                raise PackageError(f"package Architecture is {architecture!r}, "
+                                   f"expected {expected_architecture!r}")
     if "postinst" not in files or files["postinst"][1] is None:
         raise PackageError("IPK has no regular postinst")
 
@@ -154,8 +159,8 @@ def check_postinst_runtime(contents):
                                    f"expected exit {expected_status}, calls {expected_calls}")
 
 
-def check_package(package, postinst):
-    _, _, _, _, control = read_package(package)
+def check_package(package, postinst, expected_architecture=None):
+    _, _, _, _, control = read_package(package, expected_architecture)
     canonical = canonical_postinst(postinst)
     packaged_hook = None
     for entry, body in control:
@@ -173,9 +178,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--package", type=Path, required=True)
     parser.add_argument("--postinst", type=Path, required=True)
+    parser.add_argument("--expected-architecture",
+                        help="Exact Architecture value expected in the final package control")
     args = parser.parse_args()
     try:
-        check_package(args.package, args.postinst)
+        check_package(args.package, args.postinst, args.expected_architecture)
         print(f"PASS: {args.package} has a self-contained Entware postinst; runtime hook checks passed")
     except (PackageError, OSError, ValueError, tarfile.TarError, subprocess.TimeoutExpired) as error:
         print(f"FAIL: {error}", file=sys.stderr)

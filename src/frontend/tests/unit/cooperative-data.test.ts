@@ -1,6 +1,8 @@
+import { test } from "bun:test";
 import assert from "node:assert/strict";
 
 import { cloneCooperatively, CooperativeBudget } from "../../src/utils/cooperative-data";
+import { scheduleTask } from "../mocks/task";
 
 async function clone<T>(value: T): Promise<T> {
   const budget = new CooperativeBudget(0);
@@ -11,26 +13,23 @@ async function clone<T>(value: T): Promise<T> {
   }
 }
 
-Deno.test(
-  "cooperative clone preserves cycles and shared nested values without sharing input",
-  async () => {
-    const shared = { text: "source", nested: [{ enabled: true }] };
-    const root = { first: shared, second: shared, nested: [[shared]] };
-    const source = { ...root, self: root };
-    source.self = source;
-    Object.freeze(source);
-    const actual = await clone(source);
-    assert.deepEqual(actual, source);
-    assert.equal(actual.self, actual);
-    assert.equal(actual.first, actual.second);
-    assert.equal(actual.nested[0][0], actual.first);
-    assert.notEqual(actual.first, shared);
-    actual.first.nested[0].enabled = false;
-    assert.equal(shared.nested[0].enabled, true);
-  },
-);
+test("cooperative clone preserves cycles and shared nested values without sharing input", async () => {
+  const shared = { text: "source", nested: [{ enabled: true }] };
+  const root = { first: shared, second: shared, nested: [[shared]] };
+  const source = { ...root, self: root };
+  source.self = source;
+  Object.freeze(source);
+  const actual = await clone(source);
+  assert.deepEqual(actual, source);
+  assert.equal(actual.self, actual);
+  assert.equal(actual.first, actual.second);
+  assert.equal(actual.nested[0][0], actual.first);
+  assert.notEqual(actual.first, shared);
+  actual.first.nested[0].enabled = false;
+  assert.equal(shared.nested[0].enabled, true);
+});
 
-Deno.test("cooperative clone preserves null prototypes and special own properties", async () => {
+test("cooperative clone preserves null prototypes and special own properties", async () => {
   for (const nullPrototype of [false, true]) {
     const source: { __proto__: { marker: string }; constructor: { marker: string } } = JSON.parse(
       '{"__proto__":{"marker":"own value"},"constructor":{"marker":"own constructor"}}',
@@ -58,7 +57,7 @@ Deno.test("cooperative clone preserves null prototypes and special own propertie
   }
 });
 
-Deno.test("concurrent cooperative clones keep their nested field values independent", async () => {
+test("concurrent cooperative clones keep their nested field values independent", async () => {
   const inputs = Array.from({ length: 4 }, (_, job) => ({
     job,
     entries: Array.from({ length: 1500 }, (_, index) => ({
@@ -76,34 +75,31 @@ Deno.test("concurrent cooperative clones keep their nested field values independ
   }
 });
 
-Deno.test(
-  "cooperative clone rejects cancellation between tasks without changing input",
-  async () => {
-    const input = Array.from({ length: 10000 }, (_, index) => ({
-      id: String(index),
-      nested: [index],
-    }));
-    const controller = new AbortController();
-    const budget = new CooperativeBudget(0, controller.signal);
-    let timerRan = false;
-    const timer = setTimeout(() => {
-      timerRan = true;
-      controller.abort();
-    }, 0);
-    try {
-      await assert.rejects(cloneCooperatively(input, budget), { name: "AbortError" });
-      assert.equal(timerRan, true);
-      assert.deepEqual(input[0], { id: "0", nested: [0] });
-      assert.deepEqual(input[9999], { id: "9999", nested: [9999] });
-    } finally {
-      clearTimeout(timer);
-      budget.close();
-    }
-    const cancelledBudget = new CooperativeBudget(0, controller.signal);
-    try {
-      await assert.rejects(cloneCooperatively(input, cancelledBudget), { name: "AbortError" });
-    } finally {
-      cancelledBudget.close();
-    }
-  },
-);
+test("cooperative clone rejects cancellation between tasks without changing input", async () => {
+  const input = Array.from({ length: 10000 }, (_, index) => ({
+    id: String(index),
+    nested: [index],
+  }));
+  const controller = new AbortController();
+  const budget = new CooperativeBudget(0, controller.signal);
+  let taskRan = false;
+  const cancelTask = scheduleTask(() => {
+    taskRan = true;
+    controller.abort();
+  });
+  try {
+    await assert.rejects(cloneCooperatively(input, budget), { name: "AbortError" });
+    assert.equal(taskRan, true);
+    assert.deepEqual(input[0], { id: "0", nested: [0] });
+    assert.deepEqual(input[9999], { id: "9999", nested: [9999] });
+  } finally {
+    cancelTask();
+    budget.close();
+  }
+  const cancelledBudget = new CooperativeBudget(0, controller.signal);
+  try {
+    await assert.rejects(cloneCooperatively(input, cancelledBudget), { name: "AbortError" });
+  } finally {
+    cancelledBudget.close();
+  }
+});

@@ -1,3 +1,4 @@
+import { test } from "bun:test";
 import assert from "node:assert/strict";
 import { Hono } from "hono";
 
@@ -18,34 +19,31 @@ function fixture() {
   };
 }
 
-Deno.test(
-  "mock policies can be selected, saved in both modes, read back and disabled",
-  async () => {
-    const { app, save } = fixture();
-    assert.deepEqual(await (await app.request(`${BASE}/policy`)).json(), {
-      settings: { enabled: false, policy_id: "", mode: "include" },
-      runtime: { state: "disabled" },
-    });
-    const { policies } = await (await app.request(`${BASE}/policies`)).json();
-    assert.ok(policies.some((p: { available: boolean }) => !p.available));
-    const policy_id = policies.find((p: { available: boolean }) => p.available).id;
-    for (const mode of ["include", "exclude"]) {
-      const settings = { enabled: true, policy_id, mode };
-      const response = await save(settings);
-      assert.equal(response.status, 200);
-      const expected = { settings, runtime: { state: "ready" } };
-      assert.deepEqual(await response.json(), expected);
-      assert.deepEqual(await (await app.request(`${BASE}/policy`)).json(), expected);
-    }
-    const disabled = { enabled: false, policy_id: "deleted-policy", mode: "exclude" };
-    assert.deepEqual(await (await save(disabled)).json(), {
-      settings: disabled,
-      runtime: { state: "disabled" },
-    });
-  },
-);
+test("mock policies can be selected, saved in both modes, read back and disabled", async () => {
+  const { app, save } = fixture();
+  assert.deepEqual(await (await app.request(`${BASE}/policy`)).json(), {
+    settings: { enabled: false, policy_id: "", mode: "include" },
+    runtime: { state: "disabled" },
+  });
+  const { policies } = await (await app.request(`${BASE}/policies`)).json();
+  assert.ok(policies.some((p: { available: boolean }) => !p.available));
+  const policy_id = policies.find((p: { available: boolean }) => p.available).id;
+  for (const mode of ["include", "exclude"]) {
+    const settings = { enabled: true, policy_id, mode };
+    const response = await save(settings);
+    assert.equal(response.status, 200);
+    const expected = { settings, runtime: { state: "ready" } };
+    assert.deepEqual(await response.json(), expected);
+    assert.deepEqual(await (await app.request(`${BASE}/policy`)).json(), expected);
+  }
+  const disabled = { enabled: false, policy_id: "deleted-policy", mode: "exclude" };
+  assert.deepEqual(await (await save(disabled)).json(), {
+    settings: disabled,
+    runtime: { state: "disabled" },
+  });
+});
 
-Deno.test("mock rejects invalid settings without overwriting saved state", async () => {
+test("mock rejects invalid settings without overwriting saved state", async () => {
   const { app, save } = fixture();
   const settings = { enabled: true, policy_id: "Policy1", mode: "include" };
   await save(settings);
@@ -69,7 +67,7 @@ Deno.test("mock rejects invalid settings without overwriting saved state", async
   });
 });
 
-Deno.test("missing and unready policies can be saved before Keenetic provides them", async () => {
+test("missing and unready policies can be saved before Keenetic provides them", async () => {
   const { app, save } = fixture();
   for (const policy_id of ["mt", "Policy42", "imported-policy", "Policy3"])
     for (const mode of ["include", "exclude"] as const) {

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Validate Entware packages and the packaged postinst contract."""
 
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import importlib.util
 import io
 from pathlib import Path
@@ -58,10 +58,10 @@ class EntwareIPKTest(unittest.TestCase):
 
     def create_package(self, container=make_tar, nested=False, hook=POSTINST.read_bytes(),
                        name="mt-c", prefix="opt", extra_control=(), extra_data=(),
-                       hook_mode=0o755):
+                       hook_mode=0o755, architecture="mipsel-3.4"):
         control = [
             ("control", (f"Package: {name}\nVersion: 0.8.6-r1\n"
-                         "Architecture: mipsel-3.4\nDepends: libc, socat\n"
+                         f"Architecture: {architecture}\nDepends: libc, socat\n"
                          "Provides: mt-c-any\nInstalled-Size: 12345\n"
                          "Description: DNS routing\n").encode(), 0o644),
         ]
@@ -95,6 +95,36 @@ class EntwareIPKTest(unittest.TestCase):
                 package.check_package(self.input, POSTINST)
                 self.assertEqual(original, self.input.read_bytes())
 
+    def test_expected_architecture_accepts_exact_provided_values(self):
+        for container in (make_tar, make_ar):
+            for architecture in ("mipsel-3.4", "aarch64-3.10_kn"):
+                with self.subTest(container=container.__name__, architecture=architecture):
+                    self.create_package(container, architecture=architecture)
+                    original = self.input.read_bytes()
+                    package.check_package(self.input, POSTINST,
+                                          expected_architecture=architecture)
+                    self.assertEqual(original, self.input.read_bytes())
+
+    def test_expected_architecture_rejects_a_different_declared_value(self):
+        for actual, expected in (("mipsel-3.4", "mips-3.4"),
+                                 ("aarch64-3.10_kn", "aarch64-3.10"),
+                                 ("aarch64-3.10", "aarch64-3.10_kn"),
+                                 ("mipsel-3.4-extra", "mipsel-3.4")):
+            with self.subTest(actual=actual, expected=expected):
+                self.create_package(architecture=actual)
+                with self.assertRaises(package.PackageError) as error:
+                    package.check_package(self.input, POSTINST,
+                                          expected_architecture=expected)
+                self.assertIn(repr(actual), str(error.exception))
+                self.assertIn(repr(expected), str(error.exception))
+
+    def test_expected_architecture_does_not_accept_ambiguous_control_fields(self):
+        self.create_package(architecture="mipsel-3.4\nArchitecture: mips-3.4")
+        with self.assertRaisesRegex(package.PackageError,
+                                    "control must contain exactly one Architecture field"):
+            package.check_package(self.input, POSTINST,
+                                  expected_architecture="mipsel-3.4")
+
     def test_canonical_hook_runs_install_upgrade_failure_and_skip_contracts(self):
         package.check_postinst_runtime(POSTINST.read_bytes())
 
@@ -115,6 +145,19 @@ class EntwareIPKTest(unittest.TestCase):
             self.assertEqual(0, package.main())
         self.assertIn("runtime hook checks passed", stdout.getvalue())
         self.assertEqual(original, self.input.read_bytes())
+
+    def test_cli_enforces_optional_expected_architecture(self):
+        self.create_package(architecture="mipsel-3.4_kn")
+        arguments = [str(SCRIPT), "--package", str(self.input),
+                     "--postinst", str(POSTINST)]
+        for expected, status in (("mipsel-3.4_kn", 0), ("mipsel-3.4", 1)):
+            with self.subTest(expected=expected), \
+                    patch("sys.argv", arguments + ["--expected-architecture", expected]), \
+                    redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as stderr:
+                self.assertEqual(status, package.main())
+                if status:
+                    self.assertIn("package Architecture is 'mipsel-3.4_kn'", stderr.getvalue())
+                    self.assertIn("expected 'mipsel-3.4'", stderr.getvalue())
 
     def test_check_rejects_wrapper_nested_hook_and_nonexecutable_hook(self):
         for hook, nested, mode in ((SDK_POSTINST, False, 0o755),

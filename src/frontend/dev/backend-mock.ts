@@ -1,6 +1,6 @@
 import { Hono } from "hono";
+import { serveStatic } from "hono/bun";
 import { cors } from "hono/cors";
-import { serveStatic } from "hono/deno";
 import { logger } from "hono/logger";
 
 import type { ServerConfig } from "../src/modules/config-transfer/adapter.ts";
@@ -73,9 +73,9 @@ const SUBSCRIPTIONS: Subscription[] = [
   },
 ];
 
-const PORT = Number(Deno.env.get("MOCK_PORT") ?? 6969);
+const PORT = Number(Bun.env.MOCK_PORT ?? 6969);
 const STATIC_TOKEN = "magitrickle_mock_token_2026";
-const AUTH_ENABLED = Deno.env.get("MOCK_AUTH_ENABLED") !== "false";
+const AUTH_ENABLED = Bun.env.MOCK_AUTH_ENABLED !== "false";
 
 const app = new Hono();
 
@@ -501,7 +501,5 @@ registerMockLogRoutes(app, {
 
 app.get("*", serveStatic({ root: "./dist" }));
 
-Deno.serve(
-  { port: PORT, onListen: ({ port }) => console.log(`running mock server on port ${port}...`) },
-  app.fetch,
-);
+const server = Bun.serve({ port: PORT, fetch: app.fetch, idleTimeout: 0 });
+console.log(`running mock server on port ${server.port}...`);

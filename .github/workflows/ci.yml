@@ -1,4 +1,4 @@
-name: CI - Tests then packages
+name: CI - Tests and packages
 
 on:
   pull_request:
@@ -19,7 +19,7 @@ on:
         required: true
         type: string
 
-# All test suites must succeed before the expensive SDK matrix starts.
+# Build independent artifacts alongside checks; only publication waits for every gate.
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
@@ -28,6 +28,21 @@ permissions:
   contents: read
 
 jobs:
+  frontend_assets:
+    name: Frontend bundles
+    uses: ./.github/workflows/build-frontend.yml
+    with:
+      release_tag: ${{ inputs.release_tag || '' }}
+    permissions:
+      contents: read
+
+  browser_tests:
+    name: Browser tests
+    needs: frontend_assets
+    uses: ./.github/workflows/check-e2e.yml
+    permissions:
+      contents: read
+
   frontend:
     name: Frontend
     uses: ./.github/workflows/check.yml
@@ -53,12 +68,36 @@ jobs:
       contents: read
 
   packages:
-    name: Packages + OpenWrt emulator (after tests)
-    needs: [frontend, backend, netfilter, package_contracts]
-    if: ${{ needs.frontend.result == 'success' && needs.backend.result == 'success' && needs.netfilter.result == 'success' && needs.package_contracts.result == 'success' }}
+    name: Packages + OpenWrt emulator
+    needs: frontend_assets
     uses: ./.github/workflows/build.yml
-    with:
-      release_tag: ${{ inputs.release_tag || '' }}
+    permissions:
+      contents: read
+      packages: read
+
+  publish:
+    name: Publish verified release packages
+    needs: [frontend_assets, frontend, browser_tests, backend, netfilter, package_contracts, packages]
+    if: ${{ (github.event_name == 'release' || github.event_name == 'workflow_dispatch') && needs.frontend_assets.result == 'success' && needs.frontend.result == 'success' && needs.browser_tests.result == 'success' && needs.backend.result == 'success' && needs.netfilter.result == 'success' && needs.package_contracts.result == 'success' && needs.packages.result == 'success' }}
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
-      packages: read
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: mt-c_*
+          path: packages
+          merge-multiple: true
+      - name: Upload package assets to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
+        run: |
+          shopt -s nullglob
+          packages=(packages/*.ipk packages/*.apk)
+          if [ "${#packages[@]}" -eq 0 ]; then
+            echo "No verified packages to publish" >&2
+            exit 1
+          fi
+          gh release upload "$RELEASE_TAG" "${packages[@]}" \
+            --repo "$GITHUB_REPOSITORY" --clobber

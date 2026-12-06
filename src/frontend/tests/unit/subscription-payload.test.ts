@@ -1,3 +1,4 @@
+import { test } from "bun:test";
 import { strict as assert } from "node:assert";
 
 import {
@@ -23,7 +24,7 @@ const large = (): Subscription => ({
   })),
 });
 
-Deno.test("download interface updates and resets are independent of the routing target", () => {
+test("download interface updates and resets are independent of the routing target", () => {
   const sub = large();
   const baseline = snapshotRules(sub.rules);
   sub.profile = "vpn";
@@ -39,7 +40,7 @@ Deno.test("download interface updates and resets are independent of the routing 
   assert.equal(buildSubscriptionUpdate(sub, baseline).fetchInterface, "");
 });
 
-Deno.test("50k unchanged rules produce a small metadata-only update", () => {
+test("50k unchanged rules produce a small metadata-only update", () => {
   const sub = large();
   const payload = buildSubscriptionUpdate(sub, snapshotRules(sub.rules));
   assert(!("rules" in payload));
@@ -48,7 +49,7 @@ Deno.test("50k unchanged rules produce a small metadata-only update", () => {
   assert(JSON.stringify(payload).length < 512);
 });
 
-Deno.test("one edit carries only canonical ID and optimistic baseline", () => {
+test("one edit carries only canonical ID and optimistic baseline", () => {
   const sub = large();
   const baseline = snapshotRules(sub.rules);
   sub.rules[49999].enable = false;
@@ -66,7 +67,7 @@ Deno.test("one edit carries only canonical ID and optimistic baseline", () => {
   assert.equal(baseline[49999].enable, true);
 });
 
-Deno.test("missing baseline, changed text and duplicate IDs fail closed", () => {
+test("missing baseline, changed text and duplicate IDs fail closed", () => {
   const sub = large();
   const baseline = snapshotRules(sub.rules);
   assert.throws(() => buildSubscriptionUpdate(sub, undefined), /reload/);
@@ -77,24 +78,21 @@ Deno.test("missing baseline, changed text and duplicate IDs fail closed", () => 
   assert.throws(() => buildSubscriptionUpdate(sub, baseline), /reload/);
 });
 
-Deno.test(
-  "subscription priority updates preserve profiles and allow switching to a direct route",
-  () => {
-    const sub = large();
-    const baseline = snapshotRules(sub.rules);
-    sub.priority = 600;
-    sub.profile = "shared";
-    const payload = buildSubscriptionUpdate(sub, baseline);
-    assert.equal(payload.priority, 600);
-    assert.equal(payload.profile, "shared");
-    assert.equal(payload.ruleChanges.length, 0);
-    assert(!("rules" in payload));
-    sub.profile = undefined;
-    sub.interface = "eth1";
-    const direct = buildSubscriptionUpdate(sub, baseline);
-    assert.equal(direct.priority, 600);
-    assert.equal(direct.interface, "eth1");
-    assert(!("profile" in direct));
-    assert.deepEqual(direct.ruleChanges, []);
-  },
-);
+test("subscription priority updates preserve profiles and allow switching to a direct route", () => {
+  const sub = large();
+  const baseline = snapshotRules(sub.rules);
+  sub.priority = 600;
+  sub.profile = "shared";
+  const payload = buildSubscriptionUpdate(sub, baseline);
+  assert.equal(payload.priority, 600);
+  assert.equal(payload.profile, "shared");
+  assert.equal(payload.ruleChanges.length, 0);
+  assert(!("rules" in payload));
+  sub.profile = undefined;
+  sub.interface = "eth1";
+  const direct = buildSubscriptionUpdate(sub, baseline);
+  assert.equal(direct.priority, 600);
+  assert.equal(direct.interface, "eth1");
+  assert(!("profile" in direct));
+  assert.deepEqual(direct.ruleChanges, []);
+});

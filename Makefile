@@ -136,7 +136,7 @@ BACKEND_DEPENDENCIES :=
 BACKEND_SOURCES := $(shell find ./src/backend-c/src ./src/backend-c/include -type f \( -name '*.c' -o -name '*.h' \) 2>/dev/null)
 BACKEND_BUILD_PROPERTIES := PLATFORM=\"$(PLATFORM)\" TARGET=\"$(TARGET)\" PKG_VERSION=\"$(PKG_VERSION)\" PKG_REVISION=\"$(PKG_REVISION)\" CROSS_COMPILE=\"$(CROSS_COMPILE)\" SYSROOT=\"$(SYSROOT)\" ENTWARE_KN=\"$(ENTWARE_KN)\"
 
-FRONTEND_DEPENDENCIES := ./src/frontend/package.json ./src/frontend/package-lock.json
+FRONTEND_DEPENDENCIES := ./src/frontend/package.json ./src/frontend/bun.lock ./src/frontend/bunfig.toml
 FRONTEND_SOURCES := $(shell find ./src/frontend/src -type f 2>/dev/null)
 FRONTEND_SOURCES += ./src/frontend/vite.config.ts ./src/frontend/tsconfig.json
 FRONTEND_SOURCES += $(FRONTEND_DEPENDENCIES)
@@ -152,7 +152,7 @@ BUILD_KEY_APK_PUB ?= public-key.pem
 # Targets
 #
 
-.PHONY: _return_export_dynamic_env all clear clean download download_backend download_frontend redownload redownload_backend redownload_frontend build build_backend build_frontend rebuild rebuild_backend rebuild_frontend prepare_files package package_ipk FORCE
+.PHONY: _return_export_dynamic_env all clear clean download download_backend download_frontend redownload redownload_backend redownload_frontend build build_backend build_frontend rebuild rebuild_backend rebuild_frontend prepare_files package package_ipk package_apk FORCE
 
 all: download build package
 
@@ -220,7 +220,7 @@ rebuild_backend:
 # Frontend
 
 $(STAMPS_DIR)/download-frontend: $(FRONTEND_DEPENDENCIES)
-	cd ./src/frontend && npm install
+	cd ./src/frontend && bun install --frozen-lockfile
 
 	@mkdir -p $(STAMPS_DIR)
 	@touch "$(STAMPS_DIR)/download-frontend"
@@ -237,7 +237,7 @@ $(STAMPS_DIR)/build-properties-frontend-$(UNIQUE_NAME): FORCE
 	@cmp -s "$@" "$(FRONTEND_OUT_DIR)/.mt-c-build-properties" && test -f "$(FRONTEND_OUT_DIR)/index.html" || touch "$@"
 
 $(STAMPS_DIR)/build-frontend-$(UNIQUE_NAME): $(STAMPS_DIR)/download-frontend $(FRONTEND_SOURCES) $(STAMPS_DIR)/build-properties-frontend-$(UNIQUE_NAME)
-	cd ./src/frontend && VITE_PKG_VERSION="$(PKG_VERSION_DISPLAY)" VITE_PKG_VERSION_IS_DEV=$(if $(PKG_VERSION_PRERELEASE),true,false) VITE_ENTWARE_KN=$(if $(ENTWARE_KN),1,0) npm run build -- --outDir "$(FRONTEND_OUT_DIR)"
+	cd ./src/frontend && VITE_PKG_VERSION="$(PKG_VERSION_DISPLAY)" VITE_PKG_VERSION_IS_DEV=$(if $(PKG_VERSION_PRERELEASE),true,false) VITE_ENTWARE_KN=$(if $(ENTWARE_KN),1,0) bun run build --outDir "$(FRONTEND_OUT_DIR)"
 
 	@mkdir -p $(STAMPS_DIR)
 	@cp "$(STAMPS_DIR)/build-properties-frontend-$(UNIQUE_NAME)" "$(FRONTEND_OUT_DIR)/.mt-c-build-properties"
@@ -278,13 +278,11 @@ $(BUILD_KEY_APK_SEC):
 $(BUILD_KEY_APK_PUB): $(BUILD_KEY_APK_SEC)
 	openssl ec -in $(BUILD_KEY_APK_SEC) -pubout > $(BUILD_KEY_APK_PUB)
 
-package:
 ifeq ($(PLATFORM),openwrt)
-	$(MAKE) package_ipk
-	$(MAKE) package_apk
+package: package_ipk package_apk
 endif
 ifeq ($(PLATFORM),entware)
-	$(MAKE) package_ipk
+package: package_ipk
 endif
 
 package_ipk: prepare_files

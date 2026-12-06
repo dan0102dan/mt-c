@@ -1,3 +1,4 @@
+import { test } from "bun:test";
 import { strict as assert } from "node:assert";
 
 import type { PolicySettings, Status } from "../../src/modules/settings/keenetic/state.svelte";
@@ -35,7 +36,7 @@ async function withGet(response: () => Promise<unknown>, run: () => Promise<void
   }
 }
 
-Deno.test("fresh policy refresh ignores a pending pre-YAML response", async () => {
+test("fresh policy refresh ignores a pending pre-YAML response", async () => {
   seed();
   const stale = Promise.withResolvers<unknown>();
   const fresh = Promise.withResolvers<unknown>();
@@ -66,7 +67,7 @@ Deno.test("fresh policy refresh ignores a pending pre-YAML response", async () =
   assert.equal(policy.loading, false);
 });
 
-Deno.test("policy edits made during a fresh refresh retain their draft and baseline", async () => {
+test("policy edits made during a fresh refresh retain their draft and baseline", async () => {
   seed();
   const response = Promise.withResolvers<unknown>();
   await withGet(
@@ -89,43 +90,40 @@ Deno.test("policy edits made during a fresh refresh retain their draft and basel
   assert.equal(policy.loading, false);
 });
 
-Deno.test(
-  "a failed forced policy refresh is observable without discarding loaded settings",
-  async () => {
-    for (const response of [
+test("a failed forced policy refresh is observable without discarding loaded settings", async () => {
+  for (const response of [
+    async () => {
+      throw new Error("Connection lost");
+    },
+    async () => ({ settings: original, runtime: { state: "invalid" } }),
+  ]) {
+    seed();
+    policy.draft.policy_id = "local-unsaved";
+    const draft = structuredClone(policy.draft);
+    const runtime = structuredClone(policy.runtime);
+    await withGet(response, async () => {
+      await fetchPolicySettings(false, { fresh: true });
+    });
+    assert.equal(policy.failed, true);
+    assert.equal(policy.loaded, true);
+    assert.equal(policy.loading, false);
+    assert.deepEqual(policy.draft, draft);
+    assert.equal(policy.baseline, JSON.stringify(original));
+    assert.deepEqual(policy.runtime, runtime);
+
+    await withGet(
+      async () => status(original),
       async () => {
-        throw new Error("Connection lost");
-      },
-      async () => ({ settings: original, runtime: { state: "invalid" } }),
-    ]) {
-      seed();
-      policy.draft.policy_id = "local-unsaved";
-      const draft = structuredClone(policy.draft);
-      const runtime = structuredClone(policy.runtime);
-      await withGet(response, async () => {
         await fetchPolicySettings(false, { fresh: true });
-      });
-      assert.equal(policy.failed, true);
-      assert.equal(policy.loaded, true);
-      assert.equal(policy.loading, false);
-      assert.deepEqual(policy.draft, draft);
-      assert.equal(policy.baseline, JSON.stringify(original));
-      assert.deepEqual(policy.runtime, runtime);
+      },
+    );
+    assert.equal(policy.failed, false);
+    assert.deepEqual(policy.draft, draft);
+    assert.equal(policyDirty(), true);
+  }
+});
 
-      await withGet(
-        async () => status(original),
-        async () => {
-          await fetchPolicySettings(false, { fresh: true });
-        },
-      );
-      assert.equal(policy.failed, false);
-      assert.deepEqual(policy.draft, draft);
-      assert.equal(policyDirty(), true);
-    }
-  },
-);
-
-Deno.test("policy import stages an isolated draft and leaves its saved baseline unchanged", () => {
+test("policy import stages an isolated draft and leaves its saved baseline unchanged", () => {
   seed();
   const imported: PolicySettings = { enabled: false, policy_id: "imported", mode: "exclude" };
   stagePolicyImport(original, imported);
@@ -139,29 +137,26 @@ Deno.test("policy import stages an isolated draft and leaves its saved baseline 
   assert.equal(policyDirty(), false);
 });
 
-Deno.test(
-  "a policy response captured before import cannot overwrite its staged draft",
-  async () => {
-    seed();
-    const stale = Promise.withResolvers<unknown>();
-    const imported: PolicySettings = { enabled: true, policy_id: "imported", mode: "exclude" };
-    await withGet(
-      () => stale.promise,
-      async () => {
-        const loading = fetchPolicySettings(true);
-        stagePolicyImport(original, imported);
-        stale.resolve(status(original, "disabled"));
-        await loading;
-      },
-    );
-    assert.deepEqual(policy.draft, imported);
-    assert.equal(policy.baseline, JSON.stringify(original));
-    assert.equal(policy.runtime.state, "ready");
-    assert.equal(policyDirty(), true);
-  },
-);
+test("a policy response captured before import cannot overwrite its staged draft", async () => {
+  seed();
+  const stale = Promise.withResolvers<unknown>();
+  const imported: PolicySettings = { enabled: true, policy_id: "imported", mode: "exclude" };
+  await withGet(
+    () => stale.promise,
+    async () => {
+      const loading = fetchPolicySettings(true);
+      stagePolicyImport(original, imported);
+      stale.resolve(status(original, "disabled"));
+      await loading;
+    },
+  );
+  assert.deepEqual(policy.draft, imported);
+  assert.equal(policy.baseline, JSON.stringify(original));
+  assert.equal(policy.runtime.state, "ready");
+  assert.equal(policyDirty(), true);
+});
 
-Deno.test("confirmed policy import clears persistence retry while retaining later edits", () => {
+test("confirmed policy import clears persistence retry while retaining later edits", () => {
   seed();
   policy.persistencePending = true;
   const saved: PolicySettings = { enabled: true, policy_id: "imported", mode: "exclude" };

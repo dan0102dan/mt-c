@@ -46,17 +46,21 @@ opkg install ./mt-c_<версия>_entware_<архитектура>.ipk
 /opt/etc/init.d/S99magitrickle start
 ```
 
-**OpenWrt (≤ 24.10, opkg):**
+**OpenWrt 24.10 (opkg):**
 ```shell
-opkg install ./mt-c_<версия>_openwrt-24.10.4_<архитектура>.ipk
+opkg install ./mt-c_<версия>_openwrt-24.10.8_<архитектура>.ipk
 service magitrickle start
 ```
 
-**OpenWrt 25.12+ (apk):**
+**OpenWrt 25.12 (apk):**
 ```shell
-apk add --allow-untrusted ./mt-c_<версия>_openwrt-25.12.5_<архитектура>.apk
+apk add --allow-untrusted ./mt-c_<версия>_openwrt-25.12.6_<архитектура>.apk
 service magitrickle start
 ```
+
+Один пакет подходит нескольким моделям с одинаковой пакетной архитектурой и
+совместимой прошивкой. Сверяйте архитектуру и ветку OpenWrt; для Keenetic
+выбирайте вариант `_kn`. [Охват платформ и проверки пакетов](docs/package-compatibility.md).
 
 ## Почему mt-c
 

@@ -1,25 +1,18 @@
+import { test } from "bun:test";
 import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
 
 import trackerSource from "../../src/utils/change-tracker.svelte.ts" with { type: "text" };
+import { scheduleTask } from "../mocks/task";
 
-// Keep this dependency in Deno's static module graph: the generated data URL
-// must not require extra runtime filesystem permissions when run in isolation.
-import "../../src/utils/cooperative-data.ts";
-
-const runtimeProcess = (globalThis as typeof globalThis & { process?: { env?: unknown } }).process;
-const environment = runtimeProcess && Object.getOwnPropertyDescriptor(runtimeProcess, "env");
-if (runtimeProcess)
-  Object.defineProperty(runtimeProcess, "env", { configurable: true, value: { NODE_ENV: "test" } });
-const { default: ts } = await import("typescript");
 const { compileModule } = await import("svelte/compiler");
 const { derived, effect_root, flush, get, render_effect } = await import("svelte/internal/client");
 
 // Most tracker tests use rune mocks. Compile the real class here so these
 // checks exercise Svelte's actual dependency graph rather than a mock counter.
-const javascript = ts.transpileModule(trackerSource, {
-  compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
-}).outputText;
+const javascript = new Bun.Transpiler({ loader: "ts", target: "browser" }).transformSync(
+  trackerSource,
+);
 const compiled = compileModule(javascript, {
   generate: "client",
   filename: "change-tracker.svelte.js",
@@ -43,15 +36,13 @@ const compiled = compileModule(javascript, {
 const { ChangeTracker } = await import(
   `data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`
 );
-if (runtimeProcess && environment) Object.defineProperty(runtimeProcess, "env", environment);
-else if (runtimeProcess) Reflect.deleteProperty(runtimeProcess, "env");
 
 const fixture = () => [
   { id: "a", name: "First", rules: [{ id: "rule-a", rule: "first.test" }] },
   { id: "b", name: "Second", rules: [{ id: "rule-b", rule: "second.test" }] },
 ];
 
-Deno.test("real tracker first property reads remain reactive inside a derived", () => {
+test("real tracker first property reads remain reactive inside a derived", () => {
   const tracker = new ChangeTracker(fixture());
   const selected = derived(() => tracker.data[0].rules[0].rule);
   let observed = "";
@@ -70,176 +61,164 @@ Deno.test("real tracker first property reads remain reactive inside a derived", 
   }
 });
 
-Deno.test(
-  "real tracker subscriptions survive unmount, remount and stale reset cleanup",
-  async () => {
-    const tracker = new ChangeTracker(fixture());
-    let observed = "";
-    const mount = () =>
-      effect_root(() => {
-        render_effect(() => {
-          observed = tracker.data[0].name;
-        });
-      });
-    let dispose = mount();
-    try {
-      dispose();
-      await Promise.resolve();
-      tracker.data[0].name = "While unmounted";
-      dispose = mount();
-      assert.equal(observed, "While unmounted");
-      tracker.data[0].name = "After remount";
-      flush();
-      assert.equal(observed, "After remount");
-      dispose();
-      // Remount before the old subscriber teardown microtask. Root array identity
-      // is retained by reset, so an unguarded old cleanup could delete new cells.
-      tracker.reset(fixture());
-      dispose = mount();
-      await Promise.resolve();
-      tracker.data.reverse();
-      flush();
-      assert.equal(observed, "Second");
-    } finally {
-      dispose();
-    }
-  },
-);
-
-Deno.test(
-  "real tracker reactivity isolates a field from sibling fields and collection structure",
-  () => {
-    const tracker = new ChangeTracker(fixture());
-    const counts = { first: 0, second: 0, rules: 0, membership: 0, dirty: 0 };
-    const dispose = effect_root(() => {
+test("real tracker subscriptions survive unmount, remount and stale reset cleanup", async () => {
+  const tracker = new ChangeTracker(fixture());
+  let observed = "";
+  const mount = () =>
+    effect_root(() => {
       render_effect(() => {
-        tracker.data[0].name;
-        counts.first++;
-      });
-      render_effect(() => {
-        tracker.data[1].name;
-        counts.second++;
-      });
-      render_effect(() => {
-        tracker.data[0].rules[0].rule;
-        counts.rules++;
-      });
-      render_effect(() => {
-        tracker.data.map((item: { id: string }) => item.id);
-        counts.membership++;
-      });
-      render_effect(() => {
-        tracker.isDirty;
-        counts.dirty++;
+        observed = tracker.data[0].name;
       });
     });
-    try {
-      tracker.data[0].name = "Edited";
-      flush();
-      assert.deepEqual(counts, { first: 2, second: 1, rules: 1, membership: 1, dirty: 2 });
-      tracker.data[0].name = "Edited";
-      flush();
-      assert.deepEqual(counts, { first: 2, second: 1, rules: 1, membership: 1, dirty: 2 });
-      tracker.data[0].rules[0].rule = "changed.test";
-      flush();
-      assert.deepEqual(counts, { first: 2, second: 1, rules: 2, membership: 1, dirty: 3 });
-    } finally {
-      dispose();
-    }
-  },
-);
+  let dispose = mount();
+  try {
+    dispose();
+    await Promise.resolve();
+    tracker.data[0].name = "While unmounted";
+    dispose = mount();
+    assert.equal(observed, "While unmounted");
+    tracker.data[0].name = "After remount";
+    flush();
+    assert.equal(observed, "After remount");
+    dispose();
+    // Remount before the old subscriber teardown microtask. Root array identity
+    // is retained by reset, so an unguarded old cleanup could delete new cells.
+    tracker.reset(fixture());
+    dispose = mount();
+    await Promise.resolve();
+    tracker.data.reverse();
+    flush();
+    assert.equal(observed, "Second");
+  } finally {
+    dispose();
+  }
+});
 
-Deno.test(
-  "real tracker reactivity observes array membership, deletion and raw baseline publication",
-  () => {
-    const tracker = new ChangeTracker(fixture());
-    let names: string[] = [];
-    let firstRule = "";
-    let fields: string[] = [];
-    const dispose = effect_root(() => {
-      render_effect(() => {
-        names = tracker.data.map((item: { name: string }) => item.name);
-      });
-      render_effect(() => {
-        firstRule = tracker.data[0].rules[0]?.rule ?? "";
-      });
-      render_effect(() => {
-        fields = Object.keys(tracker.data[0]);
-      });
+test("real tracker reactivity isolates a field from sibling fields and collection structure", () => {
+  const tracker = new ChangeTracker(fixture());
+  const counts = { first: 0, second: 0, rules: 0, membership: 0, dirty: 0 };
+  const dispose = effect_root(() => {
+    render_effect(() => {
+      tracker.data[0].name;
+      counts.first++;
     });
-    try {
-      tracker.data.reverse();
-      flush();
-      assert.deepEqual(names, ["Second", "First"]);
-      assert.equal(firstRule, "second.test");
-      tracker.data[0].extra = "field";
-      flush();
-      assert(fields.includes("extra"));
-      delete tracker.data[0].extra;
-      flush();
-      assert(!fields.includes("extra"));
-      tracker.acknowledgeUpdate(tracker.data[0], {
-        name: "Canonical",
-        rules: [{ id: "new-rule", rule: "canonical.test" }],
-      });
-      flush();
-      assert.deepEqual(names, ["Canonical", "First"]);
-      assert.equal(firstRule, "canonical.test");
-      tracker.reset(fixture());
-      flush();
-      assert.deepEqual(names, ["First", "Second"]);
-      assert.equal(firstRule, "first.test");
-    } finally {
-      dispose();
-    }
-  },
-);
-
-Deno.test(
-  "bulk preparation publishes one complete collection and keeps tracker reversions",
-  async () => {
-    const tracker = new ChangeTracker(fixture());
-    const array = tracker.data[0].rules;
-    const original = array[0];
-    let lengths: number[] = [];
-    const dispose = effect_root(() => {
-      render_effect(() => {
-        lengths.push(tracker.data[0].rules.length);
-      });
+    render_effect(() => {
+      tracker.data[1].name;
+      counts.second++;
     });
-    try {
-      const incoming = Array.from({ length: 100000 }, (_, index) => ({
-        id: `new-${index}`,
-        rule: `item-${index}.test`,
-      }));
-      const prepared = await tracker.preparePrepend(array, incoming, { budgetMs: 0 });
-      assert.equal(array.length, 1);
-      assert.equal(tracker.isDirty, false);
-      assert.deepEqual(lengths, [1]);
-      prepared.commit();
-      flush();
-      assert.equal(tracker.data[0].rules, array);
-      assert.equal(array.length, 100001);
-      assert.equal(array.at(-1), original);
-      assert.deepEqual(lengths, [1, 100001]);
-      incoming[0].rule = "outside.test";
-      assert.equal(array[0].rule, "item-0.test");
-      array[0].rule = "edited.test";
-      flush();
-      assert.equal(array[0].rule, "edited.test");
-      array.splice(0, incoming.length);
-      flush();
-      assert.equal(tracker.isDirty, false);
-      assert.equal(array[0], original);
-      assert.deepEqual(lengths, [1, 100001, 1]);
-      assert.throws(prepared.commit, /Draft changed/);
-    } finally {
-      dispose();
-    }
-  },
-);
+    render_effect(() => {
+      tracker.data[0].rules[0].rule;
+      counts.rules++;
+    });
+    render_effect(() => {
+      tracker.data.map((item: { id: string }) => item.id);
+      counts.membership++;
+    });
+    render_effect(() => {
+      tracker.isDirty;
+      counts.dirty++;
+    });
+  });
+  try {
+    tracker.data[0].name = "Edited";
+    flush();
+    assert.deepEqual(counts, { first: 2, second: 1, rules: 1, membership: 1, dirty: 2 });
+    tracker.data[0].name = "Edited";
+    flush();
+    assert.deepEqual(counts, { first: 2, second: 1, rules: 1, membership: 1, dirty: 2 });
+    tracker.data[0].rules[0].rule = "changed.test";
+    flush();
+    assert.deepEqual(counts, { first: 2, second: 1, rules: 2, membership: 1, dirty: 3 });
+  } finally {
+    dispose();
+  }
+});
 
-Deno.test("bulk insertion shifts overlapping ranges and retains existing field edits", async () => {
+test("real tracker reactivity observes array membership, deletion and raw baseline publication", () => {
+  const tracker = new ChangeTracker(fixture());
+  let names: string[] = [];
+  let firstRule = "";
+  let fields: string[] = [];
+  const dispose = effect_root(() => {
+    render_effect(() => {
+      names = tracker.data.map((item: { name: string }) => item.name);
+    });
+    render_effect(() => {
+      firstRule = tracker.data[0].rules[0]?.rule ?? "";
+    });
+    render_effect(() => {
+      fields = Object.keys(tracker.data[0]);
+    });
+  });
+  try {
+    tracker.data.reverse();
+    flush();
+    assert.deepEqual(names, ["Second", "First"]);
+    assert.equal(firstRule, "second.test");
+    tracker.data[0].extra = "field";
+    flush();
+    assert(fields.includes("extra"));
+    delete tracker.data[0].extra;
+    flush();
+    assert(!fields.includes("extra"));
+    tracker.acknowledgeUpdate(tracker.data[0], {
+      name: "Canonical",
+      rules: [{ id: "new-rule", rule: "canonical.test" }],
+    });
+    flush();
+    assert.deepEqual(names, ["Canonical", "First"]);
+    assert.equal(firstRule, "canonical.test");
+    tracker.reset(fixture());
+    flush();
+    assert.deepEqual(names, ["First", "Second"]);
+    assert.equal(firstRule, "first.test");
+  } finally {
+    dispose();
+  }
+});
+
+test("bulk preparation publishes one complete collection and keeps tracker reversions", async () => {
+  const tracker = new ChangeTracker(fixture());
+  const array = tracker.data[0].rules;
+  const original = array[0];
+  let lengths: number[] = [];
+  const dispose = effect_root(() => {
+    render_effect(() => {
+      lengths.push(tracker.data[0].rules.length);
+    });
+  });
+  try {
+    const incoming = Array.from({ length: 100000 }, (_, index) => ({
+      id: `new-${index}`,
+      rule: `item-${index}.test`,
+    }));
+    const prepared = await tracker.preparePrepend(array, incoming, { budgetMs: 0 });
+    assert.equal(array.length, 1);
+    assert.equal(tracker.isDirty, false);
+    assert.deepEqual(lengths, [1]);
+    prepared.commit();
+    flush();
+    assert.equal(tracker.data[0].rules, array);
+    assert.equal(array.length, 100001);
+    assert.equal(array.at(-1), original);
+    assert.deepEqual(lengths, [1, 100001]);
+    incoming[0].rule = "outside.test";
+    assert.equal(array[0].rule, "item-0.test");
+    array[0].rule = "edited.test";
+    flush();
+    assert.equal(array[0].rule, "edited.test");
+    array.splice(0, incoming.length);
+    flush();
+    assert.equal(tracker.isDirty, false);
+    assert.equal(array[0], original);
+    assert.deepEqual(lengths, [1, 100001, 1]);
+    assert.throws(prepared.commit, /Draft changed/);
+  } finally {
+    dispose();
+  }
+});
+
+test("bulk insertion shifts overlapping ranges and retains existing field edits", async () => {
   const tracker = new ChangeTracker([
     {
       id: "group",
@@ -272,7 +251,7 @@ Deno.test("bulk insertion shifts overlapping ranges and retains existing field e
   assert.equal(tracker.isDirty, false);
 });
 
-Deno.test("bulk preparation rejects stale edits and cancellation without publishing", async () => {
+test("bulk preparation rejects stale edits and cancellation without publishing", async () => {
   const tracker = new ChangeTracker(fixture());
   const array = tracker.data[0].rules;
   const prepared = await tracker.preparePrepend(array, [{ id: "new", rule: "new.test" }]);
@@ -292,7 +271,7 @@ Deno.test("bulk preparation rejects stale edits and cancellation without publish
   assert.equal(array.length, 1);
 });
 
-Deno.test("bulk preparation rejects mutations and cancellation while still building", async () => {
+test("bulk preparation rejects mutations and cancellation while still building", async () => {
   const tracker = new ChangeTracker(fixture());
   const array = tracker.data[0].rules;
   const incoming = Array.from({ length: 5000 }, (_, index) => ({
@@ -314,7 +293,7 @@ Deno.test("bulk preparation rejects mutations and cancellation while still build
   assert.equal(tracker.data[1].name, "Concurrent");
 });
 
-Deno.test("prepared draft adoption isolates new and restored nodes from both inputs", async () => {
+test("prepared draft adoption isolates new and restored nodes from both inputs", async () => {
   const saved = fixture().map((group) => ({
     ...group,
     labels: ["saved"],
@@ -368,7 +347,7 @@ Deno.test("prepared draft adoption isolates new and restored nodes from both inp
   assert.equal(tracker.isDirty, false);
 });
 
-Deno.test("restoring an empty group retains edits of its rule moved to another group", () => {
+test("restoring an empty group retains edits of its rule moved to another group", () => {
   const saved = [
     { id: "a", rules: [] },
     { id: "b", rules: [{ id: "moved", rule: "saved.test" }] },
@@ -396,7 +375,7 @@ Deno.test("restoring an empty group retains edits of its rule moved to another g
   assert.deepEqual(JSON.parse(JSON.stringify(tracker.data)), saved);
 });
 
-Deno.test("detached draft preparation yields and can cancel between tasks", async () => {
+test("detached draft preparation yields and can cancel between tasks", async () => {
   const saved = fixture();
   const live = new ChangeTracker(saved);
   const draft = [
@@ -408,24 +387,24 @@ Deno.test("detached draft preparation yields and can cancel between tasks", asyn
       })),
     },
   ];
-  let timerRan = false;
-  const timer = setTimeout(() => {
-    timerRan = true;
-  }, 0);
+  let taskRan = false;
+  const cancelTask = scheduleTask(() => {
+    taskRan = true;
+  });
   try {
     const pending = ChangeTracker.fromDraftAsync(saved, draft, { budgetMs: 0 });
     assert.equal(live.data[0].rules.length, 1);
     const tracker = await pending;
-    assert.equal(timerRan, true);
+    assert.equal(taskRan, true);
     assert.equal(tracker.data[0].rules.length, 5000);
     assert.equal(live.data[0].rules.length, 1);
     assert.equal(live.isDirty, false);
   } finally {
-    clearTimeout(timer);
+    cancelTask();
   }
 
   const controller = new AbortController();
-  const cancel = setTimeout(() => controller.abort(), 0);
+  const cancel = scheduleTask(() => controller.abort());
   try {
     await assert.rejects(
       ChangeTracker.fromDraftAsync(saved, draft, { budgetMs: 0, signal: controller.signal }),
@@ -437,11 +416,11 @@ Deno.test("detached draft preparation yields and can cancel between tasks", asyn
     assert.equal(draft[0].rules[4999].rule, "new-4999.test");
     assert.deepEqual(saved, fixture());
   } finally {
-    clearTimeout(cancel);
+    cancel();
   }
 });
 
-Deno.test("atomic replacement reorders 100k rules without losing identity or saved order", () => {
+test("atomic replacement reorders 100k rules without losing identity or saved order", () => {
   const rules = Array.from({ length: 100000 }, (_, index) => ({
     id: `rule-${index}`,
     rule: `item-${index}.test`,

@@ -4,6 +4,7 @@ stages:
   - release
 
 variables:
+  BUN_VERSION: '1.4.5'
   GIT_DEPTH: 0
   PACKAGE_REGISTRY_URL: "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/${CI_PROJECT_NAME}/${CI_COMMIT_TAG}"
 
@@ -29,49 +30,86 @@ test_backend:
   image: alpine:3.21
   rules:
     - if: '$CI_COMMIT_TAG'
+    - if: '$CI_COMMIT_BRANCH =~ /^(develop|main)$/'
     - if: '$CI_MERGE_REQUEST_ID'
       changes:
         - src/backend-c/**/*
   script:
     - apk add --no-cache build-base yaml-dev pcre2-dev libmnl-dev curl-dev cjson-dev
     - cd ./src/backend-c
-    - make CFLAGS_EXTRA=-Werror
-    - make test
+    - make -j"$(nproc)" CFLAGS_EXTRA=-Werror
+    - make -j"$(nproc)" test
 
-test_frontend:
+.frontend:
   stage: test
-  image: mcr.microsoft.com/playwright:v1.60.0-noble
+  image: oven/bun:$BUN_VERSION
   variables:
     GIT_DEPTH: "1"
-    NPM_CONFIG_CACHE: "$CI_PROJECT_DIR/.npm"
-    DENO_DIR: "$CI_PROJECT_DIR/.deno"
+    BUN_INSTALL_CACHE_DIR: "$CI_PROJECT_DIR/.bun/install/cache"
   cache:
     key:
       files:
-        - src/frontend/package-lock.json
-        - src/frontend/deno.json
+        - src/frontend/bun.lock
     paths:
-      - .npm/
-      - .deno/
+      - .bun/install/cache/
   rules:
     - if: '$CI_COMMIT_TAG'
+    - if: '$CI_COMMIT_BRANCH =~ /^(develop|main)$/'
     - if: '$CI_MERGE_REQUEST_ID'
       changes:
         - src/frontend/**/*
+        - .gitlab-ci.yml
   before_script:
-    - apt-get update
-    - apt-get install -y unzip ca-certificates
-  script:
-    - export PATH="$HOME/.deno/bin:$PATH"
-    - curl -fsSL https://deno.land/install.sh | sh
     - cd ./src/frontend
-    - npm ci --prefer-offline
-    - npm run test:unit
-    - npm run test:e2e
+    - bun install --frozen-lockfile
+
+test_frontend:
+  extends: .frontend
+  parallel:
+    matrix:
+      - CHECK: [check, 'test:unit']
+  script:
+    - bun run "$CHECK"
+
+build_frontend:
+  extends: .frontend
+  parallel:
+    matrix:
+      - VARIANT: generic
+        VITE_ENTWARE_KN: '0'
+      - VARIANT: keenetic
+        VITE_ENTWARE_KN: '1'
+  script:
+    - bun run build --outDir "../../.build/frontend-$VARIANT"
+  artifacts:
+    paths:
+      - .build/frontend-$VARIANT/
+    expire_in: 1 week
+
+test_browser:
+  extends: .frontend
+  needs: [build_frontend]
+  parallel:
+    matrix:
+      - VARIANT: generic
+        VITE_ENTWARE_KN: '0'
+        SHARD: ['1/4', '2/4', '3/4', '4/4']
+      - VARIANT: keenetic
+        VITE_ENTWARE_KN: '1'
+        SHARD: '1/1'
+  script:
+    - bun x --bun --no-install playwright install --with-deps --only-shell chromium
+    - export PW_PREVIEW_DIR="../../.build/frontend-$VARIANT"
+    - |
+      if [ "$VARIANT" = keenetic ]; then
+        bun run test:e2e --grep @entware_kn --shard="$SHARD" --workers=4
+      else
+        bun run test:e2e --grep-invert @entware_kn --shard="$SHARD" --workers=4
+      fi
 
 build:
   stage: build
-  image: alpine:3.21
+  image: oven/bun:$BUN_VERSION-alpine
   rules:
     - if: '$CI_COMMIT_BRANCH =~ /^(develop|main)$/'
     - if: '$CI_COMMIT_TAG'
@@ -79,7 +117,7 @@ build:
       when: manual
       allow_failure: true
   before_script:
-    - apk add nodejs npm git make fakeroot tar findutils openssl
+    - apk add git make fakeroot tar findutils openssl
     - apk add build-base yaml-dev pcre2-dev libmnl-dev curl-dev cjson-dev
     - apk add upx --repository=http://dl-cdn.alpinelinux.org/alpine/v3.21/main # Downloading of upx-4.2.4-r0
     - apk add apk-tools libapk --repository=http://dl-cdn.alpinelinux.org/alpine/v3.23/main # Downloading of apk-tools-3.0.5-r0
@@ -101,7 +139,7 @@ build:
           echo "SKIP ${config} -- no CROSS_COMPILE/SYSROOT provisioned for PLATFORM=$PLATFORM TARGET=$TARGET, see decisions.md D-45";
           continue;
         fi;
-        make;
+        make -j"$(nproc)";
       done
   artifacts:
     paths:

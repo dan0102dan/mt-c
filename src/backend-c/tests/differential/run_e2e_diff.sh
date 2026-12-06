@@ -14,7 +14,7 @@
 # page title, the initial page load every spec's beforeEach depends on)
 # do require the real server to serve real, correct bytes.
 #
-# Requires: node/npm (frontend build), a working `make` build of the C
+# Requires: Bun (frontend build), a working `make` build of the C
 # daemon, and Chromium reachable by Playwright (pre-installed in this
 # environment; see the session's environment notes).
 set -eu
@@ -86,13 +86,13 @@ subscriptions: []
 EOF
 
 echo "== building frontend"
-( cd "$FRONTEND_DIR" && npm install --no-audit --no-fund >/dev/null && npm run build >/dev/null )
+( cd "$FRONTEND_DIR" && bun install --frozen-lockfile >/dev/null && bun --bun run build >/dev/null )
 rm -rf "$SKINS_DIR"
 mkdir -p "$SKINS_DIR/default"
 cp -r "$FRONTEND_DIR/dist/." "$SKINS_DIR/default/"
 
 echo "== building C daemon"
-( cd "$BACKEND_C_DIR" && make build/host/magitrickled-c >/dev/null )
+( cd "$BACKEND_C_DIR" && make -j"$(getconf _NPROCESSORS_ONLN)" build/host/magitrickled-c >/dev/null )
 C_BIN="$BACKEND_C_DIR/build/host/magitrickled-c"
 
 # MT_APP_SHARE_DIR is a compile-time default (paths.h) -- real
@@ -141,6 +141,6 @@ echo "== running Playwright e2e suite against magitrickled-c"
 STATUS=0
 ( cd "$FRONTEND_DIR" && \
   MT_E2E_BASE_URL="http://localhost:$PORT" \
-  npx playwright test --config=playwright.c-backend.config.ts ) || STATUS=$?
+  bun x --bun --no-install playwright test --config=playwright.c-backend.config.ts ) || STATUS=$?
 
 exit $STATUS

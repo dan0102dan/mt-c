@@ -4,12 +4,14 @@ The authoritative target list is **generated from `config/entware/*.config`
 and `config/openwrt/*.config`** — never hand-maintained. Regenerate with:
 
 ```sh
-for f in config/*/*.config; do
-  echo "== $f"; cat "$f"
-done
+python3 tools/ci/build-matrix.py
 ```
 
-Snapshot at audit time: 7 Entware targets, 33 OpenWrt targets (40 total).
+Current coverage and device examples are documented in
+[package compatibility](../package-compatibility.md). The release matrix is
+validated from the config files; each declared combination must produce a
+package. The ABI tables below retain historical Go-port reference values,
+not a second list of enabled CI targets.
 
 ## Entware (glibc)
 
@@ -19,7 +21,7 @@ Toolchains: Entware builds with its own GCC toolchains
 (http://bin.entware.net / entware/toolchain-* docker images provide
 `toolchain-<arch>` tarballs with sysroot).
 
-| TARGET | GOARCH (today) | C triplet (Entware toolchain) | Endian | Float ABI | Min kernel | libc | Notes |
+| TARGET | Historical GOARCH | C triplet (Entware toolchain) | Endian | Float ABI | Min kernel | libc | Notes |
 |---|---|---|---|---|---|---|---|
 | aarch64-3.10 | arm64 | aarch64-openwrt-linux-gnu | LE | hard (fp default) | 3.10 | glibc 2.27 (Entware std) | |
 | aarch64-3.10_kn | arm64 | aarch64-openwrt-linux-gnu | LE | hard | 3.10 | glibc | + `entware_kn`: Keenetic RCI, ignored ifaces, ndm hook, dep socat |
@@ -47,9 +49,9 @@ ABI as the non-`_kn` sibling.
 Rules (spec §9.2): official OpenWrt SDK per release/target; use
 `TARGET_CC/TARGET_CFLAGS/TARGET_LDFLAGS` + staging sysroot; never host
 glibc. OpenWrt arch names below are package-arch names, each maps to an SDK
-(target/subtarget) — pin the SDK release in Phase 1 (current feed targets
-OpenWrt 24.10 for opkg and 25.12+ (apk) — CI builds one binary per package
-arch, installable on any device of that arch).
+(target/subtarget). Each config pins the supported releases and SDK mapping.
+The binary must match the firmware's architecture and dependency ABI;
+compilation alone does not prove every device's runtime compatibility.
 
 | TARGET (pkg arch) | GOARCH/GOARM | Triplet (musl) | Endian | FPU | Notes |
 |---|---|---|---|---|---|
@@ -108,72 +110,40 @@ Init system: procd (all OpenWrt). Package formats: `.ipk` (≤24.10, opkg)
 
 ## Build-matrix policy
 
-Every target listed above must either build in CI or be explicitly marked
-"not yet supported" with a concrete technical reason in this file. None may
-be dropped silently. Current expectation: all 40 are reachable with GCC
-toolchains; the risky ones to validate early are `arm_fa526` (armv4),
-`loongarch64_generic` (new SDK), `mips64*` (n64 ABI), Entware kernel-3.2/3.4
-syscall floor.
+`config/` is the only enabled-target list. `tools/ci/build-matrix.py` checks
+literal platform/target identity, required OpenWrt metadata, pinned releases
+and duplicate combinations. Unsupported release/architecture combinations are
+not scheduled. A declared SDK that disappears or reports a different package
+architecture fails the build, as does a missing output package.
 
-The three Entware Keenetic targets (`*_kn`) are automated in
-`.github/workflows/build.yml`. CI uses the prebuilt SDK selected by
-`ownik/gh-action-entware-sdk` for the matching base architecture and builds
-MaciTrickle through a temporary Entware feed package. The action is pinned
-by commit; its SDK release archive is selected dynamically, digest-verified,
-and cached by the action. These SDK artifacts are unofficial builds of the
-Entware GCC 8.4.0/glibc 2.27 SDK. CI extracts the resulting daemon from the
-IPK and verifies its ELF architecture, byte order, and `/opt/lib` dynamic
-interpreter before upload.
+Entware uses `ownik/gh-action-entware-sdk`, pinned by commit in
+`.github/workflows/build.yml`. Its selected SDK archive is digest-verified
+and cached by the action. These are unofficial builds of the Entware GCC
+8.4.0/glibc 2.27 SDK. Both generic and Keenetic variants are compiled through
+the same temporary feed recipe. The ELF check requires the target's class,
+machine, byte order and exact `/opt/lib` interpreter. ARMv7 uses
+`ld-linux.so.3`; x64 uses `ld-linux-x86-64.so.2`.
 
-Three OpenWrt package archs are automated the same way (D-50): `x86_64`
-(SDK target/subtarget `x86/64`), `mips_24kc` (`ath79/generic`),
-`mipsel_24kc` (`ramips/mt7621`) — chosen because these target/subtarget
-pairs are among the most common and best-documented in the OpenWrt
-project, unlike most of the other 21 package archs above where the
-table's `Triplet` column is still blank and no specific target/subtarget
-has been confirmed. `aarch64_generic` was tried against `armvirt/64` but
-that pairing 404s for `OPENWRT_VERSION=24.10.1` (confirmed against real
-CI, not this sandbox) — reverted to gated rather than guess again
-blindly; a real aarch64 target/subtarget for this OpenWrt release still
-needs to be found. CI downloads the real `OPENWRT_VERSION=24.10.1` SDK
-for each confirmed target (via `tools/ci/openwrt-package/Makefile`, a
-real in-tree SDK package, not a temporary feed), verifies its digest,
-and builds through `./scripts/feeds install` + explicitly compiling the
-compile-time feed dependencies (`libyaml`/`libpcre2`/`libmnl`/`curl` —
-`feeds install` only symlinks a package's recipe, it does not build or
-stage its headers, which the first real-CI run caught) + `make
-package/magitrickle/compile`. The explicit compile step's make targets
-had to be the SDK's real package names, not the `+libX` DEPENDS/
-feeds-install names: `libyaml` resolves (as a virtual/provides alias)
-to the real package `yaml`, `libpcre2` to `pcre2` (`libmnl`/`curl` keep
-their DEPENDS names as-is) — confirmed from `feeds-install.log`'s own
-`Installing package 'yaml' from packages` / `Installing package
-'pcre2' from base` lines after the first real-CI run kept hitting `No
-rule to make target 'package/libyaml/clean'` even past the cJSON fix.
-cJSON isn't in any OpenWrt feed for this release at all (`WARNING: No
-feed for package 'libcjson' found`, confirmed via CI), so it's vendored
-as its own in-tree SDK package (`tools/ci/openwrt-package-libcjson/
-Makefile`, source pinned to git tag `v1.7.18` — no hash-verified
-tarball, since this sandbox can't reach `github.com` either to source a
-checksum) and compiled the same explicit way as the other compile-time
-deps.
+OpenWrt uses the declared release SDK, its target compiler flags and staging
+sysroot. Its package architecture, resolved from `CONFIG_TARGET_ARCH_PACKAGES`
+or the SDK staging directory, must exactly match the config.
+Package formats follow the release family: 24.10 uses IPK/opkg; 25.12 and
+snapshots use APK. Stable Malta SDKs exist without a `profiles.json` file;
+its absence is not evidence that an SDK or package architecture is missing.
+See D-96 for the correction to the earlier discovery policy.
 
-D-51 subsequently activated the rest: the three non-`_kn` Entware targets
-(`aarch64-3.10`, `mips-3.4`, `mipsel-3.4`) plus a fourth never-tried-before
-one (`armv7-3.2`) reuse the identical `ownik/gh-action-entware-sdk`
-mechanism, and 18 of the remaining 21 OpenWrt package archs got a
-best-effort target/subtarget mapping (see D-51 for the confidence
-breakdown and the full list of what's still explicitly gated: 8 OpenWrt
-archs judged too ambiguous or endianness-mismatched to guess, plus `.apk`
-(OpenWrt ≥25.12) packaging for any target).
+OpenWrt dependency recipes are installed and compiled explicitly (`yaml`,
+`pcre2`, `libmnl`, `curl`). cJSON remains an in-tree SDK package pinned to its
+source tag and linked privately; the other feed libraries remain shared.
+No host-glibc binary is substituted for an SDK build. The package-contract,
+ELF and SDK tests gate publication alongside the two OpenWrt installation and
+upgrade checks in Router Emulator.
 
 ## UPX
 
-Today Go binaries are UPX-compressed except riscv64/mips64/mips64le/loong64.
-Package size is a non-goal for the C port; UPX increases startup RSS (whole
-image resident, non-shareable pages). Phase 8: measure C binary startup/RSS
-with and without UPX and keep it only if it does not regress RAM (expected
-outcome: drop UPX).
+The C backend does not use UPX. The measurements below record the Phase 8
+decision; references to the former Go build describe that historical audit.
+Package size remains a non-goal.
 
 **Measured (Phase 8, host x86_64, `magitrickled-c`, 266,520 → 98,652 bytes,
 37.01% ratio with `upx -9 --lzma`)**: 30-run average wall-clock startup

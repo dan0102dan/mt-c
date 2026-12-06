@@ -1,3 +1,4 @@
+import { test } from "bun:test";
 import { strict as assert } from "node:assert";
 
 import {
@@ -53,7 +54,7 @@ const options = (extra: Partial<ImportOptions> = {}): ImportOptions => ({
   ...extra,
 });
 
-Deno.test("staging imports has no shared editor or saved baseline references", () => {
+test("staging imports has no shared editor or saved baseline references", () => {
   const server = saved();
   const editor = copy(server);
   const plan = planImport(editor, { groups: [] }, options({ mode: "replace" }));
@@ -67,71 +68,65 @@ Deno.test("staging imports has no shared editor or saved baseline references", (
   assert.equal(editor.profiles[0].interfaces[0], "wg0");
 });
 
-Deno.test(
-  "group imports save edited dependencies without committing unrelated unfinished profiles",
-  () => {
-    const server = saved();
-    const editor = copy(server);
-    editor.profiles.push({ id: "unfinished", name: "", interfaces: [] });
-    const incoming = {
-      groups: [
-        {
-          ...copy(editor.groups[0]),
-          id: "deadc0de",
-          name: "Imported",
-          profile: "imported",
-          rules: [],
-        },
-      ],
-      profiles: [{ id: "imported", name: "Imported VPN", interfaces: ["tun0", "tun1"] }],
-    };
-    const plan = planImport(editor, incoming, options());
-    assertPlanCurrent(plan, editor);
-    const pending = stageImportDraft(server, editor, plan);
-    const current = copy(plan.next);
-    current.profiles.find((profile) => profile.id === "imported")!.name = "Edited imported profile";
-    current.profiles.find((profile) => profile.id === "imported")!.interfaces.reverse();
-    current.groups[1].name = "Edited imported group";
-    const target = projectImportDraft(pending, current, ["groups"]);
-    assert.deepEqual(
-      target.profiles.map((profile) => profile.id),
-      ["vpn", "imported"],
-    );
-    assert.equal(target.profiles[1].name, "Edited imported profile");
-    assert.equal(target.groups[1].name, "Edited imported group");
-    assert.equal(target.groups[1].interface, "tun1");
-    assert.deepEqual(target.subscriptions, server.subscriptions);
-    assert.deepEqual(target.settings, server.settings);
-    assert.equal(
-      current.profiles.some((profile) => profile.id === "unfinished"),
-      true,
-    );
-  },
-);
-
-Deno.test(
-  "an unchanged dependency that exists only in the editor is included with its route",
-  () => {
-    const server = saved();
-    const editor = copy(server);
-    const profile = { id: "draft_vpn", name: "Draft VPN", interfaces: ["tun0"] };
-    editor.profiles.push(profile);
-    const plan = planImport(
-      editor,
+test("group imports save edited dependencies without committing unrelated unfinished profiles", () => {
+  const server = saved();
+  const editor = copy(server);
+  editor.profiles.push({ id: "unfinished", name: "", interfaces: [] });
+  const incoming = {
+    groups: [
       {
-        groups: [{ ...copy(editor.groups[0]), id: "deadc0de", profile: profile.id, rules: [] }],
-        profiles: [profile],
+        ...copy(editor.groups[0]),
+        id: "deadc0de",
+        name: "Imported",
+        profile: "imported",
+        rules: [],
       },
-      options(),
-    );
-    const pending = stageImportDraft(server, editor, plan);
-    const target = projectImportDraft(pending, plan.next, ["groups"]);
-    assert.deepEqual(target.profiles.at(-1), profile);
-    assert.equal(target.groups.at(-1)?.profile, profile.id);
-  },
-);
+    ],
+    profiles: [{ id: "imported", name: "Imported VPN", interfaces: ["tun0", "tun1"] }],
+  };
+  const plan = planImport(editor, incoming, options());
+  assertPlanCurrent(plan, editor);
+  const pending = stageImportDraft(server, editor, plan);
+  const current = copy(plan.next);
+  current.profiles.find((profile) => profile.id === "imported")!.name = "Edited imported profile";
+  current.profiles.find((profile) => profile.id === "imported")!.interfaces.reverse();
+  current.groups[1].name = "Edited imported group";
+  const target = projectImportDraft(pending, current, ["groups"]);
+  assert.deepEqual(
+    target.profiles.map((profile) => profile.id),
+    ["vpn", "imported"],
+  );
+  assert.equal(target.profiles[1].name, "Edited imported profile");
+  assert.equal(target.groups[1].name, "Edited imported group");
+  assert.equal(target.groups[1].interface, "tun1");
+  assert.deepEqual(target.subscriptions, server.subscriptions);
+  assert.deepEqual(target.settings, server.settings);
+  assert.equal(
+    current.profiles.some((profile) => profile.id === "unfinished"),
+    true,
+  );
+});
 
-Deno.test("copied profile dependencies use the remapped identity in the Save payload", () => {
+test("an unchanged dependency that exists only in the editor is included with its route", () => {
+  const server = saved();
+  const editor = copy(server);
+  const profile = { id: "draft_vpn", name: "Draft VPN", interfaces: ["tun0"] };
+  editor.profiles.push(profile);
+  const plan = planImport(
+    editor,
+    {
+      groups: [{ ...copy(editor.groups[0]), id: "deadc0de", profile: profile.id, rules: [] }],
+      profiles: [profile],
+    },
+    options(),
+  );
+  const pending = stageImportDraft(server, editor, plan);
+  const target = projectImportDraft(pending, plan.next, ["groups"]);
+  assert.deepEqual(target.profiles.at(-1), profile);
+  assert.equal(target.groups.at(-1)?.profile, profile.id);
+});
+
+test("copied profile dependencies use the remapped identity in the Save payload", () => {
   const server = saved();
   const plan = planImport(
     server,
@@ -151,32 +146,29 @@ Deno.test("copied profile dependencies use the remapped identity in the Save pay
   assert.equal(target.groups.at(-1)?.profile, "copied_vpn");
 });
 
-Deno.test(
-  "partial imports save a referenced local-only profile and exclude unrelated drafts",
-  () => {
-    const server = saved();
-    const editor = copy(server);
-    const required = { id: "local", name: "Local VPN", interfaces: ["tun0"] };
-    editor.profiles.push(required, { id: "unfinished", name: "", interfaces: [] });
-    for (const section of ["groups", "subscriptions"] as const) {
-      for (const mode of ["merge", "replace"] as const) {
-        const plan = planImport(
-          editor,
-          { [section]: [{ ...copy(editor[section][0]), id: "deadc0de", profile: required.id }] },
-          options({ mode, selected: new Set([section]) }),
-        );
-        assertPlanCurrent(plan, editor);
-        const pending = stageImportDraft(server, editor, plan);
-        const target = projectImportDraft(pending, plan.next, [section]);
-        assert.deepEqual(target.profiles, [...server.profiles, required]);
-        assert.equal(target[section].at(-1)?.profile, required.id);
-        assert.equal(target[section].at(-1)?.interface, "tun0");
-      }
+test("partial imports save a referenced local-only profile and exclude unrelated drafts", () => {
+  const server = saved();
+  const editor = copy(server);
+  const required = { id: "local", name: "Local VPN", interfaces: ["tun0"] };
+  editor.profiles.push(required, { id: "unfinished", name: "", interfaces: [] });
+  for (const section of ["groups", "subscriptions"] as const) {
+    for (const mode of ["merge", "replace"] as const) {
+      const plan = planImport(
+        editor,
+        { [section]: [{ ...copy(editor[section][0]), id: "deadc0de", profile: required.id }] },
+        options({ mode, selected: new Set([section]) }),
+      );
+      assertPlanCurrent(plan, editor);
+      const pending = stageImportDraft(server, editor, plan);
+      const target = projectImportDraft(pending, plan.next, [section]);
+      assert.deepEqual(target.profiles, [...server.profiles, required]);
+      assert.equal(target[section].at(-1)?.profile, required.id);
+      assert.equal(target[section].at(-1)?.interface, "tun0");
     }
-  },
-);
+  }
+});
 
-Deno.test("partial imports save an edited current primary and only derived consumer fields", () => {
+test("partial imports save an edited current primary and only derived consumer fields", () => {
   const server = saved();
   for (const section of ["groups", "subscriptions"] as const) {
     const editor = copy(server);
@@ -198,105 +190,93 @@ Deno.test("partial imports save an edited current primary and only derived consu
   }
 });
 
-Deno.test(
-  "profile imports update consumer interfaces without saving unrelated group and subscription drafts",
-  () => {
-    const server = saved();
-    const editor = copy(server);
-    editor.groups[0].name = "Unrelated unfinished group";
-    editor.groups[0].rules[0].rule = "";
-    editor.subscriptions[0].url = "unfinished URL";
-    editor.groups.push({
-      ...copy(editor.groups[0]),
-      id: "deadc0de",
-      name: "Local new group",
-      rules: [],
-    });
-    const plan = planImport(
-      editor,
-      { profiles: [{ ...editor.profiles[0], interfaces: ["tun0"] }] },
-      options({ mode: "replace", selected: new Set(["profiles"]) }),
-    );
-    assertPlanCurrent(plan, editor);
-    const pending = stageImportDraft(server, editor, plan);
-    const current = copy(plan.next);
-    current.profiles[0].interfaces = ["tun1", "tun0"];
-    const target = projectImportDraft(pending, current, ["profiles", "settings"]);
-    assert.deepEqual(target.groups, [{ ...server.groups[0], interface: "tun1" }]);
-    assert.deepEqual(target.subscriptions, [{ ...server.subscriptions[0], interface: "tun1" }]);
-    assert.deepEqual(target.profiles[0].interfaces, ["tun1", "tun0"]);
-    assert.equal(current.groups.length, 2);
-    assert.equal(current.groups[0].rules[0].rule, "");
-  },
-);
+test("profile imports update consumer interfaces without saving unrelated group and subscription drafts", () => {
+  const server = saved();
+  const editor = copy(server);
+  editor.groups[0].name = "Unrelated unfinished group";
+  editor.groups[0].rules[0].rule = "";
+  editor.subscriptions[0].url = "unfinished URL";
+  editor.groups.push({
+    ...copy(editor.groups[0]),
+    id: "deadc0de",
+    name: "Local new group",
+    rules: [],
+  });
+  const plan = planImport(
+    editor,
+    { profiles: [{ ...editor.profiles[0], interfaces: ["tun0"] }] },
+    options({ mode: "replace", selected: new Set(["profiles"]) }),
+  );
+  assertPlanCurrent(plan, editor);
+  const pending = stageImportDraft(server, editor, plan);
+  const current = copy(plan.next);
+  current.profiles[0].interfaces = ["tun1", "tun0"];
+  const target = projectImportDraft(pending, current, ["profiles", "settings"]);
+  assert.deepEqual(target.groups, [{ ...server.groups[0], interface: "tun1" }]);
+  assert.deepEqual(target.subscriptions, [{ ...server.subscriptions[0], interface: "tun1" }]);
+  assert.deepEqual(target.profiles[0].interfaces, ["tun1", "tun0"]);
+  assert.equal(current.groups.length, 2);
+  assert.equal(current.groups[0].rules[0].rule, "");
+});
 
-Deno.test(
-  "multiple imports compose intent and Replace clears an already locally emptied section",
-  () => {
-    const server = saved();
-    const editor = copy(server);
-    editor.groups = [];
-    const groupPlan = planImport(editor, { groups: [] }, options({ mode: "replace" }));
-    const first = stageImportDraft(server, editor, groupPlan);
-    const subscriptionPlan = planImport(
-      groupPlan.next,
-      { subscriptions: [{ ...copy(server.subscriptions[0]), name: "Imported list" }] },
-      options({ mode: "replace", selected: new Set(["subscriptions"]) }),
-    );
-    const composed = stageImportDraft(server, groupPlan.next, subscriptionPlan, first);
-    const target = projectImportDraft(composed, subscriptionPlan.next, ["groups"]);
-    assert.deepEqual(target.groups, []);
-    assert.equal(target.subscriptions[0].name, "Imported list");
-    assert.deepEqual(target.profiles, server.profiles);
-    assert.deepEqual(first.sections, ["groups"]);
-    assert.deepEqual(composed.sections, ["groups", "subscriptions"]);
-  },
-);
+test("multiple imports compose intent and Replace clears an already locally emptied section", () => {
+  const server = saved();
+  const editor = copy(server);
+  editor.groups = [];
+  const groupPlan = planImport(editor, { groups: [] }, options({ mode: "replace" }));
+  const first = stageImportDraft(server, editor, groupPlan);
+  const subscriptionPlan = planImport(
+    groupPlan.next,
+    { subscriptions: [{ ...copy(server.subscriptions[0]), name: "Imported list" }] },
+    options({ mode: "replace", selected: new Set(["subscriptions"]) }),
+  );
+  const composed = stageImportDraft(server, groupPlan.next, subscriptionPlan, first);
+  const target = projectImportDraft(composed, subscriptionPlan.next, ["groups"]);
+  assert.deepEqual(target.groups, []);
+  assert.equal(target.subscriptions[0].name, "Imported list");
+  assert.deepEqual(target.profiles, server.profiles);
+  assert.deepEqual(first.sections, ["groups"]);
+  assert.deepEqual(composed.sections, ["groups", "subscriptions"]);
+});
 
-Deno.test(
-  "Save on another page includes that page's latest edits while retaining the imported section",
-  () => {
-    const server = saved();
-    const plan = planImport(server, { groups: [] }, options({ mode: "replace" }));
-    const pending = stageImportDraft(server, server, plan);
-    const current = copy(plan.next);
-    current.subscriptions[0].name = "Edited list";
-    current.profiles.push({ id: "unfinished", name: "", interfaces: [] });
-    const target = projectImportDraft(pending, current, ["subscriptions"]);
-    assert.deepEqual(target.groups, []);
-    assert.equal(target.subscriptions[0].name, "Edited list");
-    assert.deepEqual(target.profiles, server.profiles);
-  },
-);
+test("Save on another page includes that page's latest edits while retaining the imported section", () => {
+  const server = saved();
+  const plan = planImport(server, { groups: [] }, options({ mode: "replace" }));
+  const pending = stageImportDraft(server, server, plan);
+  const current = copy(plan.next);
+  current.subscriptions[0].name = "Edited list";
+  current.profiles.push({ id: "unfinished", name: "", interfaces: [] });
+  const target = projectImportDraft(pending, current, ["subscriptions"]);
+  assert.deepEqual(target.groups, []);
+  assert.equal(target.subscriptions[0].name, "Edited list");
+  assert.deepEqual(target.profiles, server.profiles);
+});
 
-Deno.test(
-  "accepting Save preserves unrelated drafts and edits made while the request is running",
-  () => {
-    const submitted = saved();
-    submitted.groups[0].name = "Submitted group";
-    const current = copy(submitted);
-    current.groups[0].name = "Typed while saving";
-    current.groups[0].rules.push({
-      ...current.groups[0].rules[0],
-      id: "facefeed",
-      rule: "new.example",
-    });
-    current.profiles.push({ id: "unfinished", name: "", interfaces: [] });
-    current.subscriptions = [];
-    const confirmed = copy(submitted);
-    confirmed.settings.daemonOnly = "server-owned update";
-    const result = rebaseImportDraft(submitted, current, confirmed);
-    assert.equal(result.groups[0].name, "Typed while saving");
-    assert.equal(result.groups[0].rules.length, 2);
-    assert.deepEqual(result.profiles, current.profiles);
-    assert.deepEqual(result.subscriptions, []);
-    assert.equal(result.settings.daemonOnly, "server-owned update");
-    assert.deepEqual(submitted, savedWithName("Submitted group"));
-    result.groups[0].rules[0].enable = false;
-    assert.equal(current.groups[0].rules[0].enable, true);
-    assert.equal(confirmed.groups[0].rules[0].enable, true);
-  },
-);
+test("accepting Save preserves unrelated drafts and edits made while the request is running", () => {
+  const submitted = saved();
+  submitted.groups[0].name = "Submitted group";
+  const current = copy(submitted);
+  current.groups[0].name = "Typed while saving";
+  current.groups[0].rules.push({
+    ...current.groups[0].rules[0],
+    id: "facefeed",
+    rule: "new.example",
+  });
+  current.profiles.push({ id: "unfinished", name: "", interfaces: [] });
+  current.subscriptions = [];
+  const confirmed = copy(submitted);
+  confirmed.settings.daemonOnly = "server-owned update";
+  const result = rebaseImportDraft(submitted, current, confirmed);
+  assert.equal(result.groups[0].name, "Typed while saving");
+  assert.equal(result.groups[0].rules.length, 2);
+  assert.deepEqual(result.profiles, current.profiles);
+  assert.deepEqual(result.subscriptions, []);
+  assert.equal(result.settings.daemonOnly, "server-owned update");
+  assert.deepEqual(submitted, savedWithName("Submitted group"));
+  result.groups[0].rules[0].enable = false;
+  assert.equal(current.groups[0].rules[0].enable, true);
+  assert.equal(confirmed.groups[0].rules[0].enable, true);
+});
 
 function savedWithName(name: string): Snapshot {
   const snapshot = saved();
@@ -304,28 +284,25 @@ function savedWithName(name: string): Snapshot {
   return snapshot;
 }
 
-Deno.test(
-  "server canonicalization is accepted while later order and setting edits remain drafts",
-  () => {
-    const submitted = saved();
-    submitted.profiles[0].name = "  VPN  ";
-    submitted.groups.push({ ...copy(submitted.groups[0]), id: "deadbeef", rules: [] });
-    const confirmed = copy(submitted);
-    confirmed.profiles[0].name = "VPN";
-    const current = copy(submitted);
-    current.groups.reverse();
-    current.settings.keeneticPolicy = { enabled: true, policyId: "NewPolicy", mode: "include" };
-    const result = rebaseImportDraft(submitted, current, confirmed);
-    assert.equal(result.profiles[0].name, "VPN");
-    assert.deepEqual(
-      result.groups.map((group) => group.id),
-      ["deadbeef", "11223344"],
-    );
-    assert.deepEqual(result.settings, current.settings);
-  },
-);
+test("server canonicalization is accepted while later order and setting edits remain drafts", () => {
+  const submitted = saved();
+  submitted.profiles[0].name = "  VPN  ";
+  submitted.groups.push({ ...copy(submitted.groups[0]), id: "deadbeef", rules: [] });
+  const confirmed = copy(submitted);
+  confirmed.profiles[0].name = "VPN";
+  const current = copy(submitted);
+  current.groups.reverse();
+  current.settings.keeneticPolicy = { enabled: true, policyId: "NewPolicy", mode: "include" };
+  const result = rebaseImportDraft(submitted, current, confirmed);
+  assert.equal(result.profiles[0].name, "VPN");
+  assert.deepEqual(
+    result.groups.map((group) => group.id),
+    ["deadbeef", "11223344"],
+  );
+  assert.deepEqual(result.settings, current.settings);
+});
 
-Deno.test("derived primary normalization does not create false dirty consumers after Save", () => {
+test("derived primary normalization does not create false dirty consumers after Save", () => {
   const atSave = saved();
   atSave.profiles[0].interfaces = ["tun0"];
   atSave.groups[0].name = "Unrelated draft name";

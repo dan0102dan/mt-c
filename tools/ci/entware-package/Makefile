@@ -37,6 +37,10 @@ $(shell mkdir -p $(MAGITRICKLE_TOOLCHAIN_DIR) && \
 MAGITRICKLE_DYNAMIC_LINKER:=ld.so.1
 ifneq ($(findstring aarch64,$(MAGITRICKLE_TARGET)),)
 MAGITRICKLE_DYNAMIC_LINKER:=ld-linux-aarch64.so.1
+else ifneq ($(filter armv7-%,$(MAGITRICKLE_TARGET)),)
+MAGITRICKLE_DYNAMIC_LINKER:=ld-linux.so.3
+else ifneq ($(filter x64-%,$(MAGITRICKLE_TARGET)),)
+MAGITRICKLE_DYNAMIC_LINKER:=ld-linux-x86-64.so.2
 endif
 
 # Mirrors the root Makefile's own $(filter %_kn,$(TARGET)) gate: only

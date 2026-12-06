@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 import { generalSettings } from "../mocks/general-settings";
+import { openMobileNavigation } from "./fixtures/navigation";
 
 type Operation = {
   id: string;
@@ -85,8 +86,7 @@ async function backend(page: Page) {
 }
 
 async function showPage(page: Page, name: "Groups" | "Settings") {
-  const menu = page.getByRole("button", { name: "Open menu", exact: true });
-  if (await menu.isVisible()) await menu.click();
+  await openMobileNavigation(page);
   if (name === "Groups") await page.getByRole("tab", { name: "Routing", exact: true }).click();
   await page.getByRole("tab", { name, exact: true }).click();
 }

@@ -1,7 +1,7 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 // Production frontend keyboard-scroll diagnostics with deterministic API fixtures.
 // Start the same build variant before and after a change, then run:
-// node tools/bench/frontend-scroll.mjs --url http://localhost:5197 --out /tmp/scroll.json
+// bun tools/bench/frontend-scroll.mjs --url http://localhost:5197 --out /tmp/scroll.json
 // Optional: --browser webkit --executable /path/to/webkit-launcher
 // Optional: --scenario panels|rules|mixed to isolate a rendering workload.
 // Results include raw rAF positions, row identities and Chromium CPU profiles.

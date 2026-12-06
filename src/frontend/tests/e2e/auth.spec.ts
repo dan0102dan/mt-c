@@ -60,6 +60,7 @@ test.describe("Authentication", () => {
   });
 
   test("should show error on failure", async ({ page }) => {
+    await page.clock.install({ time: new Date("2026-01-01T10:00:00Z") });
     // Mock login failure
     await page.route("**/auth", async (route) => {
       if (route.request().method() === "POST") {
@@ -70,12 +71,18 @@ test.describe("Authentication", () => {
     });
 
     await authPage.goto();
+    await expect(authPage.loginInput).toBeVisible();
+    // Keep the one-second error state stable while checking its CSS transition.
+    await page.clock.pauseAt(new Date("2026-01-01T12:00:00Z"));
     await authPage.login("admin", "wrong");
 
     // Expect error indication
     // Note: Toast might not be visible if Toast component is not in AuthPage, checking button class.
     await expect(authPage.signInButton).toHaveClass(/fail/);
     await expect(authPage.signInButton).toHaveCSS("color", "rgb(248, 81, 73)");
+    await page.clock.fastForward(1000);
+    await page.clock.resume();
+    await expect(authPage.signInButton).not.toHaveClass(/fail/);
   });
   test("shows ambient branding without interrupting form focus or reduced motion", async ({
     page,

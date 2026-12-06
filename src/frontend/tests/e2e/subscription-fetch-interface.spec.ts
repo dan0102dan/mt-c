@@ -2,6 +2,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import type { Profile, Subscription } from "../../src/types";
 import { mockBackgroundApi } from "./fixtures/background-api";
+import { openMobileNavigation } from "./fixtures/navigation";
 
 test.use({ viewport: { width: 1280, height: 900 } });
 
@@ -114,9 +115,7 @@ async function backend(page: Page, initial: Subscription[]) {
 }
 
 async function openSubscriptions(page: Page) {
-  const menu = page.locator(".mobile-dropdown-btn");
-  if ((await menu.isVisible()) && (await menu.getAttribute("aria-expanded")) !== "true")
-    await menu.click();
+  await openMobileNavigation(page);
   await page.getByRole("tab", { name: "Маршрутизация", exact: true }).click();
   await page
     .getByRole("tablist", { name: "Маршрутизация", exact: true })

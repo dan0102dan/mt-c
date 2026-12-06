@@ -1,0 +1,229 @@
+{
+  "baseline_commit": "3901a0ef462dbde1321879f7138ac6887e9cacb1",
+  "baseline_actions": {
+    "run_id": 47534886512,
+    "sha": "3901a0ef462dbde1321879f7138ac6887e9cacb1",
+    "labels": [
+      "ubuntu-24.04"
+    ],
+    "workflow_wall_s": 6686,
+    "frontend_job_s": 1398,
+    "frontend_generic_e2e_step_s": 1215,
+    "frontend_generic_e2e_count": 497,
+    "frontend_generic_e2e_workers": 1,
+    "frontend_keenetic_e2e_step_s": 77,
+    "frontend_keenetic_e2e_count": 27,
+    "frontend_keenetic_e2e_workers": 1,
+    "frontend_unit_step_s": 21,
+    "frontend_unit_passed": 410,
+    "frontend_unit_substeps": 79,
+    "frontend_unit_failed": 0,
+    "frontend_build_platform_bundles_s": 31,
+    "frontend_typecheck_s": 11,
+    "package_job_count": 71,
+    "package_peak_parallel": 12,
+    "package_phase_wall_s": 5246,
+    "package_execution_sum_s": 54889,
+    "package_execution_median_s": 765,
+    "package_queue_median_s": 1754,
+    "package_queue_max_s": 3902,
+    "critical_final_job_id": 145727213035,
+    "critical_final_job_execution_s": 2642,
+    "critical_final_job_queue_s": 2606,
+    "critical_final_job_sdk_step_s": 2631,
+    "critical_final_job_observation": "Prebuilt SDK download finished in about 32 seconds. No source SDK fallback. Preparation/build after extraction consumed about 2569 seconds; logs were redirected by the workflow."
+  },
+  "local_environment": {
+    "cpus": 4,
+    "node": "24.22.3",
+    "npm": "11.19.1",
+    "bun": "1.4.5",
+    "execution": "Alternating baseline/candidate commands, three builds each; same host and CPU affinity; existing locked dependencies; candidate PATH has no Node or Deno runtime",
+    "bundle_files_compared": 10,
+    "all_bundle_files_byte_identical": true
+  },
+  "local_builds": [
+    {
+      "side": "baseline",
+      "scope": "generic production build",
+      "median_wall_seconds": 18.428,
+      "runs": [
+        {
+          "label": "baseline-build-1",
+          "command": [
+            "npm",
+            "run",
+            "build",
+            "--",
+            "--outDir",
+            "../../.build/frontend-generic"
+          ],
+          "commit": "3901a0ef462dbde1321879f7138ac6887e9cacb1",
+          "dirty_worktree": false,
+          "started_at": "2026-12-05T19:43:55.010762+00:00",
+          "wall_seconds": 19.383,
+          "user_seconds": 25.212,
+          "system_seconds": 6.038,
+          "largest_child_max_rss_kib": 1584664,
+          "exit_code": 0,
+          "cpu_affinity": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "platform": "Linux-6.18.64-x86_64-with-glibc2.41"
+        },
+        {
+          "label": "baseline-build-2",
+          "command": [
+            "npm",
+            "run",
+            "build",
+            "--",
+            "--outDir",
+            "../../.build/frontend-generic"
+          ],
+          "commit": "3901a0ef462dbde1321879f7138ac6887e9cacb1",
+          "dirty_worktree": false,
+          "started_at": "2026-12-05T19:44:31.692919+00:00",
+          "wall_seconds": 18.428,
+          "user_seconds": 25.674,
+          "system_seconds": 4.132,
+          "largest_child_max_rss_kib": 1415256,
+          "exit_code": 0,
+          "cpu_affinity": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "platform": "Linux-6.18.64-x86_64-with-glibc2.41"
+        },
+        {
+          "label": "baseline-build-3",
+          "command": [
+            "npm",
+            "run",
+            "build",
+            "--",
+            "--outDir",
+            "../../.build/frontend-generic"
+          ],
+          "commit": "3901a0ef462dbde1321879f7138ac6887e9cacb1",
+          "dirty_worktree": false,
+          "started_at": "2026-12-05T19:45:07.566627+00:00",
+          "wall_seconds": 17.892,
+          "user_seconds": 25.301,
+          "system_seconds": 3.768,
+          "largest_child_max_rss_kib": 1417536,
+          "exit_code": 0,
+          "cpu_affinity": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "platform": "Linux-6.18.64-x86_64-with-glibc2.41"
+        }
+      ]
+    },
+    {
+      "side": "candidate",
+      "scope": "generic production build",
+      "median_wall_seconds": 17.327,
+      "runs": [
+        {
+          "label": "candidate-build-1",
+          "command": [
+            "bun",
+            "run",
+            "build",
+            "--outDir",
+            "../../.build/frontend-generic"
+          ],
+          "commit": "3901a0ef462dbde1321879f7138ac6887e9cacb1",
+          "dirty_worktree": true,
+          "started_at": "2026-12-05T19:44:14.476532+00:00",
+          "wall_seconds": 17.162,
+          "user_seconds": 33.921,
+          "system_seconds": 5.241,
+          "largest_child_max_rss_kib": 1443184,
+          "exit_code": 0,
+          "cpu_affinity": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "platform": "Linux-6.18.64-x86_64-with-glibc2.41"
+        },
+        {
+          "label": "candidate-build-2",
+          "command": [
+            "bun",
+            "run",
+            "build",
+            "--outDir",
+            "../../.build/frontend-generic"
+          ],
+          "commit": "3901a0ef462dbde1321879f7138ac6887e9cacb1",
+          "dirty_worktree": true,
+          "started_at": "2026-12-05T19:44:50.180340+00:00",
+          "wall_seconds": 17.327,
+          "user_seconds": 33.631,
+          "system_seconds": 4.066,
+          "largest_child_max_rss_kib": 1605716,
+          "exit_code": 0,
+          "cpu_affinity": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "platform": "Linux-6.18.64-x86_64-with-glibc2.41"
+        },
+        {
+          "label": "candidate-build-3",
+          "command": [
+            "bun",
+            "run",
+            "build",
+            "--outDir",
+            "../../.build/frontend-generic"
+          ],
+          "commit": "3901a0ef462dbde1321879f7138ac6887e9cacb1",
+          "dirty_worktree": true,
+          "started_at": "2026-12-05T19:45:25.515881+00:00",
+          "wall_seconds": 18.897,
+          "user_seconds": 34.115,
+          "system_seconds": 5.016,
+          "largest_child_max_rss_kib": 1468136,
+          "exit_code": 0,
+          "cpu_affinity": [
+            0,
+            1,
+            2,
+            3
+          ],
+          "platform": "Linux-6.18.64-x86_64-with-glibc2.41"
+        }
+      ]
+    }
+  ],
+  "coverage": {
+    "e2e_generic": 497,
+    "e2e_keenetic": 27,
+    "unit_bun": 474,
+    "unit_deno": 410,
+    "unit_deno_steps": 79,
+    "unit_describe_containers": 15,
+    "assertion_calls_before": 2053,
+    "assertion_calls_after": 2053
+  },
+  "limitations": [
+    "GitHub Actions wall time, execution time and queue time are distinct metrics.",
+    "The local old Deno unit run could not load JSR; do not compare its failed duration with successful Bun tests.",
+    "Local browser download was unavailable; complete browser coverage must be verified by the GitHub Actions run."
+  ]
+}

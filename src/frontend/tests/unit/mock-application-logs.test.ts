@@ -1,3 +1,4 @@
+import { test } from "bun:test";
 import { strict as assert } from "node:assert";
 import { Hono } from "hono";
 
@@ -58,7 +59,7 @@ function eventsFrom(response: Response) {
   };
 }
 
-Deno.test("dev logs mock is disabled by default and only Start produces requests", async () => {
+test("dev logs mock is disabled by default and only Start produces requests", async () => {
   const f = fixture();
   try {
     const state = await f.capture();
@@ -94,7 +95,7 @@ Deno.test("dev logs mock is disabled by default and only Start produces requests
   }
 });
 
-Deno.test("dev SSE replays history, then streams live records and resumes by cursor", async () => {
+test("dev SSE replays history, then streams live records and resumes by cursor", async () => {
   const f = fixture();
   try {
     const start = await f.set(true);
@@ -145,7 +146,7 @@ Deno.test("dev SSE replays history, then streams live records and resumes by cur
   }
 });
 
-Deno.test("dev log detail level is enforced by the current mock config", async () => {
+test("dev log detail level is enforced by the current mock config", async () => {
   const f = fixture("warn");
   try {
     assert.equal((await f.set(true)).through, "0");
@@ -164,7 +165,7 @@ Deno.test("dev log detail level is enforced by the current mock config", async (
   }
 });
 
-Deno.test("dev stream validates session/cursor without starting capture", async () => {
+test("dev stream validates session/cursor without starting capture", async () => {
   const f = fixture();
   try {
     for (const path of [

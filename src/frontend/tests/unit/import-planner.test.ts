@@ -1,3 +1,4 @@
+import { test } from "bun:test";
 import { strict as assert } from "node:assert";
 
 import { ImportPlannerSession } from "../../src/modules/config-transfer/import-planner";
@@ -19,7 +20,7 @@ const current = (): Snapshot => ({
   settings: {},
 });
 
-Deno.test("worker session returns small metadata and applies only the newest selection", () => {
+test("worker session returns small metadata and applies only the newest selection", () => {
   const baseline = current();
   const incoming = { groups: [group("55667788", "A"), group("99aabbcc", "B")] };
   const original = JSON.stringify({ baseline, incoming });
@@ -40,7 +41,7 @@ Deno.test("worker session returns small metadata and applies only the newest sel
   assert.equal(incoming.groups[0].rules[0].name, "");
 });
 
-Deno.test("worker session keeps allocated copy IDs stable while preview choices change", () => {
+test("worker session keeps allocated copy IDs stable while preview choices change", () => {
   const baseline = current();
   const session = new ImportPlannerSession(baseline, { groups: [group("aabbccdd", "Incoming")] });
   session.preview({

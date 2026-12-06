@@ -24,7 +24,7 @@ jobs:
           sudo apt-get install -y libyaml-dev libpcre2-dev libmnl-dev libcjson-dev libcurl4-openssl-dev iptables ipset iproute2
       - name: Build recovery tests with Keenetic code enabled
         working-directory: src/backend-c
-        run: make ENTWARE_KN=1 CFLAGS_EXTRA=-Werror build/host/tests/test_nfrebuild_recovery build/host/tests/test_nfcommit build/host/tests/test_ipset_refresh build/host/tests/test_ipset_refresh_app build/host/tests/test_ipset_nl_parser build/host/tests/test_ipset_nl_commands
+        run: make -j"$(nproc)" ENTWARE_KN=1 CFLAGS_EXTRA=-Werror build/host/tests/test_nfrebuild_recovery build/host/tests/test_nfcommit build/host/tests/test_ipset_refresh build/host/tests/test_ipset_refresh_app build/host/tests/test_ipset_nl_parser build/host/tests/test_ipset_nl_commands
       - name: Deterministic fake and fault-injection tests
         working-directory: src/backend-c
         run: |
@@ -71,7 +71,7 @@ jobs:
         working-directory: src/backend-c
         run: |
           set -euo pipefail
-          make ENTWARE_KN=1 CFLAGS_EXTRA=-Werror build/host/dnsqueue-peer
+          make -j"$(nproc)" ENTWARE_KN=1 CFLAGS_EXTRA=-Werror build/host/dnsqueue-peer
           sudo modprobe nfnetlink_queue
           sudo modprobe xt_NFQUEUE
           failed=0

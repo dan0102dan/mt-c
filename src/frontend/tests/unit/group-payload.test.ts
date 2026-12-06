@@ -1,3 +1,4 @@
+import { test } from "bun:test";
 import { strict as assert } from "node:assert";
 
 import { buildGroupUpdate, snapshotGroupRules } from "../../src/modules/groups/group-payload";
@@ -18,7 +19,7 @@ const large = (): Group => ({
     enable: true,
   })),
 });
-Deno.test("50k group metadata and one-rule edits do not resend rule arrays", () => {
+test("50k group metadata and one-rule edits do not resend rule arrays", () => {
   const group = large();
   const baseline = snapshotGroupRules([group]).get(group.id)!;
   group.name = "renamed";
@@ -32,7 +33,7 @@ Deno.test("50k group metadata and one-rule edits do not resend rule arrays", () 
   assert.equal(payload.ruleChanges[0].previous.name, "");
   assert(JSON.stringify(payload).length < 1024);
 });
-Deno.test("new/imported/reordered groups preserve full desired rule order", () => {
+test("new/imported/reordered groups preserve full desired rule order", () => {
   const group = large();
   const baseline = snapshotGroupRules([group]).get(group.id)!;
   assert("rules" in buildGroupUpdate(group, undefined));
@@ -42,7 +43,7 @@ Deno.test("new/imported/reordered groups preserve full desired rule order", () =
   assert.equal(payload.rules[0].id, baseline[49999].id);
 });
 
-Deno.test("group priority updates preserve profiles and allow switching to a direct route", () => {
+test("group priority updates preserve profiles and allow switching to a direct route", () => {
   const group = large();
   const baseline = snapshotGroupRules([group]).get(group.id)!;
   group.priority = 900;
@@ -61,7 +62,7 @@ Deno.test("group priority updates preserve profiles and allow switching to a dir
   assert.deepEqual(direct.ruleChanges, []);
 });
 
-Deno.test("blank drafts are omitted before choosing a patch or a full replacement", () => {
+test("blank drafts are omitted before choosing a patch or a full replacement", () => {
   const group = large();
   group.rules = group.rules.slice(0, 2);
   const baseline = snapshotGroupRules([group]).get(group.id)!;

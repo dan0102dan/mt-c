@@ -1,4 +1,3 @@
-// deno-lint-ignore-file prefer-const
 export function persistedState<T>(key: string, defaults: T) {
   const stored = localStorage.getItem(key);
   let value = { value: defaults };

@@ -1,5 +1,5 @@
+import { describe, it } from "bun:test";
 import { strictEqual } from "node:assert";
-import { describe, it } from "jsr:@std/testing@1.0.19/bdd";
 
 import {
   isValidDomain,

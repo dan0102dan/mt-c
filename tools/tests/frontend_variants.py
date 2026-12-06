@@ -12,22 +12,22 @@ with tempfile.TemporaryDirectory(prefix='mt-frontend-variants-') as tmp:
     shutil.copy(REPO / 'Makefile', root / 'Makefile')
     front = root / 'src/frontend'
     (front / 'src').mkdir(parents=True)
-    for name in ('package.json', 'package-lock.json', 'vite.config.ts', 'tsconfig.json'):
+    for name in ('package.json', 'bun.lock', 'bunfig.toml', 'vite.config.ts', 'tsconfig.json'):
         (front / name).write_text('{}\n')
     tools = root / 'test-bin'
     tools.mkdir()
-    npm = tools / 'npm'
-    npm.write_text('''#!/usr/bin/env python3
+    bun = tools / 'bun'
+    bun.write_text('''#!/usr/bin/env python3
 import os, sys
 from pathlib import Path
-if sys.argv[1:] == ['install']: sys.exit(0)
-assert sys.argv[1:4] == ['run', 'build', '--'], sys.argv
+if sys.argv[1:] == ['install', '--frozen-lockfile']: sys.exit(0)
+assert sys.argv[1:3] == ['run', 'build'], sys.argv
 out = Path(sys.argv[sys.argv.index('--outDir') + 1])
 out.mkdir(parents=True, exist_ok=True)
 (out / 'index.html').write_text('KN=' + os.environ['VITE_ENTWARE_KN'])
 with Path(os.environ['BUILD_LOG']).open('a') as log: log.write(str(out) + '\\n')
 ''')
-    npm.chmod(0o755)
+    bun.chmod(0o755)
     log = root / 'builds.log'
     env = dict(os.environ, PATH=str(tools) + os.pathsep + os.environ['PATH'],
                BUILD_LOG=str(log), ENTWARE_KN='1')

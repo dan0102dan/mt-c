@@ -49,3 +49,28 @@ TCP opens a connection for each request. Latency includes TCP connection setup, 
 host C daemon first; its historical frozen numbers use the earlier loader.
 New response checks and elapsed-time accounting do not retroactively change
 the old JSONL files.
+
+## CI and frontend commands
+
+`ci-measure.py` records a command's wall time, exit status, CPU affinity and
+repository commit, and writes its complete output to a sibling `.log` file.
+Use separate baseline and candidate worktrees on the same otherwise idle host;
+alternate at least three runs and compare medians. Install dependencies before
+measuring a build, and keep the browser revision and test selection unchanged
+when comparing E2E execution.
+
+```sh
+python3 tools/bench/ci-measure.py --label frontend-build --cpus 4 \
+  --cwd src/frontend --output /tmp/frontend-build.json -- bun run build
+python3 tools/bench/ci-measure.py --label frontend-e2e --cpus 4 \
+  --cwd src/frontend --output /tmp/frontend-e2e.json -- \
+  bun run test:e2e --grep-invert @entware_kn --workers=4
+```
+
+The initial Bun migration measurements are in
+[results/bun-ci-baseline.json](results/bun-ci-baseline.json). The three paired
+production builds produced byte-identical bundles. The old workflow's successful
+[main run](https://github.com/dan0102dan/mt-c/actions/runs/47534886512) supplies
+the CI baseline. Compare its job/step execution times separately from time spent
+waiting for a runner. Do not compare a failed or partially rerun pipeline with a
+single successful complete run, or report the sum of runner times as elapsed time.

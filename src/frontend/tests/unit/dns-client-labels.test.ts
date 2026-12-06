@@ -1,3 +1,4 @@
+import { test } from "bun:test";
 import assert from "node:assert/strict";
 
 import {
@@ -23,7 +24,7 @@ const row = (id = 1, name?: string, client = "::ffff:192.168.1.42") => ({
 });
 const event = (type: string, value: unknown) => ({ event: type, data: JSON.stringify(value) });
 
-Deno.test("normalize only actual IPv4-mapped addresses, in all supported representations", () => {
+test("normalize only actual IPv4-mapped addresses, in all supported representations", () => {
   for (const ip of ["::ffff:192.168.1.42", "::FFFF:c0a8:12a", "0:0:0:0:0:ffff:c0a8:012a"])
     assert.equal(normalizeDnsClientAddress(ip), "192.168.1.42");
   for (const ip of [
@@ -38,7 +39,7 @@ Deno.test("normalize only actual IPv4-mapped addresses, in all supported represe
     assert.equal(normalizeDnsClientAddress(ip), ip);
 });
 
-Deno.test("client aliases remain optional, UTF-8 bounded and are not filter identities", () => {
+test("client aliases remain optional, UTF-8 bounded and are not filter identities", () => {
   assert(isDnsClientName("Телефон 📱"));
   assert(!isDnsClientName("\nInjected"));
   assert(!isDnsClientName("я".repeat(64)));
@@ -59,7 +60,7 @@ Deno.test("client aliases remain optional, UTF-8 bounded and are not filter iden
   assert.equal(badLabel.queries[0].client, "192.168.1.42");
 });
 
-Deno.test("alias refresh replaces existing rows atomically and removes missing names", () => {
+test("alias refresh replaces existing rows atomically and removes missing names", () => {
   const receive = createSnapshotReceiver();
   let state = applyDnsEvent(
     { queries: [], capacity: 1000 },
@@ -84,7 +85,7 @@ Deno.test("alias refresh replaces existing rows atomically and removes missing n
   assert.equal(state.queries[0].client, "192.168.1.42");
 });
 
-Deno.test("newest rows control labels; old aliases never reappear after a name is removed", () => {
+test("newest rows control labels; old aliases never reappear after a name is removed", () => {
   assert.equal(dnsClientNames([row(2), row(1, "Stale name")]).size, 0);
   assert.equal(dnsClientNames([row(1, "Stale name"), row(2)]).size, 0);
   assert.equal(
@@ -93,7 +94,7 @@ Deno.test("newest rows control labels; old aliases never reappear after a name i
   );
 });
 
-Deno.test("bounded snapshot batches still fit with longest escaped domain and name", () => {
+test("bounded snapshot batches still fit with longest escaped domain and name", () => {
   const queries = Array.from({ length: 32 }, (_, index) => ({
     ...row(index + 1, "\\".repeat(127), "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"),
     domain: "\\255".repeat(250),

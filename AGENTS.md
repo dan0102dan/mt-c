@@ -9,7 +9,7 @@ Keep this file free of transient progress notes and benchmark numbers.
   `src/main/main.c`. This was rewritten from a Go implementation
   (`src/backend/`, removed in Phase 9 once parity was verified — see
   `docs/c-rewrite/`); there is no Go backend in this repository anymore.
-- `src/frontend/` — Svelte 5 + TypeScript WebUI (Vite build, Deno mock
+- `src/frontend/` — Svelte 5 + TypeScript WebUI (Vite build, Bun mock
   backend in `dev/`, Playwright e2e in `tests/`). Only confirmed
   compatibility fixes are allowed, no redesigns.
   Read `src/frontend/AGENTS.md` for detailed frontend coding rules and
@@ -55,10 +55,10 @@ make fuzz FUZZ_RUNS=200000     # libFuzzer targets
 sudo -E env "PATH=$PATH" sh tests/differential/run_diff.sh  # regression suites vs golden/
 
 cd src/frontend
-npm run check                 # svelte-check + tsc
-npm run format:check          # prettier
-npm run test:unit             # Deno unit tests
-npm run test:e2e              # Playwright (needs built/mocked backend)
+bun run check                 # svelte-check + tsc
+bun run format:check          # prettier
+bun run test:unit             # Bun unit tests
+bun run test:e2e              # Playwright (needs built/mocked backend)
 ```
 
 Benchmarks: `sh tools/bench/run_c_baseline.sh` (root; see script header for
@@ -69,7 +69,7 @@ requirements and env vars).
 - C: C11; warning set and `make sanitize`/`make static_analysis` defined
   in `src/backend-c/`; GNU/Linux extensions only inside the platform
   layer.
-- Frontend: Prettier via `npm run format`.
+- Frontend: Prettier via `bun run format`.
 
 ## Target platforms & compatibility constraints
 

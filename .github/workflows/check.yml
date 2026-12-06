@@ -1,62 +1,26 @@
-name: Checking
+name: Checking frontend
 
 on:
   workflow_call:
 
-# Keep the locked Playwright version on its supported CI distro.
-# Upgrade the OS explicitly; ubuntu-latest migrations must not change the test environment.
+permissions:
+  contents: read
+
 jobs:
-  test_frontend:
-    name: Frontend testing
+  check:
+    name: Frontend ${{ matrix.check }}
     runs-on: ubuntu-24.04
-    env:
-      VITE_ENTWARE_KN: '0'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - check: types
+            command: check
+          - check: unit tests
+            command: test:unit
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-          fetch-tags: true
-
-      - name: Set up Node.JS
-        uses: actions/setup-node@v5
-        with:
-          node-version: 24
-
-      - name: Set up Deno
-        uses: denoland/setup-deno@v2
-        with:
-          deno-version: v2.x
-
-      - name: Install frontend dependencies
-        working-directory: ./src/frontend
-        run: npm ci
-
-      - name: Check frontend types
-        working-directory: ./src/frontend
-        run: npm run check
-
-      - name: Build and verify platform bundles
-        working-directory: ./src/frontend
-        run: |
-          VITE_ENTWARE_KN=0 npm run build -- --outDir ../../.build/frontend-generic
-          VITE_ENTWARE_KN=1 npm run build -- --outDir ../../.build/frontend-keenetic
-          python3 ../../tools/tests/keenetic_policy_isolation.py \
-            --generic-frontend ../../.build/frontend-generic \
-            --keenetic-frontend ../../.build/frontend-keenetic
-
-      - name: Install Playwright browsers
-        working-directory: ./src/frontend
-        run: npx playwright install --with-deps chromium
-
-      - name: Frontend unit tests
-        working-directory: ./src/frontend
-        run: npm run test:unit
-
-      - name: Frontend e2e tests
-        working-directory: ./src/frontend
-        run: npm run test:e2e -- --grep-invert @entware_kn
-
-      - name: Keenetic e2e tests
-        working-directory: ./src/frontend
-        run: VITE_ENTWARE_KN=1 npm run test:e2e -- --grep @entware_kn
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup-frontend
+      - name: Run ${{ matrix.check }}
+        working-directory: src/frontend
+        run: bun run ${{ matrix.command }}

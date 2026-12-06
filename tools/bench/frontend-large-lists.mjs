@@ -1,8 +1,8 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 // Reproducible frontend diagnostics. Install src/frontend dependencies and the
 // chosen Playwright browser, then start the same Vite/build variant before and
 // after a change. This uses API fixtures, not a router or production data.
-// node tools/bench/frontend-large-lists.mjs --url http://localhost:5173 --out /tmp/ui.json
+// bun tools/bench/frontend-large-lists.mjs --url http://localhost:5173 --out /tmp/ui.json
 // Optional: --config /path/to/config.mtrickle
 // Without --config, use .build/test-data/config-100000-rules.mtrickle if present;
 // otherwise generate the same deterministic 100 groups × 1,000 rules in memory.

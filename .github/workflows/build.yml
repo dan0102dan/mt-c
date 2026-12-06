@@ -2,119 +2,11 @@ name: Build OpenWrt and Entware packages
 
 on:
   workflow_call:
-    inputs:
-      release_tag:
-        description: Existing release tag for manual uploads (empty on PR/push)
-        required: false
-        type: string
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  # Which OpenWrt target/subtarget builds a given package architecture is
-  # not guessable -- D-51/D-53/D-54 guessed it 4 times wrong out of 32 --
-  # but every release states it: each subtarget publishes a profiles.json
-  # whose arch_packages field is exactly the package arch its SDK builds.
-  # This job inverts that into the arch -> target/subtarget table the
-  # build job's case statement needs, and writes it to the run summary.
-  # It is advisory: it never gates the matrix, so a layout change or a
-  # slow mirror costs a missing report, not a failed run. Mappings are
-  # still applied by hand, from data instead of from memory.
-  discover:
-    name: Discover OpenWrt arch mappings
-    runs-on: ubuntu-24.04
-    continue-on-error: true
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
-
-      - name: Resolve package arch for every published subtarget
-        env:
-          # "snapshot" is not a release: it builds far more targets than
-          # the release lines do, so it is the place to look for an arch
-          # no release publishes (D-60). Its packages suit self-built
-          # images rather than stock release firmware, since the tree
-          # moves and the SDK URL cannot be pinned.
-          OPENWRT_VERSIONS: 24.10.4 25.12.5 snapshot
-        run: |
-          set -eu
-
-          resolve_base() {
-            case "$1" in
-              snapshot) echo "https://downloads.openwrt.org/snapshots/targets" ;;
-              *) echo "https://downloads.openwrt.org/releases/$1/targets" ;;
-            esac
-          }
-
-          # Apache-style index: one <a href="name/"> per child directory.
-          list_dirs() {
-            curl --retry 3 --retry-delay 5 --connect-timeout 30 -sSL "$1/" |
-              sed -nE 's/.*href="([A-Za-z0-9._+-]+)\/".*/\1/p' |
-              grep -vx '\.\.' | sort -u
-          }
-
-          for version in $OPENWRT_VERSIONS; do
-            base=$(resolve_base "$version")
-            targets=$(list_dirs "$base" || true)
-            if [ -z "$targets" ]; then
-              echo "::warning::No target index for OpenWrt ${version} at ${base}/"
-              continue
-            fi
-            for target in $targets; do
-              for subtarget in $(list_dirs "$base/$target" || true); do
-                printf '%s %s %s %s\n' "$version" "$base" "$target" "$subtarget"
-              done
-            done
-          done > subtargets.txt
-          echo "Subtargets to probe: $(wc -l < subtargets.txt)"
-
-          fetch_arch() {
-            url="$2/$3/$4/profiles.json"
-            arch=$(
-              curl --retry 3 --retry-delay 5 --connect-timeout 30 -sSL "$url" |
-                grep -oE '"arch_packages"[[:space:]]*:[[:space:]]*"[^"]+"' |
-                head -n1 |
-                sed -E 's/.*"([^"]+)"$/\1/'
-            )
-            if [ -n "$arch" ]; then
-              printf '%s\t%s\t%s/%s\n' "$1" "$arch" "$3" "$4"
-            fi
-          }
-          export -f fetch_arch
-
-          # ~150 subtargets per release and more in snapshots, so probe
-          # them in parallel.
-          xargs -a subtargets.txt -P 8 -n 4 \
-            bash -c 'fetch_arch "$0" "$1" "$2" "$3"' > mappings.txt || true
-          sort -o mappings.txt mappings.txt
-          echo "Resolved mappings: $(wc -l < mappings.txt)"
-
-          {
-            echo "## OpenWrt package arch -> target/subtarget"
-            echo
-            echo "Authoritative, from each subtarget's own profiles.json."
-            echo
-            echo "| arch | release | target/subtarget |"
-            echo "|---|---|---|"
-            while IFS="$(printf '\t')" read -r version arch path; do
-              printf '| `%s` | %s | `%s` |\n' "$arch" "$version" "$path"
-            done < mappings.txt
-            echo
-            echo "### Architectures this repo has a config for"
-            echo
-            echo "| arch | 24.10.4 | 25.12.5 | snapshot |"
-            echo "|---|---|---|---|"
-            for cfg in config/openwrt/*.config; do
-              arch=$(basename "$cfg" .config)
-              old=$(awk -F'\t' -v a="$arch" '$1 ~ /^24\./ && $2 == a { printf "%s ", $3 }' mappings.txt)
-              new=$(awk -F'\t' -v a="$arch" '$1 ~ /^25\./ && $2 == a { printf "%s ", $3 }' mappings.txt)
-              snap=$(awk -F'\t' -v a="$arch" '$1 == "snapshot" && $2 == a { printf "%s ", $3 }' mappings.txt)
-              printf '| `%s` | %s | %s | %s |\n' "$arch" \
-                "${old:-**none**}" "${new:-**none**}" "${snap:-**none**}"
-            done
-          } | tee -a "$GITHUB_STEP_SUMMARY"
-
   prepare:
     name: Prepare build matrix
     runs-on: ubuntu-24.04
@@ -127,61 +19,22 @@ jobs:
       - name: Build config matrix
         id: collect
         run: |
-          python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import json
-          from pathlib import Path
-
-          SNAPSHOT_ONLY_ARCHS = {"mips64_mips64r2", "mips64el_mips64r2"}
-
-          configs = sorted(Path("config").glob("*/*.config"))
-
-          if not configs:
-              raise SystemExit("No build configs found")
-
-          matrix = []
-          for config in configs:
-              item = {
-                  "config": config.as_posix(),
-                  "name": config.stem,
-                  "label": config.stem,
-                  "openwrt_version": "",
-                  "package_ext": "ipk",
-              }
-              if config.parent.name == "openwrt":
-                  # No release line publishes a target for these, but
-                  # snapshots build malta, which does declare them
-                  # (D-60). Build them from there instead of twice
-                  # against release SDKs that 404.
-                  if config.stem in SNAPSHOT_ONLY_ARCHS:
-                      versions = (("snapshot", "apk"),)
-                  else:
-                      versions = (("24.10.4", "ipk"), ("25.12.5", "apk"))
-                  for version, package_ext in versions:
-                      matrix.append({
-                          **item,
-                          "label": f"{config.stem} / OpenWrt {version}",
-                          "openwrt_version": version,
-                          "package_ext": package_ext,
-                      })
-              else:
-                  matrix.append(item)
-
-          print(f"configs={json.dumps(matrix, separators=(',', ':'))}")
-          PY
+          python3 tools/ci/build-matrix.py \
+            --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
 
   build:
     name: Build packages (${{ matrix.label }})
     needs: prepare
     runs-on: ubuntu-24.04
     permissions:
-      contents: write
+      contents: read
       packages: read
     strategy:
       fail-fast: false
       # Feed repositories rate-limit/fail when every OpenWrt architecture
       # clones them at once. Keep enough concurrency for useful throughput
       # without creating a synchronized clone storm -- each job now clones
-      # only the two feeds it needs, so this can sit well above the six
+      # only the required feeds, so this can sit well above the six
       # parallel jobs the full-feed setup had to be held to.
       max-parallel: 12
       matrix:
@@ -192,234 +45,52 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Check cross-toolchain availability
+      - name: Load declared build target
         id: toolchain
         env:
-          OPENWRT_VERSION: "${{ matrix.openwrt_version || '24.10.4' }}"
+          BUILD_CONFIG: ${{ matrix.config }}
+          BUILD_PLATFORM: ${{ matrix.platform }}
+          BUILD_TARGET: ${{ matrix.name }}
+          BUILD_ENTWARE_ARCH: ${{ matrix.entware_arch }}
+          BUILD_OPENWRT_TARGET: ${{ matrix.openwrt_target }}
+          BUILD_OPENWRT_SUBTARGET: ${{ matrix.openwrt_subtarget }}
+          BUILD_OPENWRT_VERSION: ${{ matrix.openwrt_version }}
         run: |
-          cp "${{ matrix.config }}" .config
+          set -eu
+          cp "$BUILD_CONFIG" .config
           . ./.config
-          case "$PLATFORM/$TARGET" in
-            entware/*_kn)
-              echo "ready=true" >> "$GITHUB_OUTPUT"
-              echo "entware_config=${TARGET%_kn}" >> "$GITHUB_OUTPUT"
-              ;;
-            # Plain (non-Keenetic) Entware targets reuse the exact same
-            # proven ownik/gh-action-entware-sdk mechanism as the _kn
-            # targets above (D-48) -- entware_config is just the arch
-            # name verbatim, no _kn suffix to strip. tools/ci/entware-
-            # package/Makefile is target-aware and skips ENTWARE_KN,
-            # the NDM hook, and the socat dep for these (D-51).
-            entware/aarch64-3.10 | entware/mips-3.4 | entware/mipsel-3.4 | entware/armv7-3.2)
-              echo "ready=true" >> "$GITHUB_OUTPUT"
-              echo "entware_config=$TARGET" >> "$GITHUB_OUTPUT"
-              ;;
-            # Package arch -> target/subtarget, taken from each
-            # subtarget's own profiles.json rather than guessed: the
-            # `discover` job above rebuilds this table from the release
-            # index on every run and prints it to the run summary. Re-read
-            # it before editing anything here. Guessing had produced 11
-            # wrong entries out of 28 (D-58), several of them not merely
-            # suboptimal but a different CPU family entirely.
-            #
-            # Two archs differ between the two releases and are mapped to
-            # the release that has them; the other release answers 404 on
-            # its SDK and the job skips with a warning:
-            #   mips_4kec        realtek/rtl838x  24.10 only
-            #   riscv64_generic  sifiveu/generic  25.12 only
-            openwrt/aarch64_cortex-a53)
-              echo "ready=true" >> "$GITHUB_OUTPUT"
-              echo "openwrt_target=bcm27xx" >> "$GITHUB_OUTPUT"
-              echo "openwrt_subtarget=bcm2710" >> "$GITHUB_OUTPUT"
-              ;;
-            openwrt/aarch64_cortex-a72)
-              echo "ready=true" >> "$GITHUB_OUTPUT"
-              echo "openwrt_target=bcm27xx" >> "$GITHUB_OUTPUT"
-              echo "openwrt_subtarget=bcm2711" >> "$GITHUB_OUTPUT"
-              ;;
-            openwrt/aarch64_cortex-a76)
-              echo "ready=true" >> "$GITHUB_OUTPUT"
-              echo "openwrt_target=bcm27xx" >> "$GITHUB_OUTPUT"
-              echo "openwrt_subtarget=bcm2712" >> "$GITHUB_OUTPUT"
-              ;;
-            openwrt/aarch64_generic)
-              echo "ready=true" >> "$GITHUB_OUTPUT"
-              echo "openwrt_target=armsr" >> "$GITHUB_OUTPUT"
-              echo "openwrt_subtarget=armv8" >> "$GITHUB_OUTPUT"
-              ;;
-            openwrt/arm_arm1176jzf-s_vfp)
-              echo "ready=true" >> "$GITHUB_OUTPUT"
-              echo "openwrt_target=bcm27xx" >> "$GITHUB_OUTPUT"
-              echo "openwrt_subtarget=bcm2708" >> "$GITHUB_OUTPUT"
-              ;;
-            openwrt/arm_arm926ej-s)
-              echo "ready=true" >> "$GITHUB_OUTPUT"
-              echo "openwrt_target=at91" >> "$GITHUB_OUTPUT"
-              echo "openwrt_subtarget=sam9x" >> "$GITHUB_OUTPUT"
-              ;;
-            openwrt/arm_cortex-a15_neon-vfpv4)
-              echo "ready=true" >> "$GITHUB_OUTPUT"
-              echo "openwrt_target=ipq806x" >> "$GITHUB_OUTPUT"
-              echo "openwrt_subtarget=generic" >> "$GITHUB_OUTPUT"
-              ;;
-            openwrt/arm_cortex-a5_vfpv4)
-              echo "ready=true" >> "$GITHUB_OUTPUT"
-              echo "openwrt_target=at91" >> "$GITHUB_OUTPUT"
-              echo "openwrt_subtarget=sama5" >> "$GITHUB_OUTPUT"
-              ;;
-            openwrt/arm_cortex-a7)
-              echo "ready=true" >> "$GITHUB_OUTPUT"
-              echo "openwrt_target=mediatek" >> "$GITHUB_OUTPUT"
-              echo "openwrt_subtarget=mt7629" >> "$GITHUB_OUTPUT"
-              ;;
-            openwrt/arm_cortex-a7_neon-vfpv4)
-              echo "ready=true" >> "$GITHUB_OUTPUT"
-              echo "openwrt_target=sunxi" >> "$GITHUB_OUTPUT"
-              echo "openwrt_subtarget=cortexa7" >> "$GITHUB_OUTPUT"
-              ;;
-            openwrt/arm_cortex-a7_vfpv4)
-              echo "ready=true" >> "$GITHUB_OUTPUT"
-              echo "openwrt_target=at91" >> "$GITHUB_OUTPUT"
-              echo "openwrt_subtarget=sama7" >> "$GITHUB_OUTPUT"
-              ;;
-            openwrt/arm_cortex-a8_vfpv3)
-              echo "ready=true" >> "$GITHUB_OUTPUT"
-              echo "openwrt_target=sunxi" >> "$GITHUB_OUTPUT"
-              echo "openwrt_subtarget=cortexa8" >> "$GITHUB_OUTPUT"
-              ;;
-            openwrt/arm_cortex-a9)
-              echo "ready=true" >> "$GITHUB_OUTPUT"
-              echo "openwrt_target=bcm53xx" >> "$GITHUB_OUTPUT"
-              echo "openwrt_subtarget=generic" >> "$GITHUB_OUTPUT"
-              ;;
-            openwrt/arm_cortex-a9_neon)
-              echo "ready=true" >> "$GITHUB_OUTPUT"
-              echo "openwrt_target=imx" >> "$GITHUB_OUTPUT"
-              echo "openwrt_subtarget=cortexa9" >> "$GITHUB_OUTPUT"
-              ;;
-            openwrt/arm_cortex-a9_vfpv3-d16)
-              echo "ready=true" >> "$GITHUB_OUTPUT"
-              echo "openwrt_target=mvebu" >> "$GITHUB_OUTPUT"
-              echo "openwrt_subtarget=cortexa9" >> "$GITHUB_OUTPUT"
-              ;;
-            openwrt/arm_fa526)
-              echo "ready=true" >> "$GITHUB_OUTPUT"
-              echo "openwrt_target=gemini" >> "$GITHUB_OUTPUT"
-              echo "openwrt_subtarget=generic" >> "$GITHUB_OUTPUT"
-              ;;
-            openwrt/arm_xscale)
-              echo "ready=true" >> "$GITHUB_OUTPUT"
-              echo "openwrt_target=kirkwood" >> "$GITHUB_OUTPUT"
-              echo "openwrt_subtarget=generic" >> "$GITHUB_OUTPUT"
-              ;;
-            openwrt/i386_pentium-mmx)
-              echo "ready=true" >> "$GITHUB_OUTPUT"
-              echo "openwrt_target=x86" >> "$GITHUB_OUTPUT"
-              echo "openwrt_subtarget=geode" >> "$GITHUB_OUTPUT"
-              ;;
-            openwrt/i386_pentium4)
-              echo "ready=true" >> "$GITHUB_OUTPUT"
-              echo "openwrt_target=x86" >> "$GITHUB_OUTPUT"
-              echo "openwrt_subtarget=generic" >> "$GITHUB_OUTPUT"
-              ;;
-            openwrt/loongarch64_generic)
-              echo "ready=true" >> "$GITHUB_OUTPUT"
-              echo "openwrt_target=loongarch64" >> "$GITHUB_OUTPUT"
-              echo "openwrt_subtarget=generic" >> "$GITHUB_OUTPUT"
-              ;;
-            openwrt/mips64_octeonplus)
-              echo "ready=true" >> "$GITHUB_OUTPUT"
-              echo "openwrt_target=octeon" >> "$GITHUB_OUTPUT"
-              echo "openwrt_subtarget=generic" >> "$GITHUB_OUTPUT"
-              ;;
-            openwrt/mips_24kc)
-              echo "ready=true" >> "$GITHUB_OUTPUT"
-              echo "openwrt_target=ath79" >> "$GITHUB_OUTPUT"
-              echo "openwrt_subtarget=generic" >> "$GITHUB_OUTPUT"
-              ;;
-            openwrt/mips_4kec)
-              echo "ready=true" >> "$GITHUB_OUTPUT"
-              echo "openwrt_target=realtek" >> "$GITHUB_OUTPUT"
-              echo "openwrt_subtarget=rtl838x" >> "$GITHUB_OUTPUT"
-              ;;
-            openwrt/mips_mips32)
-              echo "ready=true" >> "$GITHUB_OUTPUT"
-              echo "openwrt_target=bmips" >> "$GITHUB_OUTPUT"
-              echo "openwrt_subtarget=bcm6368" >> "$GITHUB_OUTPUT"
-              ;;
-            openwrt/mipsel_24kc)
-              echo "ready=true" >> "$GITHUB_OUTPUT"
-              echo "openwrt_target=ramips" >> "$GITHUB_OUTPUT"
-              echo "openwrt_subtarget=mt7621" >> "$GITHUB_OUTPUT"
-              ;;
-            openwrt/mipsel_24kc_24kf)
-              echo "ready=true" >> "$GITHUB_OUTPUT"
-              echo "openwrt_target=pistachio" >> "$GITHUB_OUTPUT"
-              echo "openwrt_subtarget=generic" >> "$GITHUB_OUTPUT"
-              ;;
-            openwrt/mipsel_74kc)
-              echo "ready=true" >> "$GITHUB_OUTPUT"
-              echo "openwrt_target=bcm47xx" >> "$GITHUB_OUTPUT"
-              echo "openwrt_subtarget=mips74k" >> "$GITHUB_OUTPUT"
-              ;;
-            openwrt/mipsel_mips32)
-              echo "ready=true" >> "$GITHUB_OUTPUT"
-              echo "openwrt_target=bcm47xx" >> "$GITHUB_OUTPUT"
-              echo "openwrt_subtarget=generic" >> "$GITHUB_OUTPUT"
-              ;;
-            # 24.10 calls this arch riscv64_riscv64 and 25.12 renamed it
-            # to riscv64_generic, so both names map to the same target
-            # and each is skipped on the line that does not use its name.
-            # Without the older name, 24.10 riscv64 devices get no
-            # package at all -- the rename is not cosmetic (D-60).
-            openwrt/riscv64_generic | openwrt/riscv64_riscv64)
-              echo "ready=true" >> "$GITHUB_OUTPUT"
-              echo "openwrt_target=sifiveu" >> "$GITHUB_OUTPUT"
-              echo "openwrt_subtarget=generic" >> "$GITHUB_OUTPUT"
-              ;;
-            openwrt/x86_64)
-              echo "ready=true" >> "$GITHUB_OUTPUT"
-              echo "openwrt_target=x86" >> "$GITHUB_OUTPUT"
-              echo "openwrt_subtarget=64" >> "$GITHUB_OUTPUT"
-              ;;
-            # Snapshot-only, per SNAPSHOT_ONLY_ARCHS in the matrix above:
-            # no release line publishes a target declaring these, but
-            # snapshots build malta, which does (D-60).
-            openwrt/mips64_mips64r2)
-              echo "ready=true" >> "$GITHUB_OUTPUT"
-              echo "openwrt_target=malta" >> "$GITHUB_OUTPUT"
-              echo "openwrt_subtarget=be64" >> "$GITHUB_OUTPUT"
-              ;;
-            openwrt/mips64el_mips64r2)
-              echo "ready=true" >> "$GITHUB_OUTPUT"
-              echo "openwrt_target=malta" >> "$GITHUB_OUTPUT"
-              echo "openwrt_subtarget=le64" >> "$GITHUB_OUTPUT"
-              ;;
-            # Every config in config/ is mapped above, so reaching this
-            # means a config was added without one. That is a mistake to
-            # report, not a package to silently drop (D-61).
-            *)
-              echo "No target/subtarget mapping for PLATFORM=$PLATFORM TARGET=$TARGET, so no package can be built for it. Add one to the case above -- the 'Discover OpenWrt arch mappings' job summary lists which target builds which package arch." >&2
-              exit 1
-              ;;
-          esac
-          echo "openwrt_version=$OPENWRT_VERSION" >> "$GITHUB_OUTPUT"
+          test "$PLATFORM" = "$BUILD_PLATFORM"
+          test "$TARGET" = "$BUILD_TARGET"
+          {
+            printf 'entware_config=%s\n' "$BUILD_ENTWARE_ARCH"
+            printf 'openwrt_target=%s\n' "$BUILD_OPENWRT_TARGET"
+            printf 'openwrt_subtarget=%s\n' "$BUILD_OPENWRT_SUBTARGET"
+            printf 'openwrt_version=%s\n' "$BUILD_OPENWRT_VERSION"
+          } >> "$GITHUB_OUTPUT"
 
-      - name: Set up Node.JS
-        if: steps.toolchain.outputs.ready == 'true'
-        uses: actions/setup-node@v5
+      - name: Download shared frontend bundle
+        uses: actions/download-artifact@v5
         with:
-          node-version: 22
+          name: frontend-${{ endsWith(matrix.name, '_kn') && 'keenetic' || 'generic' }}
+          path: src/frontend/dist
+
+      - name: Download shared package metadata
+        uses: actions/download-artifact@v5
+        with:
+          name: frontend-version
+          path: .build
 
       - name: Prepare Entware package feed
         id: entware_feed
         if: steps.toolchain.outputs.entware_config != ''
         run: |
           mkdir -p .build
-          eval export $(make _return_export_dynamic_env);
+          set -a
+          . .build/package.env
+          set +a
           cp "${{ matrix.config }}" .config
-          make build_frontend FRONTEND_OUT_DIR="${GITHUB_WORKSPACE}/src/frontend/dist"
-          make _return_export_dynamic_env > .build/entware-package.env
+          test -s src/frontend/dist/index.html
+          cp .build/package.env .build/entware-package.env
 
           feed_dir="${RUNNER_TEMP}/mt-c-feed-${{ matrix.name }}"
           artifacts_dir="${RUNNER_TEMP}/mt-c-artifacts-${{ matrix.name }}"
@@ -507,35 +178,24 @@ jobs:
         run: |
           set -eu
           mkdir -p .build
-          eval export $(make _return_export_dynamic_env);
+          set -a
+          . .build/package.env
+          set +a
           cp "${{ matrix.config }}" .config
-          make build_frontend FRONTEND_OUT_DIR="${GITHUB_WORKSPACE}/src/frontend/dist"
-          make _return_export_dynamic_env > .build/openwrt-package.env
-          . .build/openwrt-package.env
+          test -s src/frontend/dist/index.html
+          cp .build/package.env .build/openwrt-package.env
 
           version="${{ steps.toolchain.outputs.openwrt_version }}"
           target="${{ steps.toolchain.outputs.openwrt_target }}"
           subtarget="${{ steps.toolchain.outputs.openwrt_subtarget }}"
-          # Snapshots are not a release: they live outside releases/ and
-          # carry no version in the path. The tree moves, so the SDK URL
-          # cannot be pinned -- acceptable for the archs only built there,
-          # whose users are running self-built images anyway (D-60).
-          # The only architectures a release line legitimately lacks, with
-          # the reason it lacks them. Every other way of not producing a
-          # package -- a 404, an arch mismatch, an arch that cannot be
-          # determined -- is a defect, and failing loudly is the point:
-          # a silent skip is a package quietly missing from a release
-          # while the run stays green (D-61).
-          expected_absent=false
-          case "${{ matrix.name }}/${version}" in
-            # rtl838x declared mips_4kec in 24.10 and builds mips_24kc in
-            # 25.12; the arch is retired and its devices are served by the
-            # mips_24kc package.
-            mips_4kec/25.12.5) expected_absent=true ;;
-            # The same arch is riscv64_riscv64 in 24.10 and riscv64_generic
-            # in 25.12, so each name is absent from the other line.
-            riscv64_generic/24.10.4 | riscv64_riscv64/25.12.5) expected_absent=true ;;
-          esac
+          sdk_phase() {
+            printf 'SDK phase [%s]: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1"
+          }
+          sdk_phase "Acquire and verify SDK"
+          # Declared snapshot variants use the moving snapshots index;
+          # stable variants use their exact pinned release directories.
+          # Supported arch/release combinations are explicit in config/.
+          # A missing or mismatched SDK for a declared pair is a build error.
 
           if [ "$version" = snapshot ]; then
             base_url="https://downloads.openwrt.org/snapshots/targets/${target}/${subtarget}"
@@ -549,8 +209,8 @@ jobs:
           mkdir -p "$log_dir"
           echo "log_dir=$log_dir" >> "$GITHUB_OUTPUT"
 
-          # Preserve the explicit known-absence policy. Other acquisition
-          # failures may use the same target from the pinned source release.
+          # Acquisition failures may build the same target from its pinned
+          # source release. No declared combination may succeed without a package.
           http_code=000
           if ! http_code=$(
             curl --retry 5 --retry-delay 5 --connect-timeout 30 --max-time 120 -sSL \
@@ -560,11 +220,6 @@ jobs:
             http_code=000
           fi
           echo "GET ${base_url}/sha256sums -> $http_code" >> "$log_dir/download.log"
-          if [ "$http_code" = 404 ] && [ "$expected_absent" = true ]; then
-            echo "::notice title=${{ matrix.name }}::OpenWrt ${version} has no SDK for this known retired/renamed architecture."
-            echo "sdk_available=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
 
           # Download failures (including a bad/missing manifest) fall back
           # only at SDK acquisition, never after a package compilation error.
@@ -584,6 +239,7 @@ jobs:
               "${{ matrix.name }}" "$sdk_root" "$log_dir" \
               > "$log_dir/source-build.log" 2>&1
           fi
+          sdk_phase "SDK archive ready ($sdk_origin)"
           echo "sdk_origin=$sdk_origin" >> "$GITHUB_OUTPUT"
           echo "SDK origin: $sdk_origin" >> "$GITHUB_STEP_SUMMARY"
           echo "sdk_root=$sdk_root" >> "$GITHUB_OUTPUT"
@@ -595,25 +251,11 @@ jobs:
           fi
           echo "sdk_dir=$sdk_dir" >> "$GITHUB_OUTPUT"
 
-          # Every arch is reached through a hand-written target/subtarget
-          # guess, and a wrong guess that happens to hit a real SDK
-          # builds a perfectly good package for the wrong architecture.
-          # The SDK states which package arch it produces, so compare
-          # that against the arch this config is named for, right after
-          # extraction rather than ten minutes into the build. This
-          # covers every arch, unlike the per-arch readelf checks later,
-          # which only know about aarch64/mips/mipsel/x86_64.
-          #
-          # Treated as "no SDK for this arch" rather than a hard failure,
-          # for the same reason as the 404 above: not shipping a package
-          # is the correct outcome, and it is the mapping that needs
-          # fixing, not the build.
-          # Read from .config when it carries the symbol, and otherwise
-          # from staging_dir/target-<arch>_<libc>, which every SDK has.
-          # Relying on .config alone made this check a no-op: it found
-          # nothing, the empty value was treated as "unverified", and two
-          # mislabeled packages shipped (D-59). An arch that cannot be
-          # determined at all is now said out loud rather than passed.
+          # The config declares the package arch and SDK target/subtarget.
+          # Verify the SDK really produces that arch before compiling. A valid
+          # SDK for a different architecture must never create a mislabeled
+          # package. SDKs without CONFIG_TARGET_ARCH_PACKAGES expose the same
+          # identity through staging_dir/target-<arch>_<libc> instead.
           sdk_arch=$(
             sed -nE 's/^CONFIG_TARGET_ARCH_PACKAGES="(.*)"$/\1/p' "$sdk_dir/.config" 2>/dev/null |
               head -n1
@@ -647,13 +289,8 @@ jobs:
               [ "$sdk_arch_source" = staging_dir ] && arch_matches=true ;;
           esac
           if [ "$arch_matches" != true ]; then
-            if [ "$expected_absent" != true ]; then
-              echo "SDK ${target}/${subtarget} builds package arch '$sdk_arch', not '${{ matrix.name }}'. This arch is not one of the known per-release absences, so the mapping is wrong -- see the 'Discover OpenWrt arch mappings' job summary for what builds what." >&2
-              exit 1
-            fi
-            echo "::notice title=${{ matrix.name }}::SDK ${target}/${subtarget} builds '$sdk_arch' on OpenWrt ${version}, which is the known absence of '${{ matrix.name }}' on this release line, so no package is built for it here."
-            echo "sdk_available=false" >> "$GITHUB_OUTPUT"
-            exit 0
+            echo "SDK ${target}/${subtarget} builds package arch '$sdk_arch', not '${{ matrix.name }}'. Fix the declared mapping in ${{ matrix.config }}; a supported combination must produce the correct package." >&2
+            exit 1
           fi
 
           # The source fallback must include the host packaging tool, just
@@ -700,27 +337,13 @@ jobs:
 
           (
             cd "$sdk_dir"
-            # Native inventory uses rpcd-mod-luci as well as base/packages.
-            # Keep luci, while avoiding unrelated routing/telephony/video. `base` is also declared
-            # src-git-full, i.e. the entire openwrt.git history, where a
-            # shallow clone builds the same packages. Together this is
-            # what lets the matrix run more jobs in parallel without the
-            # feed servers throttling. Fall back to the SDK's own list if
-            # the layout ever stops matching.
-            awk '
-              $1 ~ /^src-git(-full)?$/ && ($2 == "base" || $2 == "packages" || $2 == "luci") {
-                # url;ref names a branch or tag, which clones shallow
-                # fine; url^sha needs a fetch by commit the server may
-                # refuse on a shallow clone, so leave those alone.
-                if ($3 !~ /\^/) { $1 = "src-git" }
-                print
-              }
-            ' feeds.conf.default > feeds.conf
-            if [ "$(wc -l < feeds.conf)" -ne 3 ]; then
-              echo "unexpected feeds.conf.default layout; using it unchanged" >&2
-              rm -f feeds.conf
-            fi
+            # New SDKs put --root=package before the base feed name.
+            # Preserve its options/revision while selecting only required feeds.
+            sdk_phase "Select required feeds"
+            python3 "$GITHUB_WORKSPACE/tools/ci/select-openwrt-feeds.py" \
+              feeds.conf.default feeds.conf
 
+            sdk_phase "Update feeds"
             : > "$log_dir/feeds-update.log"
             feeds_updated=false
             for attempt in 1 2 3 4; do
@@ -737,23 +360,36 @@ jobs:
               echo "feeds update failed after 4 attempts" >> "$log_dir/feeds-update.log"
               exit 1
             fi
+            sdk_phase "Install feed recipes"
             ./scripts/feeds install libyaml pcre2 libmnl libcurl libubus libubox rpcd-mod-luci \
               iptables-nft iptables-mod-conntrack-extra kmod-ipt-nat kmod-ipt-ipset ip6tables-nft libatomic \
               > "$log_dir/feeds-install.log" 2>&1
 
+            sdk_phase "Configure SDK"
             make defconfig > "$log_dir/defconfig.log" 2>&1
             # `feeds install` only exposes recipes; it does not stage their
             # headers or libraries. Build compile-time dependencies first.
             # cJSON installs a private static archive into staging. PCRE2,
             # yaml, libmnl and curl remain normal runtime libraries.
-            make package/libubox/compile package/ubus/compile \
-                 package/yaml/{clean,compile} \
-                 package/pcre2/{clean,compile} \
-                 package/libmnl/{clean,compile} \
-                 package/curl/{clean,compile} \
-                 package/libcjson/{clean,compile} \
-                 V=s > "$log_dir/deps-build.log" 2>&1
-            make package/mt-c/{clean,compile} V=s > "$log_dir/build.log" 2>&1
+            jobs=$(nproc)
+            # Never run clean and compile as parallel goals: clean can remove
+            # outputs while their compiler is still using them.
+            sdk_phase "Clean dependencies"
+            make -j"$jobs" package/yaml/clean package/pcre2/clean \
+                 package/libmnl/clean package/curl/clean package/libcjson/clean \
+                 V=s > "$log_dir/deps-clean.log" 2>&1
+            # Separate top-level goals share dependency staging. Let one SDK
+            # invocation own that graph; its recursive compiler uses all CPUs.
+            : > "$log_dir/deps-build.log"
+            for package in libubox ubus yaml pcre2 libmnl curl libcjson; do
+              sdk_phase "Compile dependency: $package"
+              make -j"$jobs" "package/$package/compile" V=s >> "$log_dir/deps-build.log" 2>&1
+            done
+            sdk_phase "Clean mt-c"
+            make package/mt-c/clean V=s > "$log_dir/clean.log" 2>&1
+            sdk_phase "Compile mt-c"
+            make -j"$jobs" package/mt-c/compile V=s > "$log_dir/build.log" 2>&1
+            sdk_phase "Package build complete"
           )
 
       - name: Report OpenWrt SDK build failure
@@ -805,7 +441,6 @@ jobs:
 
       - name: Collect and verify package
         id: package_outputs
-        if: steps.toolchain.outputs.ready == 'true' && steps.openwrt_sdk.outputs.sdk_available != 'false'
         run: |
           set -eu
           if [ -n "${{ steps.toolchain.outputs.entware_config }}" ]; then
@@ -823,7 +458,8 @@ jobs:
             package=".build/mt-c_${PKG_VERSION}-${PKG_REVISION}_entware_${{ matrix.name }}.ipk"
             cp "${packages[0]}" "$package"
             python3 tools/ci/check-entware-ipk.py \
-              --package "$package" --postinst files/entware/_ipk/control/postinst
+              --package "$package" --postinst files/entware/_ipk/control/postinst \
+              --expected-architecture "${{ matrix.entware_arch }}"
 
             data_archive=$(mktemp)
             binary=$(mktemp)
@@ -852,23 +488,8 @@ jobs:
 
             readelf -h "$binary"
             readelf -l "$binary"
-            case "${{ matrix.name }}" in
-              aarch64-*)
-                readelf -h "$binary" | grep -Eq 'Machine:.*AArch64'
-                readelf -h "$binary" | grep -Eq 'Data:.*little endian'
-                readelf -l "$binary" | grep -F '/opt/lib/ld-linux-aarch64.so.1'
-                ;;
-              mips-*)
-                readelf -h "$binary" | grep -Eq 'Machine:.*MIPS'
-                readelf -h "$binary" | grep -Eq 'Data:.*big endian'
-                readelf -l "$binary" | grep -F '/opt/lib/ld.so.1'
-                ;;
-              mipsel-*)
-                readelf -h "$binary" | grep -Eq 'Machine:.*MIPS'
-                readelf -h "$binary" | grep -Eq 'Data:.*little endian'
-                readelf -l "$binary" | grep -F '/opt/lib/ld.so.1'
-                ;;
-            esac
+            python3 tools/ci/check-package-elf.py --platform entware \
+              --binary "$binary" --target "${{ matrix.name }}"
 
             echo "package_1_path=$package" >> "$GITHUB_OUTPUT"
             echo "package_1_name=$(basename "$package")" >> "$GITHUB_OUTPUT"
@@ -898,7 +519,11 @@ jobs:
             cp "${packages[0]}" "$package"
 
             if [ "$package_ext" = ipk ]; then
-              sh tools/ci/check-openwrt-ipk-scripts.sh "$package"
+              sh tools/ci/check-openwrt-ipk-scripts.sh "$package" "${{ matrix.name }}"
+            else
+              python3 tools/ci/check-openwrt-apk.py \
+                --package "$package" --apk-tool "$sdk_dir/staging_dir/host/bin/apk" \
+                --expected-architecture "${{ matrix.name }}"
             fi
 
             # Release SDKs ship with CONFIG_AUTOREMOVE enabled, which wipes
@@ -922,30 +547,18 @@ jobs:
               echo "OpenWrt binary still has a dynamic cJSON dependency" >&2
               exit 1
             fi
-            case "${{ matrix.name }}" in
-              aarch64_*)
-                readelf -h "$binary" | grep -Eq 'Machine:.*AArch64'
-                readelf -h "$binary" | grep -Eq 'Data:.*little endian'
-                ;;
-              mips_*)
-                readelf -h "$binary" | grep -Eq 'Machine:.*MIPS'
-                readelf -h "$binary" | grep -Eq 'Data:.*big endian'
-                ;;
-              mipsel_*)
-                readelf -h "$binary" | grep -Eq 'Machine:.*MIPS'
-                readelf -h "$binary" | grep -Eq 'Data:.*little endian'
-                ;;
-              x86_64)
-                readelf -h "$binary" | grep -Eq 'Machine:.*X86-64'
-                ;;
-            esac
+            python3 tools/ci/check-package-elf.py --platform openwrt \
+              --binary "$binary" --target "${{ matrix.name }}"
 
             echo "package_1_path=$package" >> "$GITHUB_OUTPUT"
             echo "package_1_name=$(basename "$package")" >> "$GITHUB_OUTPUT"
+          else
+            echo "No SDK selected for the declared target ${{ matrix.name }}" >&2
+            exit 1
           fi
 
       - name: Upload package artifact 1
-        if: ${{ github.event_name != 'release' && github.event_name != 'workflow_dispatch' && steps.package_outputs.outputs.package_1_path != '' }}
+        if: steps.package_outputs.outputs.package_1_path != ''
         uses: actions/upload-artifact@v6
         with:
           name: ${{ steps.package_outputs.outputs.package_1_name }}
@@ -953,14 +566,14 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
-      # Boot OpenWrt 24.10.4/opkg and 25.12.5/apk using the exact
+      # Boot the declared OpenWrt 24.10/opkg and 25.12/apk versions using the exact
       # cross-built SDK artifacts above, not host-repacked copies.
       # PR and maintained-branch push smoke gate, fetching the latest stable
-      # Router Emulator; release/manual upload behavior remains unchanged.
+      # Router Emulator. Release uploads happen only in ci.yml after all gates.
       # Resolve latest once per package smoke job. Both archives and their
       # SHA256 digests must come from the SAME stable GitHub release.
       - name: Prepare lower-version package for upgrade test
-        if: (github.event_name == 'push' || github.event_name == 'pull_request') && matrix.name == 'aarch64_cortex-a53' && (matrix.openwrt_version == '24.10.4' || matrix.openwrt_version == '25.12.5') && steps.package_outputs.outputs.package_1_path != ''
+        if: (github.event_name == 'push' || github.event_name == 'pull_request') && matrix.name == 'aarch64_cortex-a53' && (startsWith(matrix.openwrt_version, '24.10.') || startsWith(matrix.openwrt_version, '25.12.')) && steps.package_outputs.outputs.package_1_path != ''
         env:
           PACKAGE: ${{ steps.package_outputs.outputs.package_1_path }}
           SDK_DIR: ${{ steps.openwrt_sdk.outputs.sdk_dir }}
@@ -983,7 +596,7 @@ jobs:
 
       - name: Resolve and download latest stable Router Emulator
         id: emulator_release
-        if: (github.event_name == 'push' || github.event_name == 'pull_request') && matrix.name == 'aarch64_cortex-a53' && (matrix.openwrt_version == '24.10.4' || matrix.openwrt_version == '25.12.5') && steps.package_outputs.outputs.package_1_path != ''
+        if: (github.event_name == 'push' || github.event_name == 'pull_request') && matrix.name == 'aarch64_cortex-a53' && (startsWith(matrix.openwrt_version, '24.10.') || startsWith(matrix.openwrt_version, '25.12.')) && steps.package_outputs.outputs.package_1_path != ''
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
@@ -992,14 +605,14 @@ jobs:
           python3 tools/ci/router_emulator_release.py \
             --destination "$test_root" --github-output "$GITHUB_OUTPUT"
       - name: Install and test IPK/APK in router emulator
-        if: (github.event_name == 'push' || github.event_name == 'pull_request') && matrix.name == 'aarch64_cortex-a53' && (matrix.openwrt_version == '24.10.4' || matrix.openwrt_version == '25.12.5') && steps.package_outputs.outputs.package_1_path != ''
+        if: (github.event_name == 'push' || github.event_name == 'pull_request') && matrix.name == 'aarch64_cortex-a53' && (startsWith(matrix.openwrt_version, '24.10.') || startsWith(matrix.openwrt_version, '25.12.')) && steps.package_outputs.outputs.package_1_path != ''
         env:
           PACKAGE: ${{ steps.package_outputs.outputs.package_1_path }}
           OPENWRT_VERSION: ${{ matrix.openwrt_version }}
           EMULATOR_VERSION: ${{ steps.emulator_release.outputs.version }}
-          # WR3000P's OpenWrt U-Boot images are absent in 24.10.4.
-          PRESET: ${{ matrix.openwrt_version == '24.10.4' && 'cudy-tr3000-v1' || 'cudy-wr3000p-v1' }}
-          PROFILE: ${{ matrix.openwrt_version == '24.10.4' && 'cudy_tr3000-v1' || 'cudy_wr3000p-v1' }}
+          # Use the verified TR3000 fixture for 24.10 and WR3000P for 25.12.
+          PRESET: ${{ startsWith(matrix.openwrt_version, '24.10.') && 'cudy-tr3000-v1' || 'cudy-wr3000p-v1' }}
+          PROFILE: ${{ startsWith(matrix.openwrt_version, '24.10.') && 'cudy_tr3000-v1' || 'cudy_wr3000p-v1' }}
         run: |
           set -euo pipefail
           sudo apt-get update
@@ -1032,7 +645,7 @@ jobs:
             --openwrt-version "$OPENWRT_VERSION"
 
       - name: Upload router-emulator smoke logs on failure
-        if: failure() && (github.event_name == 'push' || github.event_name == 'pull_request') && matrix.name == 'aarch64_cortex-a53' && (matrix.openwrt_version == '24.10.4' || matrix.openwrt_version == '25.12.5')
+        if: failure() && (github.event_name == 'push' || github.event_name == 'pull_request') && matrix.name == 'aarch64_cortex-a53' && (startsWith(matrix.openwrt_version, '24.10.') || startsWith(matrix.openwrt_version, '25.12.'))
         uses: actions/upload-artifact@v6
         with:
           name: router-emulator-smoke-${{ matrix.openwrt_version }}-aarch64_cortex-a53
@@ -1042,18 +655,3 @@ jobs:
             .build/router-emulator-smoke/router-emulator-release.json
           if-no-files-found: warn
           retention-days: 7
-
-      - name: Upload package assets to release
-        if: ${{ github.event_name == 'release' || github.event_name == 'workflow_dispatch' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
-          PACKAGE_1: ${{ steps.package_outputs.outputs.package_1_path }}
-        run: |
-          for package in "$PACKAGE_1"; do
-            if [ -n "$package" ]; then
-              gh release upload "$RELEASE_TAG" "$package" \
-                --repo "$GITHUB_REPOSITORY" \
-                --clobber
-            fi
-          done

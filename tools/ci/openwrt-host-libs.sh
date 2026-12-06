@@ -24,6 +24,6 @@ for project in libubox ubus; do
         -DBUILD_LUA=OFF -DBUILD_EXAMPLES=OFF \
         -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
         -DCMAKE_PREFIX_PATH="$prefix" -DCMAKE_INSTALL_PREFIX="$prefix"
-    cmake --build "$prefix/src/$project/build" --parallel 2
+    cmake --build "$prefix/src/$project/build" --parallel "$(getconf _NPROCESSORS_ONLN)"
     cmake --install "$prefix/src/$project/build"
 done

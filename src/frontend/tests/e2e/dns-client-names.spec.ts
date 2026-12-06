@@ -3,6 +3,7 @@ import type { AddressInfo } from "node:net";
 import { test as base, expect, type Page } from "@playwright/test";
 
 import type { DnsQuery } from "../../src/modules/settings/dns/data";
+import { openMobileNavigation } from "./fixtures/navigation";
 
 const frame = (event: string, data: unknown) =>
   `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
@@ -122,8 +123,7 @@ async function setup(page: Page, dns: Backend) {
     await route.fulfill({ json: fixtures[path.replace(/\/$/, "")] ?? {} });
   });
   await page.goto("/");
-  const menu = page.getByRole("button", { name: "Open menu", exact: true });
-  if (await menu.isVisible()) await menu.click();
+  await openMobileNavigation(page);
   await page.getByRole("tab", { name: "Settings", exact: true }).click();
   await page.getByRole("tab", { name: "DNS queries", exact: true }).click();
   const region = page.locator(".dns-query-log");

@@ -1,3 +1,4 @@
+import { test } from "bun:test";
 import assert from "node:assert/strict";
 
 import { appliedGroups, appliedSubscriptions } from "../../src/utils/applied-save.ts";
@@ -32,7 +33,7 @@ const failure = (extra: object = {}, status = 500) =>
     }),
   );
 
-Deno.test("applied subscription state preserves download binding and rejects invalid names", () => {
+test("applied subscription state preserves download binding and rejects invalid names", () => {
   for (const fetchInterface of ["", "wg0", "br-lan.42", "x".repeat(15)]) {
     const accepted = { ...sub, fetchInterface, profile: "vpn" };
     assert.deepEqual(appliedSubscriptions(failure({ subscriptions: [accepted] })), [accepted]);
@@ -56,17 +57,14 @@ Deno.test("applied subscription state preserves download binding and rejects inv
   }
 });
 
-Deno.test(
-  "explicit applied persistence failure exposes canonical group and subscription state",
-  () => {
-    assert.deepEqual(appliedGroups(failure()), [group]);
-    assert.deepEqual(appliedSubscriptions(failure()), [sub]);
-    assert.deepEqual(appliedGroups(failure({ groups: [] })), []);
-    assert.deepEqual(appliedSubscriptions(failure({ subscriptions: [] })), []);
-  },
-);
+test("explicit applied persistence failure exposes canonical group and subscription state", () => {
+  assert.deepEqual(appliedGroups(failure()), [group]);
+  assert.deepEqual(appliedSubscriptions(failure()), [sub]);
+  assert.deepEqual(appliedGroups(failure({ groups: [] })), []);
+  assert.deepEqual(appliedSubscriptions(failure({ subscriptions: [] })), []);
+});
 
-Deno.test("generic errors, transport errors and rejected edits never advance a baseline", () => {
+test("generic errors, transport errors and rejected edits never advance a baseline", () => {
   for (const error of [
     new Error("network"),
     new HttpError(500, "disk"),
@@ -82,7 +80,7 @@ Deno.test("generic errors, transport errors and rejected edits never advance a b
   }
 });
 
-Deno.test("malformed/duplicate rule identities are not repaired into an invented baseline", () => {
+test("malformed/duplicate rule identities are not repaired into an invented baseline", () => {
   for (const rules of [
     null,
     [{}],
@@ -100,7 +98,7 @@ Deno.test("malformed/duplicate rule identities are not repaired into an invented
   );
 });
 
-Deno.test("applied state preserves priorities and only defaults omitted legacy values", () => {
+test("applied state preserves priorities and only defaults omitted legacy values", () => {
   const applied = failure({
     groups: [{ ...group, priority: 999, profile: "shared" }],
     subscriptions: [{ ...sub, priority: 1, profile: "shared" }],

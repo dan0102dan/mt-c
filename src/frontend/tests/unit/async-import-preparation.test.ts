@@ -1,3 +1,4 @@
+import { test } from "bun:test";
 import { strict as assert } from "node:assert";
 
 import type { Group, Subscription } from "../../src/types";
@@ -9,15 +10,9 @@ Object.defineProperty(globalThis, "localStorage", {
   configurable: true,
   value: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
 });
-const runtimeProcess = (globalThis as typeof globalThis & { process?: { env?: unknown } }).process;
-const environment = runtimeProcess && Object.getOwnPropertyDescriptor(runtimeProcess, "env");
-if (runtimeProcess)
-  Object.defineProperty(runtimeProcess, "env", { configurable: true, value: { NODE_ENV: "test" } });
 const { GroupsStore } = await import("../../src/modules/groups/groups.svelte");
 const { SubscriptionsStore } = await import("../../src/modules/subscriptions/subscriptions.svelte");
 const { fetcher } = await import("../../src/utils/fetcher");
-if (runtimeProcess && environment) Object.defineProperty(runtimeProcess, "env", environment);
-else if (runtimeProcess) Reflect.deleteProperty(runtimeProcess, "env");
 if (storage) Object.defineProperty(globalThis, "localStorage", storage);
 else Reflect.deleteProperty(globalThis, "localStorage");
 
@@ -42,94 +37,88 @@ const subscription = (): Subscription => ({
   rules: [{ id: "aabbccdd", type: "namespace", rule: "example.test", enable: true }],
 });
 
-Deno.test(
-  "native rule insertion supersedes a pending load only after a successful commit",
-  async () => {
-    const originalGet = fetcher.get;
-    for (const cancel of [false, true]) {
-      const store = new GroupsStore();
-      let resolveLoad!: (value: unknown) => void;
-      fetcher.get = (() =>
-        new Promise((resolve) => {
-          resolveLoad = resolve;
-        })) as typeof fetcher.get;
-      try {
-        store.stageImport([group()], [group()]);
-        const mounting = store.mount();
-        const controller = new AbortController();
-        if (cancel) controller.abort();
-        const inserting = store.addRulesToGroup(
-          0,
-          [{ id: "abcdef01", name: "", type: "namespace", rule: "imported.test", enable: true }],
-          { signal: controller.signal },
-        );
-        if (cancel) await assert.rejects(inserting, { name: "AbortError" });
-        else await inserting;
-        resolveLoad({ groups: [{ ...group(), name: "Fresh server" }] });
-        await mounting;
-        assert.equal(store.tracker.data[0].name, cancel ? "Fresh server" : "Original");
-        assert.equal(store.tracker.data[0].rules.length, cancel ? 1 : 2);
-        assert.equal(store.tracker.isDirty, !cancel);
-      } finally {
-        fetcher.get = originalGet;
-        store.destroy();
-      }
+test("native rule insertion supersedes a pending load only after a successful commit", async () => {
+  const originalGet = fetcher.get;
+  for (const cancel of [false, true]) {
+    const store = new GroupsStore();
+    let resolveLoad!: (value: unknown) => void;
+    fetcher.get = (() =>
+      new Promise((resolve) => {
+        resolveLoad = resolve;
+      })) as typeof fetcher.get;
+    try {
+      store.stageImport([group()], [group()]);
+      const mounting = store.mount();
+      const controller = new AbortController();
+      if (cancel) controller.abort();
+      const inserting = store.addRulesToGroup(
+        0,
+        [{ id: "abcdef01", name: "", type: "namespace", rule: "imported.test", enable: true }],
+        { signal: controller.signal },
+      );
+      if (cancel) await assert.rejects(inserting, { name: "AbortError" });
+      else await inserting;
+      resolveLoad({ groups: [{ ...group(), name: "Fresh server" }] });
+      await mounting;
+      assert.equal(store.tracker.data[0].name, cancel ? "Fresh server" : "Original");
+      assert.equal(store.tracker.data[0].rules.length, cancel ? 1 : 2);
+      assert.equal(store.tracker.isDirty, !cancel);
+    } finally {
+      fetcher.get = originalGet;
+      store.destroy();
     }
-  },
-);
+  }
+});
 
 for (const kind of ["groups", "subscriptions"] as const) {
-  Deno.test(
-    `${kind}: preparation publishes nothing until commit and retains reversibility`,
-    async () => {
-      const store = kind === "groups" ? new GroupsStore() : new SubscriptionsStore();
-      try {
-        if (kind === "groups") {
-          const live = store as InstanceType<typeof GroupsStore>;
-          const saved = [group()],
-            draft = [group()];
-          draft[0].rules[0].enable = false;
-          live.stageImport(saved, saved);
-          const published = live.tracker;
-          const pending = live.prepareImport(saved, draft);
-          assert.strictEqual(live.tracker, published);
-          assert.equal(published.data[0].rules[0].enable, true);
-          const prepared = await pending;
-          assert.strictEqual(live.tracker, published);
-          prepared.commit();
-          assert.notStrictEqual(live.tracker, published);
-          assert.equal(live.tracker.data[0].rules[0].enable, false);
-          assert.equal(live.tracker.isDirty, true);
-          live.tracker.data[0].rules[0].enable = true;
-          assert.equal(live.tracker.isDirty, false);
-          assert.equal(saved[0].rules[0].enable, true);
-          assert.equal(draft[0].rules[0].enable, false);
-        } else {
-          const live = store as InstanceType<typeof SubscriptionsStore>;
-          const saved = [subscription()],
-            draft = [subscription()];
-          draft[0].rules[0].enable = false;
-          live.stageImport(saved, saved);
-          const published = live.tracker;
-          const pending = live.prepareImport(saved, draft);
-          assert.strictEqual(live.tracker, published);
-          const prepared = await pending;
-          assert.strictEqual(live.tracker, published);
-          prepared.commit();
-          assert.notStrictEqual(live.tracker, published);
-          assert.equal(live.tracker.data[0].rules[0].enable, false);
-          assert.equal(live.tracker.isDirty, true);
-          live.tracker.data[0].rules[0].enable = true;
-          assert.equal(live.tracker.isDirty, false);
-          assert.equal(draft[0].rules[0].enable, false);
-        }
-      } finally {
-        store.destroy();
+  test(`${kind}: preparation publishes nothing until commit and retains reversibility`, async () => {
+    const store = kind === "groups" ? new GroupsStore() : new SubscriptionsStore();
+    try {
+      if (kind === "groups") {
+        const live = store as InstanceType<typeof GroupsStore>;
+        const saved = [group()],
+          draft = [group()];
+        draft[0].rules[0].enable = false;
+        live.stageImport(saved, saved);
+        const published = live.tracker;
+        const pending = live.prepareImport(saved, draft);
+        assert.strictEqual(live.tracker, published);
+        assert.equal(published.data[0].rules[0].enable, true);
+        const prepared = await pending;
+        assert.strictEqual(live.tracker, published);
+        prepared.commit();
+        assert.notStrictEqual(live.tracker, published);
+        assert.equal(live.tracker.data[0].rules[0].enable, false);
+        assert.equal(live.tracker.isDirty, true);
+        live.tracker.data[0].rules[0].enable = true;
+        assert.equal(live.tracker.isDirty, false);
+        assert.equal(saved[0].rules[0].enable, true);
+        assert.equal(draft[0].rules[0].enable, false);
+      } else {
+        const live = store as InstanceType<typeof SubscriptionsStore>;
+        const saved = [subscription()],
+          draft = [subscription()];
+        draft[0].rules[0].enable = false;
+        live.stageImport(saved, saved);
+        const published = live.tracker;
+        const pending = live.prepareImport(saved, draft);
+        assert.strictEqual(live.tracker, published);
+        const prepared = await pending;
+        assert.strictEqual(live.tracker, published);
+        prepared.commit();
+        assert.notStrictEqual(live.tracker, published);
+        assert.equal(live.tracker.data[0].rules[0].enable, false);
+        assert.equal(live.tracker.isDirty, true);
+        live.tracker.data[0].rules[0].enable = true;
+        assert.equal(live.tracker.isDirty, false);
+        assert.equal(draft[0].rules[0].enable, false);
       }
-    },
-  );
+    } finally {
+      store.destroy();
+    }
+  });
 
-  Deno.test(`${kind}: a completed background load survives abandoned preparation`, async () => {
+  test(`${kind}: a completed background load survives abandoned preparation`, async () => {
     const originalGet = fetcher.get;
     const store = kind === "groups" ? new GroupsStore() : new SubscriptionsStore();
     let resolveLoad!: (value: unknown) => void;
@@ -167,7 +156,7 @@ for (const kind of ["groups", "subscriptions"] as const) {
     }
   });
 
-  Deno.test(`${kind}: changes to the live draft invalidate prepared commit`, async () => {
+  test(`${kind}: changes to the live draft invalidate prepared commit`, async () => {
     const store = kind === "groups" ? new GroupsStore() : new SubscriptionsStore();
     try {
       const prepared =
@@ -190,7 +179,7 @@ for (const kind of ["groups", "subscriptions"] as const) {
     }
   });
 
-  Deno.test(`${kind}: identical preparation stays clean and the first commit wins`, async () => {
+  test(`${kind}: identical preparation stays clean and the first commit wins`, async () => {
     const store = kind === "groups" ? new GroupsStore() : new SubscriptionsStore();
     try {
       const prepare = () =>
@@ -215,7 +204,7 @@ for (const kind of ["groups", "subscriptions"] as const) {
     }
   });
 
-  Deno.test(`${kind}: committed preparation supersedes a pending server response`, async () => {
+  test(`${kind}: committed preparation supersedes a pending server response`, async () => {
     const originalGet = fetcher.get;
     const store = kind === "groups" ? new GroupsStore() : new SubscriptionsStore();
     let resolveLoad!: (value: unknown) => void;
@@ -255,36 +244,33 @@ for (const kind of ["groups", "subscriptions"] as const) {
 }
 
 for (const kind of ["groups", "subscriptions"] as const) {
-  Deno.test(
-    `${kind}: accepted PCRE baseline survives metadata and staged imports but not pattern edits`,
-    async () => {
-      const store = kind === "groups" ? new GroupsStore() : new SubscriptionsStore();
-      const saved = { ...subscription(), ...group() };
-      saved.rules[0].type = "regex";
-      saved.rules[0].rule = kind === "groups" ? "(?i)EXAMPLE" : "DOMAIN-REGEX,(?i)EXAMPLE";
-      try {
-        store.stageImport([saved], [saved]);
-        store.checkRulesValidityState();
-        assert.equal(store.valid_rules, true);
-        store.data[0].name = "Metadata";
-        store.checkRulesValidityState();
-        assert.equal(store.valid_rules, true);
-        store.data[0].rules[0].rule += "(";
-        store.checkRulesValidityState();
-        assert.equal(store.valid_rules, false);
-        store.data[0].rules[0].rule = saved.rules[0].rule;
-        store.data[0].rules[0].id = "new-rule";
-        store.checkRulesValidityState();
-        assert.equal(store.valid_rules, false);
-        const prepared = await store.prepareImport(
-          [saved],
-          [{ ...saved, name: "Imported metadata" }],
-        );
-        prepared.commit();
-        assert.equal(store.valid_rules, true);
-      } finally {
-        store.destroy();
-      }
-    },
-  );
+  test(`${kind}: accepted PCRE baseline survives metadata and staged imports but not pattern edits`, async () => {
+    const store = kind === "groups" ? new GroupsStore() : new SubscriptionsStore();
+    const saved = { ...subscription(), ...group() };
+    saved.rules[0].type = "regex";
+    saved.rules[0].rule = kind === "groups" ? "(?i)EXAMPLE" : "DOMAIN-REGEX,(?i)EXAMPLE";
+    try {
+      store.stageImport([saved], [saved]);
+      store.checkRulesValidityState();
+      assert.equal(store.valid_rules, true);
+      store.data[0].name = "Metadata";
+      store.checkRulesValidityState();
+      assert.equal(store.valid_rules, true);
+      store.data[0].rules[0].rule += "(";
+      store.checkRulesValidityState();
+      assert.equal(store.valid_rules, false);
+      store.data[0].rules[0].rule = saved.rules[0].rule;
+      store.data[0].rules[0].id = "new-rule";
+      store.checkRulesValidityState();
+      assert.equal(store.valid_rules, false);
+      const prepared = await store.prepareImport(
+        [saved],
+        [{ ...saved, name: "Imported metadata" }],
+      );
+      prepared.commit();
+      assert.equal(store.valid_rules, true);
+    } finally {
+      store.destroy();
+    }
+  });
 }
