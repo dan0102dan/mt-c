@@ -169,6 +169,7 @@ static mt_err_t spawn_with_pipes(const char *const argv[], bool need_stdin_pipe,
     close(err_pipe[1]);
 
     if (rc != 0) {
+        MT_ERROR("cannot start %s: %s (errno=%d)", argv[0], strerror(rc), rc);
         close_if_valid(in_pipe[1]);
         close(out_pipe[0]);
         close(err_pipe[0]);

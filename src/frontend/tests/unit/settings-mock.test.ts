@@ -8,11 +8,48 @@ import {
   buildGeneralSettings,
   formatInterfaceNames,
   parseInterfaceNames,
+  readSettingsAcknowledgement,
+  readSettingsSnapshot,
   settingsToDraft,
 } from "../../src/modules/settings/general/config.ts";
 import { generalServerConfig, generalSettings } from "../mocks/general-settings.ts";
 
 const BASE = "/api/v1/system/settings";
+
+test("startup recovery diagnostics need no save id, while save acknowledgements do", () => {
+  const snapshot = {
+    settings: generalSettings(),
+    revision: "1".repeat(64),
+    operation: {
+      id: "",
+      state: "failed",
+      target_revision: "",
+      error: "Cannot prepare routing tables (not found); routing is unavailable",
+    },
+  };
+  for (const state of ["failed", "rollback_failed"]) {
+    const parsed = readSettingsSnapshot({
+      ...snapshot,
+      operation: { ...snapshot.operation, state },
+    });
+    assert.equal(parsed.operation?.error, snapshot.operation.error);
+    assert.equal(
+      parsed.settings.dnsProxy.upstream.address,
+      snapshot.settings.dnsProxy.upstream.address,
+    );
+  }
+  for (const state of ["applying", "succeeded"]) {
+    const operation = { ...snapshot.operation, state };
+    assert.throws(() => readSettingsSnapshot({ ...snapshot, operation }));
+    assert.throws(() =>
+      readSettingsAcknowledgement({
+        operation,
+        target_revision: snapshot.revision,
+        next_web: { enabled: true, address: "0.0.0.0", port: 8080, auth_enabled: false },
+      }),
+    );
+  }
+});
 
 function fixture() {
   const app = new Hono();

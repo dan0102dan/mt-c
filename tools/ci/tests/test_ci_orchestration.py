@@ -84,15 +84,27 @@ class TestCIOrchestration(unittest.TestCase):
     def test_real_emulator_runs_for_pr_and_push(self):
         build = workflow("build.yml")
         mode = "(github.event_name == 'push' || github.event_name == 'pull_request')"
-        self.assertEqual(build.count(mode), 4)
+        self.assertEqual(build.count(mode), 5)
         self.assertIn("--baseline-package", build)
         self.assertIn("tools/ci/router-emulator-smoke.py", build)
-        self.assertIn("Prepare lower-version package for upgrade test", build)
+        self.assertIn("Prepare published baseline and current WebUI update candidate", build)
+        self.assertIn("--baseline-release", build)
+        self.assertIn("tools/ci/router_emulator_updates.py", build)
+        # A fabricated old release can hide compatibility bugs. Repacking is
+        # allowed only for the deliberate failing-hook package, after a real
+        # published baseline and a freshly SDK-built candidate were selected.
+        prepare = build.split("      - name: Prepare published baseline and current WebUI update candidate\n", 1)[1].split("\n      - name:", 1)[0]
+        self.assertNotIn("tools/ci/build-upgrade-fixture.py", prepare)
+        self.assertIn("--hook-failure-package", build)
+        self.assertIn('"$test_root/hook-failure-package.json" --hook-failure', build)
+        self.assertIn('"$SDK_DIR/staging_dir/host/bin/fakeroot" python3 tools/ci/build-upgrade-fixture.py', build)
+        self.assertNotIn('            fakeroot python3 tools/ci/build-upgrade-fixture.py', build)
+        self.assertIn("--version 999.999.999 --revision 1", build)
         for family in ("24.10.", "25.12."):
             self.assertEqual(build.count(f"startsWith(matrix.openwrt_version, '{family}')"),
-                             6 if family == "24.10." else 4)
+                             7 if family == "24.10." else 5)
         self.assertNotIn("matrix.openwrt_version ==", build)
-        self.assertIn("Upload router-emulator smoke logs", build)
+        self.assertIn("Upload router-emulator smoke evidence", build)
 
     def test_declared_matrix_cannot_succeed_without_a_package(self):
         build = workflow("build.yml")
@@ -155,7 +167,7 @@ class TestCIOrchestration(unittest.TestCase):
                 self.assertEqual(fixture.input.read_bytes(), original)
 
 
-    def test_diagnostics_are_failure_only_but_packages_remain_downloadable(self):
+    def test_real_emulator_evidence_is_retained_for_success_and_failure(self):
         netfilter = workflow("check-netfilter.yml")
         nf_upload = netfilter.split(
             "      - name: Preserve failing test logs\n", 1
@@ -166,11 +178,15 @@ class TestCIOrchestration(unittest.TestCase):
 
         build = workflow("build.yml")
         em_upload = build.split(
-            "      - name: Upload router-emulator smoke logs on failure\n", 1
+            "      - name: Upload router-emulator smoke evidence\n", 1
         )[1].split("\n      - name:", 1)[0]
-        self.assertIn("        if: failure() &&", em_upload)
+        self.assertIn("        if: always() && !cancelled() &&", em_upload)
         self.assertIn("router-emulator-smoke-", em_upload)
         self.assertIn("retention-days: 7", em_upload)
+        self.assertIn("baseline-release.json", em_upload)
+        self.assertIn("hook-failure-package.json", em_upload)
+        self.assertIn("/work/logs/", em_upload)
+        self.assertNotIn("/update-fixture/", em_upload)
 
         package_upload = build.split(
             "      - name: Upload package artifact 1\n", 1

@@ -129,7 +129,13 @@ export class GeneralSettingsState {
       this.draft = settingsToDraft(snapshot.settings);
       this.pending = undefined;
       this.nextWeb = undefined;
-      this.outcome = snapshot.operation?.state === "applying" ? "applying" : "idle";
+      const operation = snapshot.operation;
+      if (operation?.state === "failed" || operation?.state === "rollback_failed") {
+        this.outcome = operation.state;
+        this.error = {
+          message: operation.error || "The settings could not be applied. Your draft is preserved.",
+        };
+      } else this.outcome = operation?.state === "applying" ? "applying" : "idle";
     } catch (error) {
       if (generation === this.generation && !controller.signal.aborted && !this.unauthorized(error))
         this.error = readSettingsError(error);
@@ -148,6 +154,7 @@ export class GeneralSettingsState {
       revision: this.snapshot.revision,
       dnsRestartRequired:
         this.snapshot.operation?.state === "rollback_failed" ||
+        (this.snapshot.operation?.state === "failed" && !this.snapshot.operation.id) ||
         requiresDnsRestart(this.snapshot.settings, settings),
     };
   }

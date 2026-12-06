@@ -125,6 +125,16 @@ const operationSchema = object({
   target_revision: optional(revision),
   error: optional(string()),
 });
+// Startup recovery has an error but no settings request to acknowledge. Keep
+// identifiers strict for acknowledgements and active/completed saves.
+const snapshotOperationSchema = pipe(
+  object({ ...operationSchema.entries, id: string(), target_revision: optional(string()) }),
+  check(
+    (operation) =>
+      (Boolean(operation.id) && operation.target_revision !== "") ||
+      ["failed", "rollback_failed"].includes(operation.state),
+  ),
+);
 const webTargetSchema = object({
   enabled: boolean(),
   address: localAddress,
@@ -134,7 +144,7 @@ const webTargetSchema = object({
 const snapshotSchema = object({
   settings: generalSettingsSchema,
   revision,
-  operation: nullable(operationSchema),
+  operation: nullable(snapshotOperationSchema),
 });
 const previewSchema = object({ dns_restart_required: boolean() });
 const acknowledgementSchema = object({
