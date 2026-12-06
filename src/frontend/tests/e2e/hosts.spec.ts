@@ -656,7 +656,8 @@ test("hosts Auto preview preserves mixed addresses and metadata after invalid in
   await textarea.fill(invalid);
   await textarea.blur();
   await expect(dialog.locator(".line-row.invalid")).toContainText("999.1.1.1 broken.example");
-  await expect(dialog.getByRole("alert")).toContainText(/: 2$/);
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
+  await expect(dialog.locator(".count-badge", { hasText: "INVALID" })).toContainText("1");
   await expect(dialog.getByRole("button", { name: "Import", exact: true })).toBeDisabled();
   await page.keyboard.press("Control+Enter");
   await expect(dialog).toBeVisible();
@@ -664,6 +665,7 @@ test("hosts Auto preview preserves mixed addresses and metadata after invalid in
   expect(state.groupWrites).toEqual([]);
   await dialog.locator(".results-view").click();
   await expect(textarea).toHaveValue(invalid);
+  await expect(textarea).toHaveAttribute("aria-invalid", "true");
   await textarea.fill(invalid.replace("999.1.1.1", "192.0.2.2"));
   await textarea.blur();
   await expect(dialog.getByRole("alert")).toHaveCount(0);

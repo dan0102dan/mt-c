@@ -67,10 +67,10 @@
   let previewError = $state<{ message: string; line?: number }>();
   let importError = $state("");
   const errorId = $props.id();
+  const hasError = $derived(Boolean(previewError || importError));
+  // Per-line errors are already identified by INVALID rows and their count.
   const errorMessage = $derived(
-    previewError
-      ? `${t(previewError.message)}${previewError.line ? `: ${previewError.line}` : ""}`
-      : importError,
+    previewError && !previewError.line ? t(previewError.message) : importError,
   );
 
   const MIN_EDITOR_HEIGHT = 200;
@@ -377,7 +377,7 @@
           bind:value={import_rules_text}
           aria-hidden={!isEditing && !isParsing && !editorFocused}
           aria-label={t(inputLabel)}
-          aria-invalid={Boolean(errorMessage) || (triedSubmit && isEmpty)}
+          aria-invalid={hasError || (triedSubmit && isEmpty)}
           aria-describedby={errorMessage ? errorId : undefined}
           tabindex={isEditing ? 0 : -1}
           spellcheck={false}
@@ -388,7 +388,7 @@
           wrap="off"
           oninput={handleInput}
           placeholder={t(placeholder)}
-          class:invalid={Boolean(errorMessage) || (triedSubmit && isEmpty)}
+          class:invalid={hasError || (triedSubmit && isEmpty)}
           onfocus={() => (editorFocused = true)}
           onpaste={onPaste}
           onblur={onBlur}
