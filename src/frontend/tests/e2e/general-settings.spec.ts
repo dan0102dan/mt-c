@@ -1453,7 +1453,7 @@ test("NFQUEUE activation failure preserves the draft and allows an explicit retr
 
 for (const russian of [false, true]) {
   for (const width of [1280, 390]) {
-    test(`NFQUEUE controls fit ${width}px (${russian ? "ru" : "en"})`, async ({
+    test(`DNS modes fit ${width}px and preserve field spacing (${russian ? "ru" : "en"})`, async ({
       page,
     }, testInfo) => {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
@@ -1482,6 +1482,25 @@ for (const russian of [false, true]) {
         await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
       ).toBe(true);
       await page.screenshot({ path: testInfo.outputPath("nfqueue-controls.png"), fullPage: true });
+
+      await page.getByLabel(russian ? "Режим обработки DNS" : "DNS processing mode", { exact: true }).click();
+      await page.getByRole("option", { name: russian ? "DNS-прокси" : "DNS proxy", exact: true }).click();
+      const upstream = page.locator('label[for="general-upstreamAddress"]');
+      await expect(upstream).toBeVisible();
+      await expect.poll(async () =>
+        upstream.evaluate((label) => {
+          const endpoints = label.closest(".endpoint-grid")!;
+          const mode = document.getElementById("general-dnsMode")!.closest(".field-grid")!;
+          const gap = label.getBoundingClientRect().top - mode.getBoundingClientRect().bottom;
+          const rowGap = parseFloat(getComputedStyle(endpoints).rowGap);
+          // The gap between grids must match the normal vertical field spacing.
+          return rowGap > 0 && Math.abs(gap - rowGap) <= 1;
+        }),
+      ).toBe(true);
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+      ).toBe(true);
+      await page.screenshot({ path: testInfo.outputPath("dns-proxy-controls.png"), fullPage: true });
       expect(state.writes).toHaveLength(0);
     });
   }
