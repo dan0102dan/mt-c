@@ -135,9 +135,13 @@ See D-96 for the correction to the earlier discovery policy.
 OpenWrt dependency recipes are installed and compiled explicitly (`yaml`,
 `pcre2`, `libmnl`, `curl`). cJSON remains an in-tree SDK package pinned to its
 source tag and linked privately; the other feed libraries remain shared.
-No host-glibc binary is substituted for an SDK build. The package-contract,
-ELF and SDK tests gate publication alongside the two OpenWrt installation and
-upgrade checks in Router Emulator.
+No host-glibc binary is substituted for an SDK build. Each package must pass
+its package metadata and ELF checks before it is uploaded. Release and manual
+release builds attach each completed package immediately, without waiting for
+other architectures or independent test jobs. A failed job keeps CI red but
+does not cancel the other package builds or remove already uploaded assets.
+PR and maintained-branch push builds also run the two OpenWrt installation
+and upgrade checks in Router Emulator; their packages remain Actions artifacts.
 
 ## UPX
 

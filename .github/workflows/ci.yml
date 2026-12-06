@@ -19,7 +19,7 @@ on:
         required: true
         type: string
 
-# Build independent artifacts alongside checks; only publication waits for every gate.
+# Build alongside checks and publish each release package as it becomes ready.
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
@@ -71,33 +71,8 @@ jobs:
     name: Packages + OpenWrt emulator
     needs: frontend_assets
     uses: ./.github/workflows/build.yml
-    permissions:
-      contents: read
-      packages: read
-
-  publish:
-    name: Publish verified release packages
-    needs: [frontend_assets, frontend, browser_tests, backend, netfilter, package_contracts, packages]
-    if: ${{ (github.event_name == 'release' || github.event_name == 'workflow_dispatch') && needs.frontend_assets.result == 'success' && needs.frontend.result == 'success' && needs.browser_tests.result == 'success' && needs.backend.result == 'success' && needs.netfilter.result == 'success' && needs.package_contracts.result == 'success' && needs.packages.result == 'success' }}
-    runs-on: ubuntu-24.04
+    with:
+      release_tag: ${{ github.event.release.tag_name || inputs.release_tag || '' }}
     permissions:
       contents: write
-    steps:
-      - uses: actions/download-artifact@v5
-        with:
-          pattern: mt-c_*
-          path: packages
-          merge-multiple: true
-      - name: Upload package assets to release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
-        run: |
-          shopt -s nullglob
-          packages=(packages/*.ipk packages/*.apk)
-          if [ "${#packages[@]}" -eq 0 ]; then
-            echo "No verified packages to publish" >&2
-            exit 1
-          fi
-          gh release upload "$RELEASE_TAG" "${packages[@]}" \
-            --repo "$GITHUB_REPOSITORY" --clobber
+      packages: read
