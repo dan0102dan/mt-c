@@ -19,9 +19,10 @@ export type RuleListPreview = {
   lines: ParsedRuleLine[];
   totalLines: number;
   stats: Record<string, number>;
+  error?: { message: string; line?: number };
 };
 export type ParsedRuleList = RuleListPreview & {
-  entries: { rule: string; type: Rule["type"] }[];
+  entries: (Pick<Rule, "rule" | "type"> & Partial<Pick<Rule, "name" | "enable">>)[];
 };
 export type RuleListJob =
   | { type: "parse"; version: number; text: string; ruleType: RuleListType }
@@ -30,7 +31,9 @@ export type RuleListRequest = { id: number } & (
   | RuleListJob
   | { type: "next"; version: number; sequence: number }
 );
-export type RuleListPart = Pick<Rule, "id" | "type" | "rule"> & { complete: boolean };
+export type RuleListPart = Pick<Rule, "id" | "type" | "rule" | "name" | "enable"> & {
+  complete: boolean;
+};
 export type RuleListChunk = {
   parts: RuleListPart[];
   total: number;
@@ -105,7 +108,12 @@ export function parseRuleList(
 }
 
 export function ruleListPreview(parsed: ParsedRuleList): RuleListPreview {
-  return { lines: parsed.lines, totalLines: parsed.totalLines, stats: parsed.stats };
+  return {
+    lines: parsed.lines,
+    totalLines: parsed.totalLines,
+    stats: parsed.stats,
+    ...(parsed.error ? { error: parsed.error } : {}),
+  };
 }
 
 function* importedRules(parsed: ParsedRuleList, newId?: () => string): Generator<Rule> {
@@ -123,12 +131,12 @@ function* importedRules(parsed: ParsedRuleList, newId?: () => string): Generator
       }
       return random[offset++].toString(16).padStart(8, "0");
     });
-  for (const { rule, type } of parsed.entries) {
+  for (const { rule, type, name = "", enable = true } of parsed.entries) {
     let id: string;
     do id = nextId();
     while (reserved.has(id));
     reserved.add(id);
-    yield { id, name: "", rule, type, enable: true };
+    yield { id, name, rule, type, enable };
   }
 }
 
@@ -146,13 +154,21 @@ export function* importedRuleChunks(
   let parts: RuleListPart[] = [];
   let textLength = 0;
   let completed = 0;
-  for (const { id, rule, type } of importedRules(parsed, newId)) {
+  for (const { id, rule, type, name, enable } of importedRules(parsed, newId)) {
+    // Hosts carries its address in the shared editor's name field. Include it
+    // in every fragment and in the message budget so Apply stays lossless.
+    if (name.length >= RULE_LIST_TEXT_LIMIT) throw new Error("Rule list name is too long");
     let offset = 0;
     do {
-      const end = Math.min(rule.length, offset + RULE_LIST_TEXT_LIMIT - textLength);
+      if (textLength + name.length >= RULE_LIST_TEXT_LIMIT) {
+        yield { parts, total, done: false };
+        parts = [];
+        textLength = 0;
+      }
+      const end = Math.min(rule.length, offset + RULE_LIST_TEXT_LIMIT - textLength - name.length);
       const complete = end === rule.length;
-      parts.push({ id, type, rule: rule.slice(offset, end), complete });
-      textLength += end - offset;
+      parts.push({ id, type, name, enable, rule: rule.slice(offset, end), complete });
+      textLength += end - offset + name.length;
       offset = end;
       if (complete) completed++;
       if (parts.length === RULE_LIST_CHUNK_PARTS || textLength === RULE_LIST_TEXT_LIMIT) {
@@ -174,7 +190,13 @@ export class RuleListParserSession {
     chunks: Generator<RuleListChunk>;
   };
 
-  constructor(private readonly newId?: () => string) {}
+  constructor(
+    private readonly newId?: () => string,
+    private readonly parse: (
+      text: string,
+      ruleType: RuleListType,
+    ) => ParsedRuleList = parseRuleList,
+  ) {}
 
   handle(request: RuleListRequest): RuleListResponse {
     const { id, version } = request;
@@ -182,12 +204,13 @@ export class RuleListParserSession {
       if (request.type === "parse") {
         this.transfer = undefined;
         this.prepared = undefined;
-        const parsed = parseRuleList(request.text, request.ruleType);
+        const parsed = this.parse(request.text, request.ruleType);
         this.prepared = { version, parsed };
         return { id, version, type: "preview", preview: ruleListPreview(parsed) };
       }
       if (request.type === "apply") {
         if (this.prepared?.version !== version) throw new Error("Rule list changed during import");
+        if (this.prepared.parsed.error) throw new Error(this.prepared.parsed.error.message);
         this.transfer = {
           id,
           version,

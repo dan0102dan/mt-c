@@ -2,19 +2,23 @@ import { test } from "bun:test";
 import { strict as assert } from "node:assert";
 
 import {
+  parseRuleList,
   RULE_LIST_TEXT_LIMIT,
   RuleListParserSession,
+  type ParsedRuleList,
   type RuleListRequest,
   type RuleListResponse,
+  type RuleListType,
 } from "../../src/modules/groups/rule-list-parser";
 import { RuleListParserClient } from "../../src/modules/groups/rule-list-parser-client";
+import { parseHostRuleList } from "../../src/modules/hosts/hosts-rule-list-parser";
 
 class ControlledWorker {
   onmessage: ((event: MessageEvent<RuleListResponse>) => void) | null = null;
   onerror: ((event: ErrorEvent) => void) | null = null;
   requests: RuleListRequest[] = [];
   terminated = false;
-  private session = new RuleListParserSession();
+  constructor(private session = new RuleListParserSession()) {}
 
   postMessage(request: RuleListRequest) {
     this.requests.push(request);
@@ -33,10 +37,13 @@ class ControlledWorker {
   }
 }
 
-async function prepared(text = "first.test\nsecond.test") {
+async function prepared(
+  text = "first.test\nsecond.test",
+  parse: (text: string, ruleType: RuleListType) => ParsedRuleList = parseRuleList,
+) {
   const workers: ControlledWorker[] = [];
   const client = new RuleListParserClient(() => {
-    const worker = new ControlledWorker();
+    const worker = new ControlledWorker(new RuleListParserSession(undefined, parse));
     workers.push(worker);
     return worker;
   });
@@ -102,6 +109,85 @@ test("client reassembles long patterns including split surrogate pairs exactly o
   assert.equal(complete.rules[0].rule, pattern);
   assert.equal(complete.rules[1].rule, "example.test");
   client.dispose();
+});
+
+test("Hosts preview and chunked Apply preserve each address, type and disabled record", async () => {
+  const text = [
+    ...Array.from({ length: 300 }, (_, index) => `2001:db8::${index.toString(16)} same.test`),
+    "192.0.2.1 *.example.test",
+    '# mt-c: {"type":"regex","address":"192.0.2.2","rule":"(?i)^API#Example$","enable":false}',
+  ].join("\n");
+  const { client, worker } = await prepared(text, parseHostRuleList);
+  const result = client.request({ type: "apply", version: 1 });
+  let messages = 0;
+  while (worker.requests.length) {
+    worker.respond();
+    messages++;
+  }
+  const complete = await result;
+  assert.equal(complete.type, "rules");
+  if (complete.type !== "rules") throw new Error("Expected rules");
+  assert.ok(messages > 1);
+  assert.equal(complete.rules.length, 302);
+  for (let index = 0; index < 300; index++) {
+    const { id: _id, ...rule } = complete.rules[index];
+    assert.deepEqual(rule, {
+      name: `2001:db8::${index.toString(16)}`.replace(/::0$/, "::"),
+      rule: "same.test",
+      type: "domain",
+      enable: true,
+    });
+  }
+  assert.deepEqual(
+    complete.rules.slice(300).map(({ id: _id, ...rule }) => rule),
+    [
+      { name: "192.0.2.1", rule: "*.example.test", type: "wildcard", enable: true },
+      { name: "192.0.2.2", rule: "(?i)^API#Example$", type: "regex", enable: false },
+    ],
+  );
+  client.dispose();
+});
+
+test("fragmented transfers preserve names and enabled state and reject changes mid-rule", async () => {
+  const pattern = "x".repeat(RULE_LIST_TEXT_LIMIT * 2);
+  const parse = (): ParsedRuleList => ({
+    lines: [],
+    totalLines: 1,
+    stats: { regex: 1 },
+    entries: [{ rule: pattern, type: "regex", name: "192.0.2.1", enable: false }],
+  });
+  const { client, worker } = await prepared(pattern, parse);
+  const result = client.request({ type: "apply", version: 1 });
+  while (worker.requests.length) {
+    const response = worker.respond();
+    assert.equal(response.type, "chunk");
+    if (response.type !== "chunk") throw new Error("Expected chunk");
+    assert.ok(
+      response.parts.reduce((total, part) => total + part.rule.length + part.name.length, 0) <=
+        RULE_LIST_TEXT_LIMIT,
+    );
+  }
+  const complete = await result;
+  if (complete.type !== "rules") throw new Error("Expected rules");
+  assert.deepEqual(
+    complete.rules.map(({ id: _id, ...rule }) => rule),
+    [{ name: "192.0.2.1", rule: pattern, type: "regex", enable: false }],
+  );
+  client.dispose();
+
+  for (const change of [{ name: "192.0.2.2" }, { enable: true }]) {
+    const { client, worker } = await prepared(pattern, parse);
+    const result = client.request({ type: "apply", version: 1 });
+    worker.respond();
+    const rejected = assert.rejects(result, /Incomplete rule list pattern/);
+    worker.respond((response) => {
+      if (response.type !== "chunk") throw new Error("Expected chunk");
+      return { ...response, parts: response.parts.map((part) => ({ ...part, ...change })) };
+    });
+    await rejected;
+    assert.equal(worker.terminated, true);
+    assert.equal(worker.requests.length, 0);
+  }
 });
 
 test("cancel drops partial rules and late worker replies cannot affect a reopened parser", async () => {

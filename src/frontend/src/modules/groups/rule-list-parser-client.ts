@@ -16,7 +16,7 @@ type Pending = {
   sequence: number;
   rules?: Rule[];
   count: number;
-  partial?: { id: string; type: Rule["type"]; fragments: string[] };
+  partial?: Pick<Rule, "id" | "type" | "name" | "enable"> & { fragments: string[] };
 };
 
 /** Owns one cancellable parser session. Only a complete result escapes this
@@ -89,13 +89,18 @@ export class RuleListParserClient {
         throw new Error("Rule list size changed during import");
       let textLength = 0;
       for (const part of response.parts) {
-        textLength += part.rule.length;
+        textLength += part.rule.length + part.name.length;
         if (textLength > RULE_LIST_TEXT_LIMIT || pending.count >= response.total)
           throw new Error("Invalid rule list chunk size");
         let pattern = part.rule;
         if (pending.partial) {
           const partial = pending.partial;
-          if (partial.id !== part.id || partial.type !== part.type)
+          if (
+            partial.id !== part.id ||
+            partial.type !== part.type ||
+            partial.name !== part.name ||
+            partial.enable !== part.enable
+          )
             throw new Error("Incomplete rule list pattern");
           partial.fragments.push(pattern);
           if (part.complete) {
@@ -105,15 +110,21 @@ export class RuleListParserClient {
             pending.partial = undefined;
           }
         } else if (!part.complete) {
-          pending.partial = { id: part.id, type: part.type, fragments: [pattern] };
+          pending.partial = {
+            id: part.id,
+            type: part.type,
+            name: part.name,
+            enable: part.enable,
+            fragments: [pattern],
+          };
         }
         if (part.complete)
           pending.rules[pending.count++] = {
             id: part.id,
-            name: "",
+            name: part.name,
             rule: pattern,
             type: part.type,
-            enable: true,
+            enable: part.enable,
           };
       }
       if (response.done) {

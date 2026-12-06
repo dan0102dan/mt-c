@@ -305,6 +305,19 @@ async function expand(panel: Locator) {
   if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
 }
 
+async function openHostsRuleImport(page: Page, card: Locator) {
+  const menu = card.locator(".group-actions [data-dropdown-menu-trigger]");
+  if (await menu.isVisible()) {
+    await menu.click();
+    await page.getByRole("button", { name: "Import Rule List", exact: true }).click();
+  } else {
+    await card.locator('[data-value="Import Rule List"] button').click();
+  }
+  const dialog = page.getByRole("dialog", { name: "Import Rule List", exact: true });
+  await expect(dialog).toBeVisible();
+  return dialog;
+}
+
 const downloadSelect = (scope: Page | Locator) =>
   scope.getByRole("button", { name: "Download via", exact: true });
 
@@ -521,7 +534,7 @@ test("a PCRE rejection keeps the hosts regex draft available for correction", as
   expect(state.unexpected).toEqual([]);
 });
 
-test("hosts list import uses the selected type and keeps hosts-file rows exact", async ({
+test("hosts list import honors the selected type for bare patterns and hosts-file rows", async ({
   page,
 }) => {
   const state = await backend(page);
@@ -533,10 +546,9 @@ test("hosts list import uses the selected type and keeps hosts-file rows exact",
     ["Namespace", "MY.Telegram.org."],
     ["Wildcard", "*.EXAMPLE.org"],
     ["Regex", expression],
-    ["Namespace", "149.154.167.220 alias.telegram.org # exact hosts alias"],
+    ["Namespace", "149.154.167.220 alias.telegram.org # hosts alias"],
   ]) {
-    await card.locator(".group-actions button:has(.lucide-list-plus)").click();
-    const dialog = page.getByRole("dialog", { name: "Import Rule List", exact: true });
+    const dialog = await openHostsRuleImport(page, card);
     await dialog.getByRole("button", { name: "Type", exact: true }).click();
     await page.getByRole("option", { name: label, exact: true }).click();
     await dialog.getByRole("textbox", { name: "Rule list or hosts text", exact: true }).fill(text);
@@ -558,10 +570,150 @@ test("hosts list import uses the selected type and keeps hosts-file rows exact",
       { type: "namespace", rule: "my.telegram.org" },
       { type: "wildcard", rule: "*.example.org" },
       { type: "regex", rule: expression },
-      { type: "domain", rule: "alias.telegram.org" },
+      { type: "namespace", rule: "alias.telegram.org" },
     ]),
   );
   expect(rules).toHaveLength(5);
+  expect(writesToRouting(state)).toEqual([]);
+  expect(state.unexpected).toEqual([]);
+});
+
+for (const viewport of [
+  { width: 1280, height: 900 },
+  { width: 390, height: 844 },
+]) {
+  test(`hosts pasted lists preview automatically and apply Namespace at ${viewport.width}px`, async ({
+    page,
+    browserName,
+  }) => {
+    test.skip(browserName !== "chromium", "Clipboard permission automation requires Chromium");
+    await page.setViewportSize(viewport);
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+    const state = await backend(page, { groups: [{ ...hostGroup(), rules: [] }] });
+    await page.goto("/");
+    const hosts = await openHosts(page);
+    const card = hosts.locator('.group[data-uuid="b0000001"]');
+    const dialog = await openHostsRuleImport(page, card);
+    const type = dialog.getByRole("button", { name: "Type", exact: true });
+    await expect(type).toHaveText("Auto");
+    const addresses = ["162.159.138.232", "162.159.137.232", "162.159.128.233", "162.159.135.232"];
+    const text = addresses.map((address) => `${address} discordapp.com`).join("\n");
+    const textarea = dialog.getByRole("textbox", { name: "Rule list or hosts text", exact: true });
+    await page.evaluate((value) => navigator.clipboard.writeText(value), text);
+    await textarea.focus();
+    await page.keyboard.press("Control+V");
+    const preview = dialog.locator(".results-view");
+    await expect(preview).toBeVisible();
+    await expect(preview.locator(".badge")).toHaveText(["domain", "domain", "domain", "domain"]);
+    await expect(dialog.locator(".count-badge", { hasText: "domain" })).toContainText("4");
+
+    await type.click();
+    await page.getByRole("option", { name: "Namespace", exact: true }).click();
+    await expect(preview.locator(".badge")).toHaveText([
+      "namespace",
+      "namespace",
+      "namespace",
+      "namespace",
+    ]);
+    await preview.click();
+    await expect(textarea).toBeFocused();
+    await expect(textarea).toHaveValue(text);
+    await textarea.blur();
+    await expect(preview).toBeVisible();
+    await dialog.getByRole("button", { name: "Import", exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await expect(card.locator(".group-rules-header-column.total")).toHaveText("#4");
+    expect(state.groupWrites).toEqual([]);
+    expect(state.groups[0].rules).toEqual([]);
+
+    const save = page.locator("#save-host-groups");
+    await save.click();
+    await expect.poll(() => state.groupWrites.length).toBe(1);
+    await expect(save).toBeDisabled();
+    expect(state.groupWrites[0].groups[0].rules.map(({ id: _id, ...rule }) => rule)).toEqual(
+      addresses.map((address) => ({
+        address,
+        type: "namespace",
+        rule: "discordapp.com",
+        enable: true,
+      })),
+    );
+    expect(writesToRouting(state)).toEqual([]);
+    expect(state.unexpected).toEqual([]);
+  });
+}
+
+test("hosts Auto preview preserves mixed addresses and metadata after invalid input and cancellation", async ({
+  page,
+}) => {
+  const state = await backend(page, { groups: [{ ...hostGroup(), rules: [] }] });
+  await page.goto("/");
+  const hosts = await openHosts(page);
+  const card = hosts.locator('.group[data-uuid="b0000001"]');
+  let dialog = await openHostsRuleImport(page, card);
+  let textarea = dialog.getByRole("textbox", { name: "Rule list or hosts text", exact: true });
+  const invalid = "192.0.2.1 pending.example\n999.1.1.1 broken.example";
+  await textarea.fill(invalid);
+  await textarea.blur();
+  await expect(dialog.locator(".line-row.invalid")).toContainText("999.1.1.1 broken.example");
+  await expect(dialog.getByRole("alert")).toContainText(/: 2$/);
+  await expect(dialog.getByRole("button", { name: "Import", exact: true })).toBeDisabled();
+  await page.keyboard.press("Control+Enter");
+  await expect(dialog).toBeVisible();
+  await expect(card.locator(".rule")).toHaveCount(0);
+  expect(state.groupWrites).toEqual([]);
+  await dialog.locator(".results-view").click();
+  await expect(textarea).toHaveValue(invalid);
+  await textarea.fill(invalid.replace("999.1.1.1", "192.0.2.2"));
+  await textarea.blur();
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "Import", exact: true })).toBeEnabled();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(card.locator(".rule")).toHaveCount(0);
+  await expect(page.locator("#save-host-groups")).toBeDisabled();
+  expect(state.groupWrites).toEqual([]);
+
+  dialog = await openHostsRuleImport(page, card);
+  textarea = dialog.getByRole("textbox", { name: "Rule list or hosts text", exact: true });
+  await expect(textarea).toHaveValue("");
+  await expect(dialog.getByRole("button", { name: "Type", exact: true })).toHaveText("Auto");
+  const expression = "(?i)^API\\D{1,3}#Example\\.$";
+  const text = [
+    "192.0.2.10 Example.org Alias.example.org # aliases",
+    "2001:0DB8::10 example.org",
+    "192.0.2.20 *.EXAMPLE.net",
+    `192.0.2.30 ${expression}`,
+    '# mt-c: {"type":"namespace","address":"2001:db8::40","rule":"Internal.Example.","enable":false}',
+  ].join("\n");
+  await textarea.fill(text);
+  await textarea.blur();
+  await expect(dialog.locator(".results-view")).toBeVisible();
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
+  for (const [type, count] of [
+    ["domain", 3],
+    ["wildcard", 1],
+    ["regex", 1],
+    ["namespace", 1],
+  ] as const)
+    await expect(
+      dialog.locator(".count-badge", { hasText: type }).locator(".count-val"),
+    ).toHaveText(String(count));
+  await dialog.getByRole("button", { name: "Import", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await expect(card.locator(".group-rules-header-column.total")).toHaveText("#6");
+  expect(state.groupWrites).toEqual([]);
+  expect(state.groups[0].rules).toEqual([]);
+  await page.locator("#save-host-groups").click();
+  await expect.poll(() => state.groupWrites.length).toBe(1);
+  expect(state.groupWrites[0].groups[0].rules.map(({ id: _id, ...rule }) => rule)).toEqual([
+    { address: "192.0.2.10", type: "domain", rule: "example.org", enable: true },
+    { address: "192.0.2.10", type: "domain", rule: "alias.example.org", enable: true },
+    { address: "2001:db8::10", type: "domain", rule: "example.org", enable: true },
+    { address: "192.0.2.20", type: "wildcard", rule: "*.example.net", enable: true },
+    { address: "192.0.2.30", type: "regex", rule: expression, enable: true },
+    { address: "2001:db8::40", type: "namespace", rule: "internal.example", enable: false },
+  ]);
   expect(writesToRouting(state)).toEqual([]);
   expect(state.unexpected).toEqual([]);
 });
@@ -1189,9 +1341,12 @@ test("per-rule IP fields fit full IPv6 and keep column geometry on desktop and m
   // ordinary IPv4 list should fit a phone without horizontal page scrolling.
   await field.fill(short);
   await expect
-    .poll(() => card.locator(".wide-name-column").first().evaluate(
-      (node) => node.scrollWidth - node.clientWidth,
-    ))
+    .poll(() =>
+      card
+        .locator(".wide-name-column")
+        .first()
+        .evaluate((node) => node.scrollWidth - node.clientWidth),
+    )
     .toBeLessThanOrEqual(1);
   await expect
     .poll(() => field.evaluate((node: HTMLInputElement) => node.scrollWidth <= node.clientWidth))

@@ -24,6 +24,7 @@ import { isValidWildcard } from "../../utils/rule-validators";
 
 export const HOST_RULE_TYPES = ["domain", "namespace", "wildcard", "regex"] as const;
 export type HostRuleType = (typeof HOST_RULE_TYPES)[number];
+export type HostRuleListType = HostRuleType | "auto";
 export const HOST_RULE_PATTERN_MAX_BYTES = 4096;
 
 export function isHostRuleType(value: string): value is HostRuleType {
@@ -533,75 +534,143 @@ export function serializeHostRules(rules: readonly Rule[]): string {
     .join("\n");
 }
 
-export function parseHostGroupImport(text: string, type: HostRuleType = "domain"): HostGroupImport {
-  if (!isHostRuleType(type)) throw new HostsDataError("Unsupported hosts rule type");
+type ImportedHostRule = HostGroupImport["rules"][number];
+export type HostImportLine = {
+  text: string;
+  rule?: ImportedHostRule;
+  error?: HostsDataError;
+};
+
+/** A plain DNS name cannot distinguish Domain from Namespace. Hosts Auto
+ * preserves exact-name semantics; wider matching is an explicit selection. */
+function detectHostRuleType(value: string): HostRuleType | undefined {
+  if (validHostRulePattern(value, "domain")) return "domain";
+  if (/[?*]/.test(value) && validHostRulePattern(value, "wildcard")) return "wildcard";
+  // Recognize regex syntax without using JavaScript's incompatible PCRE parser.
+  // Unmarked malformed names must not silently turn into regex rules.
+  if (/[\\^$()[\]{}|+]/.test(value) && validHostRulePattern(value, "regex")) return "regex";
+}
+
+function addressLike(value: string) {
+  return /^\d+(?:\.\d+)+(?:[:/].*)?$/.test(value) || /^[\[a-f\d]*:/i.test(value);
+}
+
+function parseHostImportLine(content: string, type: HostRuleListType): ImportedHostRule[] {
+  if (content.startsWith(HOSTS_RULE_COMMENT)) {
+    const value: unknown = JSON.parse(content.slice(HOSTS_RULE_COMMENT.length));
+    const rule = parse(
+      object({
+        type: picklist(HOST_RULE_TYPES),
+        address: string(),
+        rule: string(),
+        enable: boolean(),
+      }),
+      value,
+    );
+    const error = hostRuleValidationError(rule);
+    if (error || !rule.address.trim() || !rule.rule) throw new Error();
+    return [
+      {
+        ...rule,
+        address: normalizeHostAddress(rule.address),
+        rule: normalizeHostPattern(rule.rule, rule.type),
+      },
+    ];
+  }
+
+  const [first] = content.split(/[\t-\r ]/, 1);
+  const hasAddress = validHostIPv4(first) || validHostIPv6(first);
+  const tail = trimPattern(content.slice(first.length));
+  if ((!hasAddress && tail && addressLike(first)) || (hasAddress && !tail))
+    throw new HostsDataError("Invalid hosts line");
+  const address = hasAddress ? normalizeHostAddress(first) : "";
+  const patternText = hasAddress ? tail : content;
+  const withoutComment = patternText.split("#", 1)[0];
+  const [firstPattern] = trimPattern(withoutComment).split(/[\t-\r ]/, 1);
+  const regexLine =
+    type === "regex" || (type === "auto" && detectHostRuleType(firstPattern) === "regex");
+  // Regex is one whole pattern. Its commas, spaces and # are significant;
+  // aliases and trailing comments belong to name/wildcard hosts lines only.
+  const values = regexLine
+    ? [patternText]
+    : hasAddress
+      ? trimPattern(withoutComment).split(/[\t-\r ]+/)
+      : withoutComment.split(",");
+  const rules: ImportedHostRule[] = [];
+  for (const value of values) {
+    if (!trimPattern(value)) continue;
+    const ruleType = type === "auto" ? detectHostRuleType(value) : type;
+    if (!ruleType || !validHostRulePattern(value, ruleType))
+      throw new HostsDataError(
+        hasAddress ? "Invalid hosts line" : "Enter a valid hosts rule pattern",
+      );
+    rules.push({
+      type: ruleType,
+      rule: normalizeHostPattern(value, ruleType),
+      address,
+      enable: true,
+    });
+  }
+  if (hasAddress && !rules.length) throw new HostsDataError("Invalid hosts line");
+  return rules;
+}
+
+/** Shared scanner for the strict import and its bounded preview. Invalid
+ * source lines remain visible; callers never need to reparse preview text. */
+export function* parseHostImportLines(
+  text: string,
+  type: HostRuleListType = "auto",
+): Generator<HostImportLine> {
+  if (type !== "auto" && !isHostRuleType(type))
+    throw new HostsDataError("Unsupported hosts rule type");
   const lines = text.replace(/^\uFEFF/, "").split(/\r?\n/);
   const hostsFile = lines.some((line) => {
     const content = trimPattern(line);
-    const fields = content.split("#", 1)[0].trim().split(/\s+/);
-    return (
-      content.startsWith(HOSTS_RULE_COMMENT) ||
-      (fields.length > 1 && (validHostIPv4(fields[0]) || validHostIPv6(fields[0])))
-    );
+    const [first] = content.split(/[\t-\r ]/, 1);
+    return content.startsWith(HOSTS_RULE_COMMENT) || validHostIPv4(first) || validHostIPv6(first);
   });
-  const rules: HostGroupImport["rules"] = [];
-  const seen = new Set<string>();
-  const append = (rule: HostGroupImport["rules"][number]) => {
-    const key = hostRuleKey(rule);
-    if (seen.has(key)) return;
-    seen.add(key);
-    rules.push(rule);
-  };
   for (let index = 0; index < lines.length; index++) {
     const raw = lines[index];
     const content = trimPattern(raw);
-    if (!content) continue;
-    if (content.startsWith(HOSTS_RULE_COMMENT)) {
-      try {
-        const value: unknown = JSON.parse(content.slice(HOSTS_RULE_COMMENT.length));
-        const rule = parse(
-          object({
-            type: picklist(HOST_RULE_TYPES),
-            address: string(),
-            rule: string(),
-            enable: boolean(),
-          }),
-          value,
-        );
-        const error = hostRuleValidationError(rule);
-        if (error || !rule.address.trim() || !rule.rule) throw new Error();
-        append({
-          ...rule,
-          address: normalizeHostAddress(rule.address),
-          rule: normalizeHostPattern(rule.rule, rule.type),
-        });
-      } catch {
-        throw new HostsDataError("Invalid hosts line", index + 1);
-      }
+    if (
+      !content ||
+      (content.startsWith("#") &&
+        !content.startsWith(HOSTS_RULE_COMMENT) &&
+        (type !== "regex" || hostsFile))
+    ) {
+      yield { text: raw };
       continue;
     }
-    if (content.startsWith("#") && (type !== "regex" || hostsFile)) continue;
-    const fields = content.split("#", 1)[0].trim().split(/\s+/);
-    if (fields.length > 1 && (validHostIPv4(fields[0]) || validHostIPv6(fields[0]))) {
-      try {
-        for (const entry of parseHostsText(raw))
-          append({ type: "domain", rule: entry.domain, address: entry.address, enable: true });
-      } catch {
-        throw new HostsDataError("Invalid hosts line", index + 1);
-      }
-      continue;
+    try {
+      const rules = parseHostImportLine(content, type);
+      if (!rules.length) yield { text: raw };
+      for (const rule of rules)
+        yield { text: rule.address ? `${rule.address} ${rule.rule}` : rule.rule, rule };
+    } catch (error) {
+      yield {
+        text: raw,
+        error: new HostsDataError(
+          error instanceof HostsDataError ? error.message : "Invalid hosts line",
+          index + 1,
+        ),
+      };
     }
-    if (hostsFile) throw new HostsDataError("Invalid hosts line", index + 1);
-    // Bare pattern imports remain editable drafts: the address must be filled
-    // explicitly before saving. Regex commas, spaces and # are not delimiters.
-    const line = type === "regex" ? raw : raw.split("#", 1)[0];
-    for (const value of type === "regex" ? [line] : line.split(",")) {
-      const pattern = normalizeHostPattern(value, type);
-      if (!pattern) continue;
-      if (!validHostRulePattern(value, type))
-        throw new HostsDataError("Enter a valid hosts rule pattern", index + 1);
-      append({ type, rule: pattern, address: "", enable: true });
-    }
+  }
+}
+
+export function parseHostGroupImport(
+  text: string,
+  type: HostRuleListType = "auto",
+): HostGroupImport {
+  const rules: HostGroupImport["rules"] = [];
+  const seen = new Set<string>();
+  for (const line of parseHostImportLines(text, type)) {
+    if (line.error) throw line.error;
+    if (!line.rule) continue;
+    const key = hostRuleKey(line.rule);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    rules.push(line.rule);
   }
   if (!rules.length) throw new HostsDataError("Enter at least one rule");
   return { rules };
