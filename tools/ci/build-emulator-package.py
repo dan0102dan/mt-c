@@ -30,14 +30,18 @@ def collect_artifact(sdk, output, version, revision):
     """Select this build's exact SDK version/revision and preserve its bytes.
 
     apk-tools uses mt-c-VERSION-rREV.apk, unlike opkg's underscore/arch
-    basename. Use the project's release-style underscore name at the output
+    basename. Current opkg SDKs also prefix the revision with r; older SDKs
+    use the bare revision. Use the project's underscore name at the output
     boundary so comparison and WebUI harnesses can consume either format.
     """
     artifacts = list((sdk / "bin").rglob(f"mt-c-{version}-r{revision}.apk"))
     artifacts += list((sdk / "bin").rglob(f"mt-c_{version}-{revision}_*.ipk"))
+    artifacts += list((sdk / "bin").rglob(f"mt-c_{version}-r{revision}_*.ipk"))
     artifacts = [artifact for artifact in artifacts if artifact.is_file()]
     if len(artifacts) != 1:
-        raise ValueError(f"expected one built package for {version}-{revision}, found {artifacts}")
+        available = sorted(p.name for p in (sdk / "bin").rglob("mt-c*")
+                           if p.is_file() and p.suffix in (".ipk", ".apk"))
+        raise ValueError(f"expected one built package for {version}-{revision}, found {artifacts}; available: {available}")
     artifact = artifacts[0]
     filename = (f"mt-c_{version}-{revision}_aarch64_cortex-a53.apk"
                 if artifact.suffix == ".apk" else artifact.name)

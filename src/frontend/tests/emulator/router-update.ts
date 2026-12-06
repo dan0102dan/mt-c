@@ -80,7 +80,7 @@ try {
   await page.goto(router.href, { waitUntil: "domcontentloaded" });
   const previous = await info();
   assert.equal(previous.can_install, true, previous.reason);
-  assert.notEqual(previous.installed_version, "999.0.0", "start with the actual previous release");
+  assert.notEqual(previous.installed_version, "0.999.0", "start with the actual previous release");
   let popup = await openPopup(page);
   await expect(popup.getByRole("button", { name: "Update", exact: true })).toBeEnabled();
   await record("before-update");
@@ -98,7 +98,7 @@ try {
         message: "the real package manager installs the new router binary",
       },
     )
-    .toEqual({ version: "999.0.0", revision: 1 });
+    .toEqual({ version: "0.999.0", revision: 1 });
   await expect(popup.getByRole("button", { name: "Up to date", exact: true })).toBeDisabled({
     timeout: 60000,
   });
@@ -124,7 +124,7 @@ try {
 
   const failed = await status();
   const diagnostics = failed.output;
-  assert.equal(failed.target_version, "999.0.1");
+  assert.equal(failed.target_version, "0.999.1");
   assert.ok(failed.error, "a failed package manager supplies an error summary");
   assert.ok(
     typeof diagnostics === "string" && diagnostics.trim(),
@@ -132,7 +132,7 @@ try {
   );
   assert.ok(failed.exit_code !== undefined && failed.exit_code > 0);
   assert.ok(new TextEncoder().encode(diagnostics).length <= 8192);
-  assert.equal((await info()).installed_version, "999.0.0");
+  assert.equal((await info()).installed_version, "0.999.0");
   await expect(popup.getByRole("alert")).toContainText(diagnostics.trim(), { timeout: 15000 });
   await expect(popup.getByRole("button", { name: "Up to date", exact: true })).toHaveCount(0);
   assert.equal(await popup.locator(".update-output").textContent(), diagnostics);
@@ -168,7 +168,7 @@ try {
         message: "HTTP recovers and reports the actual failed package hook",
       },
     )
-    .toEqual({ stage: "failed", target: "999.0.2" });
+    .toEqual({ stage: "failed", target: "0.999.2" });
   const hookFailure = await status();
   const hookOutput = hookFailure.output;
   const marker = "MT_CI_UPGRADE_HOOK_FAILURE <script>window.mtciUnsafe=true</script>";
@@ -177,7 +177,7 @@ try {
   assert.ok(typeof hookOutput === "string" && hookOutput.includes(marker));
   assert.ok(hookFailure.exit_code !== undefined && hookFailure.exit_code > 0);
   assert.ok(new TextEncoder().encode(hookOutput).length <= 8192);
-  assert.equal((await info()).installed_version, "999.0.0");
+  assert.equal((await info()).installed_version, "0.999.0");
   await expect(popup.getByRole("alert")).toContainText(marker, { timeout: 15000 });
   await expect(popup.getByRole("alert")).toContainText(`Exit code: ${hookFailure.exit_code}`);
   await expect(popup.getByRole("button", { name: "Up to date", exact: true })).toHaveCount(0);

@@ -72,10 +72,13 @@ size and SHA256 must match the unchanged downloaded package. A missing compatibl
 release fails the gate instead of using a fabricated baseline or another firmware.
 
 The already prepared SDK then compiles the current source once with the explicit
-test identity `999.0.0-1`. The numeric version is needed by the previous installed
+test identity `0.999.0-1`. The numeric version is needed by the previous installed
 WebUI's release discovery and post-restart identity check. The primary production
 artifact is untouched and remains downloadable. The extra build reuses staged
 dependencies with `NO_DEPS=1`, runs only in these two jobs, and is never published.
+The major version stays `0`: configuration saves record the application version,
+and the production loader supports the `0.x` configuration generation. Real
+save/load round trips for all three fixture versions are covered by `test_yamlio.c`.
 
 On fresh flash the harness first proves that `iptables-save`/`iptables-restore`
 are absent, installs the real previous package through the guest package manager,
@@ -94,10 +97,10 @@ from uploaded evidence.
 
 After the successful update, the current installed WebUI exercises two failures:
 
-1. `999.0.1` has an invalid archive with a correct advertised size and hash. The
+1. `0.999.1` has an invalid archive with a correct advertised size and hash. The
    real package manager must reject it, and its bounded raw diagnostics, nonzero
    exit status and failed state must remain visible after a page reload.
-2. `999.0.2` is a valid test package with the current payload left byte-for-byte
+2. `0.999.2` is a valid test package with the current payload left byte-for-byte
    unchanged and a lifecycle script that stops the daemon, prints a unique marker
    containing literal HTML, and exits 7. IPK uses `preinst`. APK also fails its
    post-install/post-upgrade hooks because apk continues installation after a
@@ -108,7 +111,9 @@ After the successful update, the current installed WebUI exercises two failures:
    not a package rollback claim: apk may commit the fixture's package DB metadata.
 
 The failing package is created with `build-upgrade-fixture.py --hook-failure`;
-APK uses the same SDK's host `apk mkpkg` under fakeroot, with no third daemon build.
+APK uses the same SDK's host `apk mkpkg` and its matching fakeroot, with no third
+daemon build. A system fakeroot can fail to preload into the SDK's host executable;
+mixing those runtimes would make the fixture's ownership unreliable.
 The legacy synthetic-baseline mode is retained for standalone comparison tooling
 and is not used by this WebUI gate. The relevant apk behavior is visible in the
 [upstream database installer](https://github.com/alpinelinux/apk-tools/blob/v3.0.0/src/database.c)

@@ -159,7 +159,8 @@ startup recovery, authentication, unchanged configuration and restoration.
 The two OpenWrt router-emulator CI targets use a real previous GitHub release
 with an exact firmware/architecture/format match. They install it with the guest
 package manager, then use its actual WebUI to update to current source built by
-the same SDK with a test-only numeric version `999.0.0`. Normal CI artifacts keep
+the same SDK with a test-only numeric version `0.999.0`. The leading `0.` keeps
+configuration save/reload inside the supported schema family. Normal CI artifacts keep
 their original version. A disposable HTTPS fixture advertises this candidate;
 production HTTPS, target, size and digest checks remain active. The next fixture
 release has a deliberately invalid archive with a valid digest to exercise the

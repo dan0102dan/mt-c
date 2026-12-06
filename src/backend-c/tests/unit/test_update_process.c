@@ -1,6 +1,7 @@
 /* Exercise the real system-package handoff, never a real package manager. */
 #define _GNU_SOURCE
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <assert.h>
 #include <errno.h>
 #include <stdbool.h>
@@ -45,7 +46,14 @@ static int fixture_execve(const char *path, char *const args[], char *const env[
 #endif
 
 static int fixture_fstat(int fd, struct stat *st) {
+#if defined(SYS_fstat) && defined(__LP64__)
+    /* The install shell deliberately drops fakeroot's preload/environment.
+     * Its file changes can leave stale inode modes in the parent fakeroot.
+     * Use the real stat on hosts with the matching 64-bit kernel ABI. */
+    int result = (int)syscall(SYS_fstat, fd, st);
+#else
     int result = fstat(fd, st);
+#endif
     if (result == 0) { st->st_uid = 0; }
     return result;
 }
@@ -104,6 +112,25 @@ static void saved_result_validation(void) {
     assert(read_install_result(dir, &result) == 1);
     assert(!strcmp(result.output, expected) && result.exit_code == 7);
     assert(!strcmp(result.stage, "failed"));
+    /* Deterministically exercise the installer's clean environment boundary:
+     * fakeroot remembers 0644 while the real child restores private mode. */
+    fd = openat(dir, "output", O_WRONLY | O_CLOEXEC);
+    assert(fd >= 0 && fchmod(fd, 0644) == 0 && close(fd) == 0);
+    assert(read_install_result(dir, &result) == -1); /* real unsafe mode is rejected */
+    char output_path[512];
+    snprintf(output_path, sizeof(output_path), "%s/output", root);
+    pid_t mode_child = fork();
+    assert(mode_child >= 0);
+    if (mode_child == 0) {
+        char *const args[] = {"chmod", "600", output_path, NULL};
+        char *const env[] = {"PATH=/usr/bin:/bin", "LC_ALL=C", NULL};
+        execve("/bin/chmod", args, env);
+        _exit(127);
+    }
+    int mode_status;
+    assert(waitpid(mode_child, &mode_status, 0) == mode_child && mode_status == 0);
+    assert(read_install_result(dir, &result) == 1);
+    assert(!strcmp(result.output, expected) && result.exit_code == 7);
     fd = openat(dir, "output", O_WRONLY | O_TRUNC | O_CLOEXEC);
     assert(fd >= 0 && ftruncate(fd, UPDATE_OUTPUT_LIMIT + 1) == 0 && close(fd) == 0);
     assert(read_install_result(dir, &result) == -1);

@@ -218,6 +218,27 @@ class SDKArtifactTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "expected one built package"):
                 package.collect_artifact(sdk, output, "999.0.1", "1")
 
+    def test_current_opkg_sdk_r_revision_is_selected_without_relaxing_identity(self):
+        # Observed in the real OpenWrt 24.10.8 SDK's ipkg-build output.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sdk, output = root / "sdk", root / "output"
+            packages = sdk / "bin/packages/aarch64_cortex-a53/base"
+            packages.mkdir(parents=True)
+            output.mkdir()
+            for name in ("mt-c_0.8.8-r1_aarch64_cortex-a53.ipk", "mt-c_999.0.0-r2_aarch64_cortex-a53.ipk",
+                         "mt-c_999.0.0-r1_aarch64_cortex-a53.ipk"):
+                (packages / name).write_bytes(name.encode())
+            original, copied = package.collect_artifact(sdk, output, "999.0.0", "1")
+            self.assertEqual(original.name, "mt-c_999.0.0-r1_aarch64_cortex-a53.ipk")
+            self.assertEqual(copied.read_bytes(), original.read_bytes())
+            self.assertEqual(list(output.glob("mt-c_999.0.0-*.ipk")), [copied])
+            # Both spellings for one identity are ambiguous, never a reason to
+            # arbitrarily select an archive from a reused SDK.
+            (packages / "mt-c_999.0.0-1_aarch64_cortex-a53.ipk").write_bytes(b"other package")
+            with self.assertRaisesRegex(ValueError, "expected one built package"):
+                package.collect_artifact(sdk, output, "999.0.0", "1")
+
 
 class HostBuildCleanupTests(unittest.TestCase):
     def setUp(self):

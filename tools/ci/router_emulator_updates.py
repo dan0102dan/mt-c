@@ -28,9 +28,12 @@ import urllib.request
 REPOSITORY = "dan0102dan/mt-c"
 RELEASE_API = f"https://api.github.com/repos/{REPOSITORY}/releases?per_page=100"
 DOWNLOAD_ROOT = f"https://github.com/{REPOSITORY}/releases/download/"
-TEST_VERSION = "999.0.0"
-FAILURE_VERSION = "999.0.1"
-HOOK_FAILURE_VERSION = "999.0.2"
+# Saving configuration writes the running application version. Keep the
+# disposable build inside the production loader's supported 0.x schema.
+# test_yamlio.c exercises actual save/load round trips for these three values.
+TEST_VERSION = "0.999.0"
+FAILURE_VERSION = "0.999.1"
+HOOK_FAILURE_VERSION = "0.999.2"
 BROKEN_PACKAGE = b"mt-c emulator fixture: intentionally invalid package archive\n"
 
 
@@ -308,7 +311,7 @@ class GitHubFixture:
                    timeout=20)
         serial.run("cat /tmp/mtci-update-ca.pem >> /etc/ssl/certs/ca-certificates.crt")
         serial.run(f"curl --silent --show-error --fail --connect-timeout 5 --max-time 10 '{RELEASE_API}' "
-                   "| grep -q '999.0.0'", timeout=20)
+                   "| grep -q '0.999.0'", timeout=20)
 
     def restore_guest(self, serial):
         serial.run("nft delete table ip mtci_github; "

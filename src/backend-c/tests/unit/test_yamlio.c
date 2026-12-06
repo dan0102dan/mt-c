@@ -347,6 +347,26 @@ TEST save_shape_matches_committed_fixture(void)
         "subscriptions: []\n";
     ASSERT_STR_EQ(want, out);
     free(out);
+
+    /* WebUI saves the running version before each emulator upgrade. The
+     * next process must load that complete config after a failed install. */
+    const char *versions[] = {"0.999.0", "0.999.1", "0.999.2"};
+    for (size_t i = 0; i < sizeof(versions) / sizeof(*versions); i++) {
+        ASSERT_EQ(MT_OK, mt_config_save_buffer(&cfg, versions[i], &out, &out_len));
+        mt_config_t restored;
+        ASSERT_EQ(MT_OK, mt_config_init_defaults(&restored));
+        ASSERT_EQ(MT_OK, mt_config_load_buffer(&restored, out, out_len));
+        ASSERT_EQ(1u, restored.n_groups);
+        ASSERT_EQ(1u, restored.groups[0]->n_rules);
+        char *again = NULL;
+        size_t again_len = 0;
+        ASSERT_EQ(MT_OK, mt_config_save_buffer(&restored, versions[i], &again, &again_len));
+        ASSERT_EQ(out_len, again_len);
+        ASSERT_STR_EQ(out, again);
+        free(again);
+        free(out);
+        mt_config_clear(&restored);
+    }
     mt_config_clear(&cfg);
     PASS();
 }

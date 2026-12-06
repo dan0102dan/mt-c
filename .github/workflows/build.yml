@@ -605,9 +605,9 @@ jobs:
           python3 tools/ci/build-emulator-package.py \
             --sdk "$SDK_DIR" --source "$GITHUB_WORKSPACE" \
             --frontend "$GITHUB_WORKSPACE/src/frontend/dist" \
-            --output "$test_root/candidate" --version 999.0.0 --revision 1
+            --output "$test_root/candidate" --version 0.999.0 --revision 1
           shopt -s nullglob
-          candidates=("$test_root/candidate"/mt-c_999.0.0-*."$PACKAGE_EXT")
+          candidates=("$test_root/candidate"/mt-c_0.999.0-*."$PACKAGE_EXT")
           test "${#candidates[@]}" -eq 1
           cp "${candidates[0]}" "$test_root/webui-candidate.$PACKAGE_EXT"
 
@@ -637,7 +637,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends mtd-utils unzip openssl fakeroot
+          sudo apt-get install -y --no-install-recommends mtd-utils unzip openssl
           (cd src/frontend && bun x playwright install --with-deps chromium)
 
           test_root="$GITHUB_WORKSPACE/.build/router-emulator-smoke"
@@ -650,7 +650,7 @@ jobs:
           if [ '${{ matrix.package_ext }}' = apk ]; then
             # Same SDK host tool; preserve payload ownership without another
             # cross-build or any mutation of the successful update candidate.
-            fakeroot python3 tools/ci/build-upgrade-fixture.py "${fixture_args[@]}" \
+            "$SDK_DIR/staging_dir/host/bin/fakeroot" python3 tools/ci/build-upgrade-fixture.py "${fixture_args[@]}" \
               --apk-tool "$SDK_DIR/staging_dir/host/bin/apk"
           else
             python3 tools/ci/build-upgrade-fixture.py "${fixture_args[@]}"
