@@ -47,6 +47,8 @@ export type UpdateStatus = {
   target_version?: string;
   target_revision?: number;
   error?: string;
+  output?: string;
+  exit_code?: number;
   backup_path?: string;
 };
 
@@ -84,9 +86,16 @@ export function parseStatus(value: unknown): UpdateStatus {
   }
   const stage = STAGES.find((item) => item === value.stage)!;
   const external = stage === "installing" && value.external === true && value.job_id === undefined;
+  // A routing startup failure can precede any WebUI update. The server has
+  // no job identity to report in that case, but its recovery error is actionable.
+  const recovery =
+    stage === "failed" &&
+    value.job_id === undefined &&
+    value.error === "Service is running in recovery mode";
   if (
     stage !== "idle" &&
     !external &&
+    !recovery &&
     (!text(value.job_id, 32) || !/^[a-f0-9]{32}$/.test(value.job_id))
   ) {
     throw new Error("Invalid update response");
@@ -99,6 +108,17 @@ export function parseStatus(value: unknown): UpdateStatus {
     target_version: text(value.target_version, 128) ? value.target_version : undefined,
     target_revision: integer(value.target_revision) ? value.target_revision : undefined,
     error: text(value.error, 512) ? value.error : undefined,
+    output:
+      text(value.output, 8192) && new TextEncoder().encode(value.output).length <= 8192
+        ? value.output
+        : undefined,
+    exit_code:
+      typeof value.exit_code === "number" &&
+      Number.isSafeInteger(value.exit_code) &&
+      value.exit_code >= 0 &&
+      value.exit_code <= 255
+        ? value.exit_code
+        : undefined,
     backup_path: text(value.backup_path, 512) ? value.backup_path : undefined,
   };
 }
@@ -190,7 +210,7 @@ function selectRelease(releases: Release[], preview: boolean): Release | null {
     null,
   );
 }
-export function candidate(release: Release | null, info: BuildInfo | null) {
+export function candidate(release: Release | null, info: BuildInfo | null, status?: UpdateStatus) {
   if (!info || !release) return { newer: false, asset: null, reason: "" };
   const target = parseVersion(release.tag_name);
   const comparison = compareVersions(
@@ -202,15 +222,26 @@ export function candidate(release: Release | null, info: BuildInfo | null) {
   if (!target || target.development || comparison === null) {
     return { newer: false, asset: null, reason: "Unknown installed or release version" };
   }
-  if (comparison <= 0) return { newer: false, asset: null, reason: "" };
-  if (!info.asset_suffix) return { newer: true, asset: null, reason: "Unsupported build target" };
+  // A package can replace the binary before its configuration fails. Only
+  // the server's failed attempt permits retrying that exact installed version.
+  const retry =
+    comparison === 0 &&
+    status?.stage === "failed" &&
+    status.tag === release.tag_name &&
+    status.target_version === target.base &&
+    status.target_version === info.installed_version &&
+    status.target_revision === target.revision &&
+    status.target_revision === info.installed_revision;
+  const newer = comparison > 0;
+  if (!newer && !retry) return { newer: false, asset: null, reason: "" };
+  if (!info.asset_suffix) return { newer, asset: null, reason: "Unsupported build target" };
   const names = [`mt-c_${target.base}-${target.revision}_${info.asset_suffix}`];
   if (info.asset_suffix.endsWith(".apk"))
     names.push(`mt-c_${target.base}-r${target.revision}_${info.asset_suffix}`);
   const matches = release.assets.filter((item) => names.includes(item.name));
   if (matches.length !== 1)
     return {
-      newer: true,
+      newer,
       asset: null,
       reason: matches.length ? "Ambiguous package assets" : "No compatible package",
     };
@@ -221,14 +252,15 @@ export function candidate(release: Release | null, info: BuildInfo | null) {
     !/^sha256:[a-f0-9]{64}$/.test(asset.digest ?? "") ||
     asset.browser_download_url !== `${RELEASE_WEB}/download/${release.tag_name}/${asset.name}`
   ) {
-    return { newer: true, asset: null, reason: "Package verification metadata missing" };
+    return { newer, asset: null, reason: "Package verification metadata missing" };
   }
-  return { newer: true, asset, reason: info.can_install ? "" : info.reason };
+  return { newer, asset, reason: info.can_install ? "" : info.reason };
 }
 
 /** Both channels are selected from one release list loaded for this page. */
 export type ReleaseResult = { release: Release | null; checkedAt: number };
 type ReleaseList = { releases: Release[]; checkedAt: number };
+type ReleaseRequest = (...args: Parameters<typeof fetch>) => ReturnType<typeof fetch>;
 
 /** One GitHub request loads stable and preview candidates for the current page.
  * Completed data is kept in memory only; a reload starts a new request.
@@ -237,7 +269,7 @@ export class ReleaseClient {
   private inFlight: Promise<ReleaseList> | null = null;
   private snapshot: ReleaseList | null = null;
   private blockedUntil = 0;
-  constructor(private request: typeof fetch = (...args) => fetch(...args)) {}
+  constructor(private request: ReleaseRequest = (...args) => fetch(...args)) {}
 
   cached(preview: boolean): ReleaseResult | null {
     if (!this.snapshot) return null;

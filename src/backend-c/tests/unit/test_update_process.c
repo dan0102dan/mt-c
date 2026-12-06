@@ -7,6 +7,16 @@
 #include <string.h>
 #include <unistd.h>
 
+/* Test the real pidof guard without depending on any running host daemon.
+ * Distinct names also allow the platform variants to run concurrently. */
+#if defined(MT_PLATFORM_ENTWARE)
+#define MT_UPDATE_PROCESS_NAME "mt-up-live-e"
+#elif defined(MT_PLATFORM_OPENWRT)
+#define MT_UPDATE_PROCESS_NAME "mt-up-live-o"
+#else
+#define MT_UPDATE_PROCESS_NAME "mt-up-live-h"
+#endif
+
 #if defined(MT_TEST_ENTWARE_SHELL)
 /* Keep the production Entware path selection, but execute a real host shell.
  * A regression to the firmware /bin/sh must fail rather than silently pass
@@ -75,12 +85,76 @@ static void download_write_failure(void) {
     assert(close(fd) == 0);
 }
 
-static void handoff(bool apk, bool fail, unsigned closed_stdio) {
+static void saved_result_validation(void) {
+    char root[] = "/tmp/mt-package-result-XXXXXX";
+    assert(mkdtemp(root));
+    int dir = open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    assert(dir >= 0);
+    update_job_t job = {.job_id = "0123456789abcdef0123456789abcdef", .tag = "0.8.7.6", .release_id = 100};
+    assert(save_attempt(dir, &job));
+    int fd = openat(dir, "result", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    assert(fd >= 0 && write_all(fd, "install 7\n", 10) && close(fd) == 0);
+    /* UTF-8 may be cut at either end of tail output. Embedded NUL/control
+     * bytes must not truncate the rest of the package-manager diagnostic. */
+    const char output[] = "\x80\xff\0\x1b" "\xd0\x9e\xd1\x88\xd0\xb8\xd0\xb1\xd0\xba\xd0\xb0\n" "\xe2\x82";
+    const char expected[] = "??  " "\xd0\x9e\xd1\x88\xd0\xb8\xd0\xb1\xd0\xba\xd0\xb0\n??";
+    fd = openat(dir, "output", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    assert(fd >= 0 && write_all(fd, output, sizeof(output) - 1) && close(fd) == 0);
+    install_result_t result = {0};
+    assert(read_install_result(dir, &result) == 1);
+    assert(!strcmp(result.output, expected) && result.exit_code == 7);
+    assert(!strcmp(result.stage, "failed"));
+    fd = openat(dir, "output", O_WRONLY | O_TRUNC | O_CLOEXEC);
+    assert(fd >= 0 && ftruncate(fd, UPDATE_OUTPUT_LIMIT + 1) == 0 && close(fd) == 0);
+    assert(read_install_result(dir, &result) == -1);
+    assert(unlinkat(dir, "output", 0) == 0);
+    assert(symlinkat("/dev/null", dir, "output") == 0);
+    assert(read_install_result(dir, &result) == -1);
+    assert(unlinkat(dir, "output", 0) == 0);
+    fd = openat(dir, "result", O_WRONLY | O_TRUNC | O_CLOEXEC);
+    assert(fd >= 0 && write_all(fd, "restart 999\n", 12) && close(fd) == 0);
+    assert(read_install_result(dir, &result) == -1);
+    fd = openat(dir, "result", O_WRONLY | O_TRUNC | O_CLOEXEC);
+    const char overflow[] = "install 4294967296\n";
+    assert(fd >= 0 && write_all(fd, overflow, sizeof(overflow) - 1) && close(fd) == 0);
+    assert(read_install_result(dir, &result) == -1);
+    snprintf(job.job_id, sizeof(job.job_id), "fedcba9876543210fedcba9876543210");
+    assert(save_attempt(dir, &job));
+    memset(&result, 0, sizeof(result));
+    assert(read_install_result(dir, &result) == 1);
+    assert(!strcmp(result.stage, "interrupted") && result.exit_code == -1);
+    assert(!strcmp(result.job.job_id, job.job_id) && !result.output[0]);
+    assert(unlinkat(dir, "attempt", 0) == 0);
+    assert(read_install_result(dir, &result) == 0);
+    close(dir);
+    assert(rmdir(root) == 0);
+}
+
+static pid_t healthy_daemon(void) {
+    int ready[2];
+    assert(pipe2(ready, O_CLOEXEC) == 0);
+    pid_t pid = fork();
+    assert(pid >= 0);
+    if (pid == 0) {
+        close(ready[0]);
+        execl("/bin/sleep", MT_UPDATE_PROCESS_NAME, "60", (char *)NULL);
+        (void)write_all(ready[1], "x", 1);
+        _exit(127);
+    }
+    close(ready[1]);
+    char error;
+    assert(read(ready[0], &error, 1) == 0); /* exec completed before pidof */
+    close(ready[0]);
+    return pid;
+}
+
+static void handoff(bool apk, int manager_status, int init_status, unsigned closed_stdio, bool noisy,
+                    bool keep_running) {
     char root[] = "/tmp/mt-package-handoff-XXXXXX";
     assert(mkdtemp(root));
     int dir = open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     assert(dir >= 0);
-    char temp[512], package[512], manager[512], init[512], ready[512], gate[512], restarted[512];
+    char temp[512], package[512], manager[512], init[512], ready[512], gate[512], restarted[512], started[512];
     snprintf(temp, sizeof(temp), "%s/payload", root);
     snprintf(package, sizeof(package), "%s/payload/package.%s", root, apk ? "apk" : "ipk");
     snprintf(manager, sizeof(manager), "%s/manager", root);
@@ -88,21 +162,30 @@ static void handoff(bool apk, bool fail, unsigned closed_stdio) {
     snprintf(ready, sizeof(ready), "%s/ready", root);
     snprintf(gate, sizeof(gate), "%s/gate", root);
     snprintf(restarted, sizeof(restarted), "%s/restarted", root);
+    snprintf(started, sizeof(started), "%s/started", root);
     assert(mkdir(temp, 0700) == 0);
     script(package, "verified package fixture\n");
+    update_job_t job = {.job_id = "0123456789abcdef0123456789abcdef", .tag = "0.8.7.6", .release_id = 100};
+    assert(save_attempt(dir, &job));
+    install_result_t pending = {0};
+    assert(read_install_result(dir, &pending) == 1 && !strcmp(pending.stage, "interrupted"));
     char text[4096];
     /* Exact argument counts also reject flags that bypass manager space checks. */
     snprintf(text, sizeof(text),
         "#!/bin/sh\nset -eu\n[ ! -e /proc/self/fd/3 ]\n[ ! -e /proc/self/fd/19 ]\n"
         "[ \"$#\" -eq %d ]\n[ \"$1\" = '%s' ]\n%s[ -f \"$%d\" ]\n"
-        "echo package-manager-progress\necho package-manager-diagnostics >&2\ntouch '%s'\n"
+        "%secho package-manager-progress\necho package-manager-diagnostics >&2\ntouch '%s'\n"
         "while [ ! -f '%s' ]; do sleep 0.01; done\nexit %d\n",
         apk ? 3 : 2, apk ? "add" : "install", apk ? "[ \"$2\" = '--allow-untrusted' ]\n" : "",
-        apk ? 3 : 2, ready, gate, fail ? 7 : 0);
+        apk ? 3 : 2, noisy ? "head -c 20000 /dev/zero | tr '\\000' x\n" : "", ready, gate, manager_status);
     script(manager, text);
-    snprintf(text, sizeof(text), "#!/bin/sh\nset -eu\n[ \"$1\" = restart ]\n"
-        "[ ! -e /proc/self/fd/3 ]\n[ ! -e /proc/self/fd/19 ]\ntouch '%s'\n", restarted);
+    snprintf(text, sizeof(text), "#!/bin/sh\nset -eu\n[ \"$#\" -eq 1 ]\n"
+        "[ ! -e /proc/self/fd/3 ]\n[ ! -e /proc/self/fd/19 ]\ncase \"$1\" in\n"
+        "  start) touch '%s'; echo service-start-diagnostics >&2;;\n"
+        "  restart) touch '%s'; echo service-restart-diagnostics >&2;;\n"
+        "  *) exit 99;;\nesac\nexit %d\n", started, restarted, init_status);
     script(init, text);
+    pid_t healthy = keep_running ? healthy_daemon() : 0;
     int notice[2];
     assert(pipe2(notice, O_CLOEXEC) == 0);
     pid_t daemon = fork();
@@ -119,7 +202,7 @@ static void handoff(bool apk, bool fail, unsigned closed_stdio) {
         for (int stream = 0; stream < 3; stream++) {
             if (closed_stdio & (1U << stream)) { close(stream); }
         }
-        assert(launch_install(lock, manager, package, init, temp, apk, "/dev/null"));
+        assert(launch_install(lock, manager, package, init, temp, apk, "/dev/null", root));
         close(lock);
         assert(write_all(notice[1], "x", 1));
         close(notice[1]);
@@ -144,13 +227,37 @@ static void handoff(bool apk, bool fail, unsigned closed_stdio) {
         usleep(10000);
     }
     assert(unlocked);
-    assert(access(restarted, F_OK) == (fail ? -1 : 0));
+    assert(access(restarted, F_OK) == (manager_status ? -1 : 0));
+    bool recovery_start = manager_status != 0 && !keep_running;
+    assert(access(started, F_OK) == (recovery_start ? 0 : -1));
+    install_result_t saved = {0};
+    assert(read_install_result(dir, &saved) == 1);
+    assert(!strcmp(saved.job.job_id, job.job_id) && !strcmp(saved.job.tag, job.tag));
+    assert(saved.job.release_id == 100 && !strcmp(saved.job.target_version, "0.8.7.6"));
+    assert(saved.job.target_revision == 1);
+    assert(saved.exit_code == (manager_status ? manager_status : init_status));
+    assert(!strcmp(saved.stage, saved.exit_code ? "failed" : "succeeded"));
+    assert(strstr(saved.output, "package-manager-progress") && strstr(saved.output, "package-manager-diagnostics"));
+    if (recovery_start) { assert(strstr(saved.output, "service-start-diagnostics")); }
+    if (!manager_status) { assert(strstr(saved.output, "service-restart-diagnostics")); }
+    assert(strlen(saved.output) <= UPDATE_OUTPUT_LIMIT);
+    if (noisy) { assert(strlen(saved.output) == UPDATE_OUTPUT_LIMIT); }
+    if (manager_status) { assert(!strcmp(saved.error, "Package installation failed")); }
+    else if (init_status) { assert(!strcmp(saved.error, "Service restart failed")); }
     assert(access(package, F_OK) == -1 && access(temp, F_OK) == -1);
     assert(faccessat(dir, "install.log", F_OK, 0) == -1);
     assert(faccessat(dir, "status.json", F_OK, 0) == -1);
     assert(faccessat(dir, "request.json", F_OK, 0) == -1);
+    if (healthy > 0) {
+        assert(kill(healthy, 0) == 0); /* no start/restart disturbed the live service */
+        assert(kill(healthy, SIGTERM) == 0);
+        assert(waitpid(healthy, &status, 0) == healthy && WIFSIGNALED(status));
+    }
     close(lock);
-    unlink(manager); unlink(init); unlink(ready); unlink(gate); unlink(restarted);
+    unlink(manager); unlink(init); unlink(ready); unlink(gate); unlink(restarted); unlink(started);
+    assert(unlinkat(dir, "attempt", 0) == 0);
+    assert(unlinkat(dir, "result", 0) == 0);
+    assert(unlinkat(dir, "output", 0) == 0);
     assert(unlinkat(dir, "lock", 0) == 0);
     close(dir);
     assert(rmdir(root) == 0);
@@ -158,6 +265,7 @@ static void handoff(bool apk, bool fail, unsigned closed_stdio) {
 
 int main(void) {
     download_write_failure();
+    saved_result_validation();
 #if defined(MT_TEST_ENTWARE_SHELL)
     char suffix[192];
     assert(strcmp(INSTALL_SHELL, "/opt/bin/sh") == 0);
@@ -171,22 +279,31 @@ int main(void) {
     int unavailable_lock = open("/dev/null", O_RDONLY | O_CLOEXEC);
     assert(unavailable_lock >= 0);
     assert(!launch_install(unavailable_lock, "/nonexistent-manager", "/missing-package",
-                           "/missing-init", "/missing-temp", false, "/dev/null"));
+                           "/missing-init", "/missing-temp", false, "/dev/null", "/missing-result"));
     close(unavailable_lock);
     fixture_shell_available = true;
 #elif !defined(MT_PLATFORM_ENTWARE)
     assert(strcmp(INSTALL_SHELL, "/bin/sh") == 0);
 #endif
     for (unsigned mask = 0; mask < 8; mask++) {
-        handoff(false, false, mask);
-        handoff(true, false, mask);
+        handoff(false, 0, 0, mask, false, false);
+        handoff(true, 0, 0, mask, false, false);
     }
-    handoff(false, true, 0);
-    handoff(true, true, 1);
+    /* A missing service gets start after manager failure. Neither successful
+     * nor failed recovery may hide the original manager exit/error. */
+    handoff(false, 7, 0, 0, true, false);
+    handoff(true, 7, 0, 1, false, false);
+    handoff(false, 7, 23, 0, false, false);
+    handoff(true, 7, 23, 0, false, false);
+    /* A still-running service is left alone on early package rejection. */
+    handoff(false, 7, 23, 0, false, true);
+    handoff(true, 7, 23, 0, false, true);
+    handoff(false, 0, 23, 0, false, false);
+    handoff(true, 0, 23, 0, false, false);
     int lock = open("/dev/null", O_RDONLY | O_CLOEXEC);
     assert(lock >= 0);
     assert(!launch_install(lock, "/nonexistent-manager", "/missing-package", "/missing-init",
-                           "/missing-temp", false, "/nonexistent-console"));
+                           "/missing-temp", false, "/nonexistent-console", "/missing-result"));
     close(lock);
     atomic_store(&stopping, true);
     assert(cancel_transfer(NULL, 0, 0, 0, 0) == 1);

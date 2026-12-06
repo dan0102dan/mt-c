@@ -185,6 +185,40 @@ class PreparedSourceTests(unittest.TestCase):
                 self.assertEqual(sentinel.read_bytes(), b"external source build")
 
 
+class SDKArtifactTests(unittest.TestCase):
+    def test_real_sdk_apk_basename_is_found_and_output_uses_release_style(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sdk, output = root / "sdk", root / "output"
+            packages = sdk / "bin/packages/aarch64_cortex-a53/base"
+            packages.mkdir(parents=True)
+            output.mkdir()
+            for name in ("mt-c-0.8.8_pre20261206120000-r1.apk", "mt-c-999.0.0-r2.apk",
+                         "mt-c-999.0.0-r1.apk"):
+                (packages / name).write_bytes(name.encode() + b"\x00unchanged SDK payload")
+            original, copied = package.collect_artifact(sdk, output, "999.0.0", "1")
+            self.assertEqual(original.name, "mt-c-999.0.0-r1.apk")
+            self.assertEqual(copied.name, "mt-c_999.0.0-1_aarch64_cortex-a53.apk")
+            self.assertEqual(copied.read_bytes(), original.read_bytes())
+            self.assertEqual(list(output.glob("mt-c_999.0.0-*.apk")), [copied])
+
+    def test_ipk_selection_ignores_previous_versions_and_revisions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sdk, output = root / "sdk", root / "output"
+            packages = sdk / "bin/packages/aarch64_cortex-a53/base"
+            packages.mkdir(parents=True)
+            output.mkdir()
+            for name in ("mt-c_0.8.8-1_aarch64_cortex-a53.ipk", "mt-c_999.0.0-2_aarch64_cortex-a53.ipk",
+                         "mt-c_999.0.0-1_aarch64_cortex-a53.ipk"):
+                (packages / name).write_bytes(name.encode())
+            original, copied = package.collect_artifact(sdk, output, "999.0.0", "1")
+            self.assertEqual(copied.name, "mt-c_999.0.0-1_aarch64_cortex-a53.ipk")
+            self.assertEqual(copied.read_bytes(), original.read_bytes())
+            with self.assertRaisesRegex(ValueError, "expected one built package"):
+                package.collect_artifact(sdk, output, "999.0.1", "1")
+
+
 class HostBuildCleanupTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

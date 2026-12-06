@@ -45,6 +45,8 @@ jobs:
         run: python3 tools/ci/tests/test_router_emulator_runtime.py
       - name: Test automatic latest-stable release selection and SHA256 checks
         run: python3 tools/ci/tests/test_router_emulator_release.py
+      - name: Test published update baselines and verified HTTPS fixtures
+        run: python3 tools/ci/tests/test_router_emulator_updates.py
       - name: Test fresh source staging for package comparisons
         run: python3 tools/ci/tests/test_build_emulator_package.py
       - name: Test DNS comparison correctness gates

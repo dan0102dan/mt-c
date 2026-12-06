@@ -30,10 +30,11 @@
     : /Mac/i.test(navigator.platform)
       ? "Press ⌘R to reload the page."
       : "Press F5 to reload the page.";
-  const choice = $derived(candidate(updates.release, updates.info));
+  const choice = $derived(candidate(updates.release, updates.info, updates.status));
   const busy = $derived(isActive(updates.status) || updates.submitting || updates.reconnecting);
+  const failed = $derived(["failed", "interrupted"].includes(updates.status.stage));
   const completed = $derived(
-    updates.installedThisSession && !busy && !updates.error && !choice.newer,
+    updates.installedThisSession && !busy && !failed && !updates.error && !choice.newer,
   );
   const upToDate = $derived(
     completed ||
@@ -42,6 +43,7 @@
         !!updates.release &&
         !updates.checking &&
         !updates.error &&
+        !failed &&
         !choice.reason &&
         !choice.newer &&
         !busy),
@@ -130,13 +132,23 @@
                 ? t("Reconnecting to router; update status is not yet known")
                 : t(statusText)}</span
             >
-          {:else if ["failed", "interrupted"].includes(updates.status.stage) && !updates.status.error}
+          {:else if failed && !updates.status.error}
             <p>{t(statusText)}</p>
           {/if}
           {#if updates.error}<p>{t(updates.error)}</p>{/if}
           {#if !busy && !completed && choice.reason}<p>{t(choice.reason)}</p>{/if}
         </div>
-        {#if updates.status.error}<p role="alert">{t(updates.status.error)}</p>{/if}
+        {#if updates.status.error || (failed && (updates.status.output || updates.status.exit_code !== undefined))}
+          <div role="alert">
+            {#if updates.status.error}<p>{t(updates.status.error)}</p>{/if}
+            {#if failed && updates.status.exit_code !== undefined}
+              <p>{t("Exit code")}: {updates.status.exit_code}</p>
+            {/if}
+            {#if failed && updates.status.output}
+              <pre class="update-output">{updates.status.output}</pre>
+            {/if}
+          </div>
+        {/if}
         <div class="update-footer">
           {#if updates.release}
             <a
@@ -294,6 +306,16 @@
   p {
     margin: 0.6rem 0 0;
     color: var(--text-2);
+  }
+  .update-output {
+    max-width: 32rem;
+    max-height: 12rem;
+    margin: 0.6rem 0 0;
+    overflow: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    color: var(--text-2);
+    font-size: var(--text-small);
   }
   .sr-only {
     position: absolute;

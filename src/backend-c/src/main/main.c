@@ -228,6 +228,10 @@ static mt_ruleset_t *find_ruleset(struct daemon *d, mt_id_t id)
  * matching Go's app-overlay-before-groups order. */
 static void reload_config(struct daemon *d)
 {
+    if (!d->app) {
+        MT_WARN("routing is unavailable; apply settings or restart to retry");
+        return;
+    }
     mt_err_t err = mt_app_reload_config(d->app, d->config_path);
     mt_httpd_revalidate_streams(d->http_tcp);
     if (d->proxy) {
@@ -1064,8 +1068,8 @@ static mt_err_t daemon_start(struct daemon *d, mt_config_t *cfg, const char *con
     return MT_OK;
 }
 
-/* If even the old routing runtime cannot be restored, keep administration
- * available for diagnosis/retry. It uses the old authentication policy and
+/* If routing cannot start or be restored, keep administration available for
+ * diagnosis/retry. It uses the configured authentication policy and
  * exposes no model-mutating handlers backed by a missing app. */
 static mt_err_t daemon_start_recovery(struct daemon *d, mt_config_t *cfg,
                                        const char *config_path, mt_settings_t *settings,
@@ -1082,29 +1086,61 @@ static mt_err_t daemon_start_recovery(struct daemon *d, mt_config_t *cfg,
     mt_err_t err = mt_loop_create(&d->loop);
     if (err != MT_OK) { return err; }
     mt_settings_attach_loop(settings, d->loop);
+    d->system_ctx = (mt_system_ctx_t){
+        .settings = settings, .config_path = config_path, .config_version = MT_VERSION,
+    };
     d->auth_ctx = (mt_auth_ctx_t){.enabled = auth_enabled_fn, .state_dir = auth_state_dir_fn, .ud = cfg};
     d->static_ctx = (mt_static_ctx_t){.skins_dir = MT_APP_SHARE_DIR "/skins", .skin_name = static_skin_fn, .ud = cfg};
     sigset_t signals;
-    sigemptyset(&signals); sigaddset(&signals, SIGINT); sigaddset(&signals, SIGTERM);
+    sigemptyset(&signals); sigaddset(&signals, SIGINT); sigaddset(&signals, SIGTERM); sigaddset(&signals, SIGHUP);
     if ((err = mt_loop_add_signals(d->loop, &signals, on_signal, d)) != MT_OK) { return err; }
     if ((err = mt_httpd_create(d->loop, &d->http_unix)) != MT_OK) { return err; }
     mt_settings_register_routes(d->http_unix, settings);
+    mt_update_register_routes(d->http_unix, &d->system_ctx);
     mt_httpd_route(d->http_unix, "GET", "/api/v1/auth", mt_auth_status_handler, &d->auth_ctx);
     mt_httpd_route(d->http_unix, "POST", "/api/v1/auth", mt_auth_login_handler, &d->auth_ctx);
     if ((err = mt_httpd_listen_unix(d->http_unix, MT_SOCK_PATH)) != MT_OK) { return err; }
-    if (cfg->app.http_web.enabled && mt_httpd_create(d->loop, &d->http_tcp) == MT_OK) {
-        mt_settings_register_routes(d->http_tcp, settings);
-        mt_httpd_route(d->http_tcp, "GET", "/api/v1/auth", mt_auth_status_handler, &d->auth_ctx);
-        mt_httpd_route(d->http_tcp, "POST", "/api/v1/auth", mt_auth_login_handler, &d->auth_ctx);
-        mt_httpd_set_middleware(d->http_tcp, mt_auth_middleware, &d->auth_ctx);
-        mt_httpd_set_not_found(d->http_tcp, mt_static_handler, &d->static_ctx);
-        if (mt_httpd_listen_tcp(d->http_tcp, cfg->app.http_web.host.address,
-                              cfg->app.http_web.host.port ? cfg->app.http_web.host.port : ports->http) != MT_OK) {
+    if (cfg->app.http_web.enabled) {
+        err = mt_httpd_create(d->loop, &d->http_tcp);
+        if (err == MT_OK) {
+            mt_settings_register_routes(d->http_tcp, settings);
+            mt_update_register_routes(d->http_tcp, &d->system_ctx);
+            mt_httpd_route(d->http_tcp, "GET", "/api/v1/auth", mt_auth_status_handler, &d->auth_ctx);
+            mt_httpd_route(d->http_tcp, "POST", "/api/v1/auth", mt_auth_login_handler, &d->auth_ctx);
+            mt_httpd_set_middleware(d->http_tcp, mt_auth_middleware, &d->auth_ctx);
+            mt_httpd_set_not_found(d->http_tcp, mt_static_handler, &d->static_ctx);
+            err = mt_httpd_listen_tcp(d->http_tcp, cfg->app.http_web.host.address,
+                                    cfg->app.http_web.host.port ? cfg->app.http_web.host.port : ports->http);
+        }
+        if (err != MT_OK) {
+            MT_ERROR("failed to start recovery WebUI: %s", mt_err_str(err));
             mt_httpd_destroy(d->http_tcp); d->http_tcp = NULL;
         }
     }
-    MT_ERROR("routing recovery failed; settings remain available through the administrative API");
+    d->ports.http = mt_httpd_tcp_port(d->http_tcp);
+    mt_settings_bound_ports(settings, d->ports.http, d->ports.dns);
+    MT_ERROR("routing is unavailable; settings and updates remain available through the administrative API");
     return MT_OK;
+}
+
+/* A package may install successfully yet fail to start routing. Reuse the
+ * administrative runtime so that its update result remains reachable. */
+static mt_err_t daemon_start_initial(struct daemon *d, mt_config_t *cfg,
+                                      const char *path, mt_settings_t *settings,
+                                      mt_cache_t *cache)
+{
+    mt_err_t err = daemon_start(d, cfg, path, settings, cache, NULL, NULL);
+    if (err == MT_OK) { return MT_OK; }
+    char error[256];
+    snprintf(error, sizeof(error), "Cannot %s (%s); routing is unavailable",
+             d->failure_stage ? d->failure_stage : "start service", mt_err_str(err));
+    MT_ERROR("%s", error);
+    mt_dns_upstream_t upstream = d->upstream;
+    struct bound_ports ports = {mt_httpd_tcp_port(d->http_tcp), mt_dnsproxy_listen_port(d->proxy)};
+    mt_err_t cleanup = daemon_teardown(d);
+    if (cleanup != MT_OK) { MT_ERROR("failed to clean up startup: %s", mt_err_str(cleanup)); }
+    mt_settings_finish(settings, error, false);
+    return daemon_start_recovery(d, cfg, path, settings, cache, &upstream, &ports);
 }
 
 /* The loop has stopped after an acknowledged and prepared request. Only the
@@ -1134,7 +1170,8 @@ static mt_err_t daemon_apply_settings(struct daemon *d, mt_config_t *cfg,
     snprintf(error, sizeof(error), "Cannot %s (%s); previous settings restored", stage ? stage : "apply settings", mt_err_str(err));
     mt_err_t cleanup = daemon_teardown(d);
     mt_app_config_clear(&cfg->app); cfg->app = previous;
-    mt_err_t rollback = daemon_start(d, cfg, path, settings, cache, &previous_upstream, &previous_ports);
+    mt_err_t rollback = daemon_start(d, cfg, path, settings, cache,
+        previous_upstream.length ? &previous_upstream : NULL, &previous_ports);
     if (rollback == MT_OK && cleanup == MT_OK) {
         mt_settings_finish(settings, error, false);
         return MT_OK;
@@ -1169,7 +1206,7 @@ int main(int argc, char **argv)
     mt_settings_t *settings = mt_settings_create(&cfg);
     struct daemon d = {0};
     if (!cache || !settings) { err = MT_ERR_NOMEM; }
-    else { err = daemon_start(&d, &cfg, path, settings, cache, NULL, NULL); }
+    else { err = daemon_start_initial(&d, &cfg, path, settings, cache); }
     while (err == MT_OK) {
         err = mt_loop_run(d.loop);
         mt_err_t runtime_error = (mt_err_t)atomic_load(&d.runtime_error);

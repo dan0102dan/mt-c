@@ -129,6 +129,32 @@ class UpgradeFixtureTest(unittest.TestCase):
                 fixture.build_fixture(package, output)
         self.assertEqual(original, package.read_bytes())
 
+    def test_hook_failure_ipk_preserves_payload_and_adds_an_executable_failing_preinst(self):
+        for container in (make_tar, make_ar):
+            with self.subTest(container=container.__name__):
+                package = self.create_ipk(container)
+                original = package.read_bytes()
+                output = self.directory / "hook-failure.ipk"
+                fixture.build_fixture(package, output, hook_failure=True)
+
+                def parts(path):
+                    if container is make_ar:
+                        return {name: body for name, _, body in fixture.ar_members(path.read_bytes())}
+                    return {name: body for name, (_, body) in unpack_tar(path.read_bytes()).items()}
+
+                source, result = parts(package), parts(output)
+                self.assertEqual(source["data.tar.gz"], result["data.tar.gz"])
+                control = unpack_tar(result["control.tar.gz"])
+                self.assertIn(b"Version: 999.0.2-1\n", control["control"][1])
+                self.assertIn(b"Installed-Size: 1000\n", control["control"][1])
+                self.assertIn(b"Depends: libc, libcurl4 (>= 8.0)\n", control["control"][1])
+                self.assertEqual(control["preinst"][1], fixture.HOOK_SCRIPT)
+                self.assertEqual(control["preinst"][0].mode, 0o755)
+                self.assertIn(b"/etc/init.d/magitrickle stop\n", control["preinst"][1])
+                self.assertTrue(control["preinst"][1].endswith(b"exit 7\n"))
+                self.assertEqual(control["postinst"][1], HOOK)
+                self.assertEqual(package.read_bytes(), original)
+
     def test_non_elf_payload_does_not_publish_an_invalid_fixture(self):
         package = self.create_ipk(make_tar, binary=b"not an executable")
         output = self.directory / "baseline.ipk"
@@ -209,6 +235,45 @@ class UpgradeFixtureTest(unittest.TestCase):
             with self.assertRaises(subprocess.CalledProcessError):
                 fixture.build_fixture(package, output, Path("/sdk/bin/apk"))
         self.assertEqual(b"existing fixture", output.read_bytes())
+
+    def test_hook_failure_apk_keeps_binary_and_fails_pre_and_post_hooks(self):
+        package = self.directory / "candidate.apk"
+        package.write_bytes(b"original candidate APK")
+        output = self.directory / "hook-failure.apk"
+        metadata = {"info": {"name": "mt-c", "version": "999.0.0-r1", "arch": "aarch64_cortex-a53",
+                             "depends": ["libc", "iptables-nft"], "provides": ["mt-c-any"]},
+                    "paths": [], "scripts": {"post-upgrade": HOOK.decode(), "pre-deinstall": "keep this"}}
+
+        def run(_, *args):
+            if args[0] == "adbdump":
+                return json.dumps(metadata)
+            if args[0] == "version":
+                self.assertEqual(args, ("version", "-t", "999.0.2-r1", "999.0.0-r1"))
+                return ">\n"
+            if args[0] == "extract":
+                binary = Path(args[args.index("--destination") + 1]) / fixture.ELF_PATH
+                binary.parent.mkdir(parents=True)
+                binary.write_bytes(ELF)
+                return ""
+            self.assertEqual(args[0], "mkpkg")
+            pairs = list(zip(args[1::2], args[2::2]))
+            info = dict(value.split(":", 1) for flag, value in pairs if flag == "--info")
+            self.assertEqual(info["version"], "999.0.2-r1")
+            self.assertEqual(info["depends"], "libc iptables-nft")
+            scripts = {name: Path(path).read_bytes() for flag, value in pairs if flag == "--script"
+                       for name, path in [value.split(":", 1)]}
+            for name in ("pre-install", "pre-upgrade", "post-install", "post-upgrade"):
+                self.assertEqual(scripts[name], fixture.HOOK_SCRIPT)
+            self.assertEqual(scripts["pre-deinstall"], b"keep this")
+            payload = Path(args[args.index("--files") + 1])
+            self.assertEqual((payload / fixture.ELF_PATH).read_bytes(), ELF)
+            Path(args[args.index("--output") + 1]).write_bytes(b"valid fixture APK")
+            return ""
+
+        with patch.object(fixture, "run_apk", side_effect=run), patch.object(fixture.os, "geteuid", return_value=0):
+            fixture.build_fixture(package, output, Path("/sdk/bin/apk"), hook_failure=True)
+        self.assertEqual(package.read_bytes(), b"original candidate APK")
+        self.assertEqual(output.read_bytes(), b"valid fixture APK")
 
 
 if __name__ == "__main__":

@@ -1,7 +1,6 @@
-/* On-demand update preparation runs in a daemon thread. Installation is handed
- * to the system package manager; no second mt-c binary/process or update journal.
- * The short system-shell command only waits for the manager, restarts the service
- * and removes its temporary package. It does not track/persist update results. */
+/* Preparation runs in a daemon thread; a detached system shell owns installation.
+ * Keep only the last attempt and 8 KiB of its output across service restarts.
+ * There is no separate updater binary, package backup, or transaction journal. */
 #define _GNU_SOURCE
 #include "magitrickle/update.h"
 
@@ -31,9 +30,12 @@
 #include "magitrickle/system.h"
 #include "magitrickle/version.h"
 
-/* Retain the lock path so a still-running old updater also serializes with us.
- * No request/status JSON, install.log or backup files are created here. */
+/* Retain the lock path to serialize with older installers too. */
 #define UPDATE_DIR MT_APP_STATE_DIR "/update"
+#define UPDATE_OUTPUT_LIMIT 8192
+#ifndef MT_UPDATE_PROCESS_NAME
+#define MT_UPDATE_PROCESS_NAME "magitrickled"
+#endif
 #if defined(MT_PLATFORM_ENTWARE)
 /* Keenetic's /bin/sh may be a firmware wrapper which drops sh -c arguments.
  * Use Entware's own shell, with no fallback to the incompatible wrapper. */
@@ -155,6 +157,7 @@ typedef struct update_job {
     uint32_t target_revision;
     uint64_t release_id;
     bool preview;
+    bool retry;
     int lock;
     const char *manager;
 } update_job_t;
@@ -174,6 +177,132 @@ static pthread_t prepare_thread;
 /* Creation/join are loop-thread-only; the download thread never owns app/HTTP. */
 static bool prepare_joinable;
 static atomic_bool stopping;
+
+/* All files are in the existing root-only directory. Read bounded regular files,
+ * never follow a link or block on a special file supplied in their place. */
+static ssize_t read_result_file(int dir, const char *name, char *buffer, size_t size) {
+    int fd = openat(dir, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) { return -1; }
+    struct stat st;
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_uid != 0 ||
+        (st.st_mode & 0077) || st.st_size < 0 || (uint64_t)st.st_size >= size) {
+        close(fd); errno = EINVAL; return -1;
+    }
+    size_t used = 0;
+    while (used + 1 < size) {
+        ssize_t n = read(fd, buffer + used, size - used - 1);
+        if (n < 0 && errno == EINTR) { continue; }
+        if (n < 0) { close(fd); return -1; }
+        if (n == 0) { break; }
+        used += (size_t)n;
+    }
+    close(fd);
+    buffer[used] = '\0';
+    return (ssize_t)used;
+}
+
+static bool save_attempt(int dir, const update_job_t *job) {
+    cJSON *meta = cJSON_CreateObject();
+    bool ok = meta && cJSON_AddStringToObject(meta, "job_id", job->job_id) &&
+        cJSON_AddStringToObject(meta, "tag", job->tag) &&
+        cJSON_AddNumberToObject(meta, "release_id", (double)job->release_id);
+    char *json = ok ? cJSON_PrintUnformatted(meta) : NULL;
+    cJSON_Delete(meta);
+    if (!json) { return false; }
+    const char *files[] = {"attempt.tmp", "result", "result.tmp", "output", "output.tmp"};
+    for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+        if (unlinkat(dir, files[i], 0) && errno != ENOENT) { free(json); return false; }
+    }
+    int fd = openat(dir, "attempt.tmp", O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    ok = fd >= 0 && write_all(fd, json, strlen(json)) && fsync(fd) == 0;
+    if (fd >= 0 && close(fd)) { ok = false; }
+    free(json);
+    return ok && renameat(dir, "attempt.tmp", dir, "attempt") == 0;
+}
+
+/* A byte-limited tail can begin inside a UTF-8 character. Preserve valid text,
+ * replacing malformed bytes and terminal controls before putting it in JSON. */
+static void clean_output(char *text, size_t len) {
+    for (size_t i = 0; i < len;) {
+        unsigned char c = (unsigned char)text[i];
+        if (c < 0x80) {
+            if ((c < 0x20 && c != '\n' && c != '\r' && c != '\t') || c == 0x7f) { text[i] = ' '; }
+            i++; continue;
+        }
+        size_t n = c >= 0xc2 && c <= 0xdf ? 2 : c >= 0xe0 && c <= 0xef ? 3 : c >= 0xf0 && c <= 0xf4 ? 4 : 0;
+        bool valid = n && n <= len - i;
+        for (size_t j = 1; valid && j < n; j++) { valid = ((unsigned char)text[i + j] & 0xc0) == 0x80; }
+        if (valid) {
+            unsigned char second = (unsigned char)text[i + 1];
+            valid = !(c == 0xe0 && second < 0xa0) && !(c == 0xed && second >= 0xa0) &&
+                    !(c == 0xf0 && second < 0x90) && !(c == 0xf4 && second >= 0x90);
+        }
+        if (valid) { i += n; } else { text[i++] = '?'; }
+    }
+}
+
+typedef struct install_result {
+    update_job_t job;
+    const char *stage;
+    const char *error;
+    int exit_code;
+    char output[UPDATE_OUTPUT_LIMIT + 1];
+} install_result_t;
+
+/* 0: no attempt, 1: a saved attempt, -1: unreadable/corrupt state. */
+static int read_install_result(int dir, install_result_t *result) {
+    char metadata[512], completion[32];
+    result->exit_code = -1;
+    result->output[0] = '\0';
+    ssize_t len = read_result_file(dir, "attempt", metadata, sizeof(metadata));
+    if (len < 0) { return errno == ENOENT ? 0 : -1; }
+    cJSON *meta = cJSON_ParseWithLength(metadata, (size_t)len);
+    const cJSON *id = cJSON_GetObjectItemCaseSensitive(meta, "release_id");
+    const char *job_id = str(meta, "job_id"), *tag = str(meta, "tag");
+    mt_update_version_t version;
+    bool valid = strlen(job_id) == 32 && strspn(job_id, "0123456789abcdef") == 32 &&
+        strlen(tag) < sizeof(result->job.tag) && mt_update_version_parse(tag, 1, &version) && !version.development &&
+        cJSON_IsNumber(id) && id->valuedouble >= 1 && id->valuedouble <= 9007199254740991.0 &&
+        (double)(uint64_t)id->valuedouble == id->valuedouble;
+    if (valid) {
+        snprintf(result->job.job_id, sizeof(result->job.job_id), "%s", job_id);
+        snprintf(result->job.tag, sizeof(result->job.tag), "%s", tag);
+        snprintf(result->job.target_version, sizeof(result->job.target_version), "%s", version.base);
+        result->job.target_revision = version.revision;
+        result->job.release_id = (uint64_t)id->valuedouble;
+    }
+    cJSON_Delete(meta);
+    if (!valid) { return -1; }
+    result->stage = "interrupted";
+    result->error = "Package installation was interrupted";
+    len = read_result_file(dir, "result", completion, sizeof(completion));
+    if (len < 0 && errno != ENOENT) { return -1; }
+    if (len >= 0) {
+        char phase[8], extra;
+        unsigned code;
+        if (sscanf(completion, "%7s %3u %c", phase, &code, &extra) != 2 || code > 255 ||
+            (strcmp(phase, "install") && strcmp(phase, "restart"))) { return -1; }
+        result->exit_code = (int)code;
+        result->stage = result->exit_code ? "failed" : "succeeded";
+        result->error = result->exit_code ? (strcmp(phase, "install") == 0 ?
+            "Package installation failed" : "Service restart failed") : "";
+    }
+    len = read_result_file(dir, "output", result->output, sizeof(result->output));
+    if (len < 0 && errno != ENOENT) { return -1; }
+    if (len >= 0) { clean_output(result->output, (size_t)len); }
+    return 1;
+}
+
+static bool retry_failed_release(const char *tag, uint64_t release_id, bool recovery) {
+    int dir = open_dir(false);
+    if (dir < 0) { return false; }
+    install_result_t last = {0};
+    bool retry = read_install_result(dir, &last) == 1 &&
+        (!strcmp(last.stage, "failed") || (recovery && !strcmp(last.stage, "succeeded"))) &&
+        strcmp(last.job.tag, tag) == 0 && last.job.release_id == release_id;
+    close(dir);
+    return retry;
+}
 
 static void set_stage(const char *value, const char *error) {
     pthread_mutex_lock(&state_mutex);
@@ -199,8 +328,8 @@ static int installation_busy(void) {
 
 bool mt_update_busy(void) {
     pthread_mutex_lock(&state_mutex);
-    bool busy = strcmp(state.stage, "idle") && strcmp(state.stage, "failed") &&
-                strcmp(state.stage, "succeeded") && strcmp(state.stage, "interrupted");
+    bool busy = !strcmp(state.stage, "queued") || !strcmp(state.stage, "checking") ||
+                !strcmp(state.stage, "downloading") || !strcmp(state.stage, "verifying");
     pthread_mutex_unlock(&state_mutex);
     return busy || installation_busy() == 1;
 }
@@ -210,19 +339,42 @@ void mt_update_resume(void) {
 }
 
 static void handle_status(mt_http_req_t *req, mt_http_res_t *res, void *ud) {
-    (void)req; (void)ud;
+    (void)req;
+    mt_system_ctx_t *ctx = ud;
     pthread_mutex_lock(&state_mutex);
     update_state_t snapshot = state;
     pthread_mutex_unlock(&state_mutex);
     int busy = installation_busy();
     if (busy < 0) { mt_http_res_write_error(res, 500, "Cannot read update status"); return; }
     bool external = busy && !snapshot.job_id[0];
-    /* A restarted daemon has no historical job state. A live package manager
-     * still holds the lock; after it exits the browser compares the version.
-     * Never infer package-manager success from either a restart or a free lock. */
-    if (external) { snapshot.stage = "installing"; }
-    if (!busy && strcmp(snapshot.stage, "installing") == 0) {
-        snapshot.stage = "idle";
+    install_result_t saved = {0};
+    bool completed = false;
+    if (busy) {
+        if (external) { snapshot.stage = "installing"; }
+    } else if (!snapshot.job_id[0] || strcmp(snapshot.stage, "installing") == 0) {
+        int dir = open_dir(false);
+        int found = dir >= 0 ? read_install_result(dir, &saved) : 0;
+        if (dir >= 0) { close(dir); }
+        if (found < 0) { mt_http_res_write_error(res, 500, "Cannot read update result"); return; }
+        if (found == 1 && (!snapshot.job_id[0] || !strcmp(snapshot.job_id, saved.job.job_id))) {
+            snprintf(snapshot.job_id, sizeof(snapshot.job_id), "%s", saved.job.job_id);
+            snprintf(snapshot.tag, sizeof(snapshot.tag), "%s", saved.job.tag);
+            snprintf(snapshot.target_version, sizeof(snapshot.target_version), "%s", saved.job.target_version);
+            snapshot.target_revision = saved.job.target_revision;
+            snapshot.stage = saved.stage;
+            snapshot.error = saved.error;
+            completed = true;
+        } else {
+            /* An older installer has no result record; a released lock alone
+             * does not prove success. The browser can still verify its version. */
+            snapshot.stage = "idle";
+        }
+    }
+    /* A legacy installer leaves no result file. Its newly started daemon must
+     * still report recovery, rather than let matching versions imply success. */
+    if (!busy && !ctx->app && (!strcmp(snapshot.stage, "idle") || !strcmp(snapshot.stage, "succeeded"))) {
+        snapshot.stage = "failed";
+        snapshot.error = "Service is running in recovery mode";
     }
     cJSON *obj = cJSON_CreateObject();
     if (!obj) { mt_http_res_write_error(res, 500, "Out of memory"); return; }
@@ -235,31 +387,49 @@ static void handle_status(mt_http_req_t *req, mt_http_res_t *res, void *ud) {
         cJSON_AddNumberToObject(obj, "target_revision", snapshot.target_revision);
     }
     if (snapshot.error[0]) { cJSON_AddStringToObject(obj, "error", snapshot.error); }
+    if (completed && saved.exit_code >= 0) { cJSON_AddNumberToObject(obj, "exit_code", saved.exit_code); }
+    if (completed && saved.output[0]) { cJSON_AddStringToObject(obj, "output", saved.output); }
     mt_http_res_set_header(res, "Cache-Control", "no-store");
     mt_http_res_write_json(res, 200, obj);
 }
 
-/* Fixed shell text; every path/argument is passed separately, never interpolated.
- * fd 3 keeps the update lock in this short-lived system shell only. Neither
- * opkg/apk's maintainer scripts nor the restarted daemon may inherit that fd.
- * stdout/stderr go to the system console, NOT the dying service's output pipe.
- * Detailed diagnostics/recovery are deliberately left to the system/CLI. */
+/* Fixed shell text; every path/argument is passed separately. The shell holds
+ * fd 3 until the bounded output and result are published, even across restart.
+ * The pipeline drains all output while keeping only its last 8 KiB. */
 static const char install_command[] =
     "trap 'rm -f -- \"$2\"; rmdir -- \"$4\"' EXIT\n"
     "read -r ready && [ \"$ready\" = go ] || exit 1\n"
     "exec </dev/null\n"
-    "if [ \"$5\" = apk ]; then\n"
-    "  \"$1\" add --allow-untrusted \"$2\" 3>&-\n"
-    "else\n"
-    "  \"$1\" install \"$2\" 3>&-\n"
-    "fi\n"
-    "result=$?\n"
-    "if [ \"$result\" -eq 0 ]; then \"$3\" restart 3>&-; fi\n"
+    "umask 077\n"
+    "command -v tail >/dev/null || exit 127\n"
+    ": >\"$6/output.tmp\" || exit 1\n"
+    "{\n"
+    "  if [ \"$5\" = apk ]; then\n"
+    "    \"$1\" add --allow-untrusted \"$2\"\n"
+    "  else\n"
+    "    \"$1\" install \"$2\"\n"
+    "  fi\n"
+    "  result=$?; phase=install\n"
+    "  if [ \"$result\" -eq 0 ]; then\n"
+    "    phase=restart; \"$3\" restart; result=$?\n"
+    "  elif ! pidof \"" MT_UPDATE_PROCESS_NAME "\" >/dev/null 2>&1; then\n"
+    /* A failing maintainer hook may already have stopped the service. Try its
+     * normal start once without replacing the original package-manager result. */
+    "    \"$3\" start\n"
+    "  fi\n"
+    "  printf '%s %s\\n' \"$phase\" \"$result\" >\"$6/result.tmp\"\n"
+    "} 3>&- 2>&1 | tail -c 8192 >\"$6/output.tmp\" 3>&-\n"
+    "captured=$?\n"
+    "mv -f -- \"$6/output.tmp\" \"$6/output\" || exit 1\n"
+    "if [ \"$captured\" -ne 0 ]; then exit \"$captured\"; fi\n"
+    "mv -f -- \"$6/result.tmp\" \"$6/result\" || exit 1\n"
+    "cat \"$6/output\"\n"
+    "read -r phase result <\"$6/result\"\n"
     "exit \"$result\"\n";
 
 static bool launch_install(int lock, const char *manager, const char *package,
                            const char *init_script, const char *temp, bool apk,
-                           const char *console) {
+                           const char *console, const char *result_dir) {
     int ack[2], gate[2];
     if (pipe2(ack, O_CLOEXEC)) { return false; }
     if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, gate)) {
@@ -281,7 +451,7 @@ static bool launch_install(int lock, const char *manager, const char *package,
     }
     char *const args[] = {"sh", "-c", (char *)install_command, "mt-c-install",
         (char *)manager, (char *)package, (char *)init_script, (char *)temp,
-        apk ? "apk" : "ipk", NULL};
+        apk ? "apk" : "ipk", (char *)result_dir, NULL};
     char *const env[] = {"PATH=/opt/sbin:/opt/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL=C", "HOME=/root", NULL};
     pid_t child = fork();
     if (child < 0) {
@@ -450,7 +620,7 @@ static void *prepare_install(void *ud) {
     set_stage("checking", NULL);
     if (atomic_load(&stopping) || !fetch_metadata(&metadata)) { goto done; }
     error = mt_update_resolve(metadata.data, metadata.len, job->preview, job->tag,
-        job->release_id, job->suffix, MT_VERSION, MT_PACKAGE_REVISION, &asset);
+        job->release_id, job->suffix, MT_VERSION, MT_PACKAGE_REVISION, job->retry, &asset);
     free(metadata.data); metadata.data = NULL;
     if (error) { goto done; }
     /* Let the package manager check installation space. Download storage errors
@@ -475,10 +645,14 @@ static void *prepare_install(void *ud) {
     if (data.len != asset.size || strcmp(hex, asset.sha256)) { goto done; }
     error = "Cannot start package manager";
     if (atomic_load(&stopping)) { goto done; }
+    int dir = open_dir(false);
+    bool recorded = dir >= 0 && save_attempt(dir, job);
+    if (dir >= 0) { close(dir); }
+    if (!recorded) { error = "Cannot save update result"; goto done; }
     set_stage("installing", NULL);
     /* No daemon PID or descriptors are needed after this handoff. The system
      * shell and manager survive rc.func/procd stopping magitrickled. */
-    handed_off = launch_install(job->lock, job->manager, package, INIT_SCRIPT, temp, apk, "/dev/console");
+    handed_off = launch_install(job->lock, job->manager, package, INIT_SCRIPT, temp, apk, "/dev/console", UPDATE_DIR);
     if (handed_off) { error = NULL; }
 done:
     if (fd >= 0) { close(fd); }
@@ -525,7 +699,10 @@ static void handle_install(mt_http_req_t *req, mt_http_res_t *res, void *ud) {
         cJSON_IsNumber(id) && id->valuedouble >= 1 && id->valuedouble <= 9007199254740991.0 &&
         (double)(uint64_t)id->valuedouble == id->valuedouble &&
         mt_update_version_parse(str(request, "tag"), 1, &target) && !target.development &&
-        mt_update_version_parse(MT_VERSION, MT_PACKAGE_REVISION, &current) && mt_update_version_compare(&target, &current) > 0;
+        mt_update_version_parse(MT_VERSION, MT_PACKAGE_REVISION, &current);
+    bool retry = valid && mt_update_version_compare(&target, &current) == 0 &&
+        retry_failed_release(str(request, "tag"), (uint64_t)id->valuedouble, !ctx->app);
+    valid = valid && (mt_update_version_compare(&target, &current) > 0 || retry);
     if (!valid) { cJSON_Delete(request); mt_http_res_write_error(res, 400, "Invalid or non-newer release"); return; }
     int dir = open_dir(true);
     int lock = dir >= 0 ? open_lock(dir) : -1;
@@ -541,7 +718,9 @@ static void handle_install(mt_http_req_t *req, mt_http_res_t *res, void *ud) {
     }
     if (prepare_joinable) { pthread_join(prepare_thread, NULL); prepare_joinable = false; }
     if (atomic_load(&stopping)) { goto done; }
-    if (!ctx->config_path || mt_app_save_config(ctx->app, ctx->config_path, ctx->config_version) != MT_OK) {
+    /* Recovery has no application graph or unsaved model edits. Its config is
+     * already on disk; calling the model save function with NULL would crash. */
+    if (!ctx->config_path || (ctx->app && mt_app_save_config(ctx->app, ctx->config_path, ctx->config_version) != MT_OK)) {
         error = "Cannot save configuration before update"; goto done;
     }
     job = calloc(1, sizeof(*job));
@@ -556,6 +735,7 @@ static void handle_install(mt_http_req_t *req, mt_http_res_t *res, void *ud) {
     job->target_revision = target.revision;
     job->release_id = (uint64_t)id->valuedouble;
     job->preview = cJSON_IsTrue(preview);
+    job->retry = retry;
     job->lock = lock;
     if (!identity(suffix, sizeof(suffix), &job->manager) ||
         !cJSON_AddStringToObject(accepted, "job_id", job->job_id) ||

@@ -579,27 +579,41 @@ jobs:
       # Router Emulator. Release/manual builds publish each package below.
       # Resolve latest once per package smoke job. Both archives and their
       # SHA256 digests must come from the SAME stable GitHub release.
-      - name: Prepare lower-version package for upgrade test
+      - name: Prepare published baseline and current WebUI update candidate
         if: (github.event_name == 'push' || github.event_name == 'pull_request') && matrix.name == 'aarch64_cortex-a53' && (startsWith(matrix.openwrt_version, '24.10.') || startsWith(matrix.openwrt_version, '25.12.')) && steps.package_outputs.outputs.package_1_path != ''
         env:
-          PACKAGE: ${{ steps.package_outputs.outputs.package_1_path }}
           SDK_DIR: ${{ steps.openwrt_sdk.outputs.sdk_dir }}
           PACKAGE_EXT: ${{ matrix.package_ext }}
+          OPENWRT_VERSION: ${{ matrix.openwrt_version }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           test_root="$GITHUB_WORKSPACE/.build/router-emulator-smoke"
           mkdir -p "$test_root"
-          if [ "$PACKAGE_EXT" = apk ]; then
-            # The relocated SDK fakeroot finds its library and faked via this.
-            export STAGING_DIR_HOST="$SDK_DIR/staging_dir/host"
-            "$STAGING_DIR_HOST/bin/fakeroot" -- \
-              python3 tools/ci/build-upgrade-fixture.py \
-                --package "$PACKAGE" --apk-tool "$STAGING_DIR_HOST/bin/apk" \
-                --output "$test_root/baseline.apk"
-          else
-            python3 tools/ci/build-upgrade-fixture.py \
-              --package "$PACKAGE" --output "$test_root/baseline.ipk"
-          fi
+          . .build/openwrt-package.env
+          python3 tools/ci/router_emulator_updates.py \
+            --destination "$test_root" \
+            --suffix "openwrt-${OPENWRT_VERSION}_${{ matrix.name }}.${PACKAGE_EXT}" \
+            --before-version "$PKG_VERSION" --before-revision "$PKG_REVISION"
+
+          # Release discovery accepts numeric versions, and the old WebUI
+          # verifies the running version exactly after restart. Compile the
+          # current source with a test-only version using the already prepared
+          # SDK; never relabel/rewrite the production CI artifact or its ELF.
+          # NO_DEPS=1 reuses staged dependencies; only these two smoke targets
+          # compile the extra daemon. This artifact is never published.
+          python3 tools/ci/build-emulator-package.py \
+            --sdk "$SDK_DIR" --source "$GITHUB_WORKSPACE" \
+            --frontend "$GITHUB_WORKSPACE/src/frontend/dist" \
+            --output "$test_root/candidate" --version 999.0.0 --revision 1
+          shopt -s nullglob
+          candidates=("$test_root/candidate"/mt-c_999.0.0-*."$PACKAGE_EXT")
+          test "${#candidates[@]}" -eq 1
+          cp "${candidates[0]}" "$test_root/webui-candidate.$PACKAGE_EXT"
+
+      - name: Set up browser for real WebUI upgrade
+        if: (github.event_name == 'push' || github.event_name == 'pull_request') && matrix.name == 'aarch64_cortex-a53' && (startsWith(matrix.openwrt_version, '24.10.') || startsWith(matrix.openwrt_version, '25.12.')) && steps.package_outputs.outputs.package_1_path != ''
+        uses: ./.github/actions/setup-frontend
 
       - name: Resolve and download latest stable Router Emulator
         id: emulator_release
@@ -614,7 +628,7 @@ jobs:
       - name: Install and test IPK/APK in router emulator
         if: (github.event_name == 'push' || github.event_name == 'pull_request') && matrix.name == 'aarch64_cortex-a53' && (startsWith(matrix.openwrt_version, '24.10.') || startsWith(matrix.openwrt_version, '25.12.')) && steps.package_outputs.outputs.package_1_path != ''
         env:
-          PACKAGE: ${{ steps.package_outputs.outputs.package_1_path }}
+          SDK_DIR: ${{ steps.openwrt_sdk.outputs.sdk_dir }}
           OPENWRT_VERSION: ${{ matrix.openwrt_version }}
           EMULATOR_VERSION: ${{ steps.emulator_release.outputs.version }}
           # Use the verified TR3000 fixture for 24.10 and WR3000P for 25.12.
@@ -623,10 +637,24 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends mtd-utils unzip
+          sudo apt-get install -y --no-install-recommends mtd-utils unzip openssl fakeroot
+          (cd src/frontend && bun x playwright install --with-deps chromium)
 
           test_root="$GITHUB_WORKSPACE/.build/router-emulator-smoke"
           mkdir -p "$test_root"
+          fixture_args=(
+            --package "$test_root/webui-candidate.${{ matrix.package_ext }}"
+            --output "$test_root/hook-failure.${{ matrix.package_ext }}"
+            --metadata "$test_root/hook-failure-package.json" --hook-failure
+          )
+          if [ '${{ matrix.package_ext }}' = apk ]; then
+            # Same SDK host tool; preserve payload ownership without another
+            # cross-build or any mutation of the successful update candidate.
+            fakeroot python3 tools/ci/build-upgrade-fixture.py "${fixture_args[@]}" \
+              --apk-tool "$SDK_DIR/staging_dir/host/bin/apk"
+          else
+            python3 tools/ci/build-upgrade-fixture.py "${fixture_args[@]}"
+          fi
           # Archives have been fetched and hash-verified by the previous step.
           # Preserve the resolved version alongside the CI logs.
           test -s "$test_root/router-emulator-release.json"
@@ -646,13 +674,15 @@ jobs:
 
           python3 tools/ci/router-emulator-smoke.py \
             --emulator-dir "$test_root/Router-Emulator" \
-            --package "$PACKAGE" \
+            --package "$test_root/webui-candidate.${{ matrix.package_ext }}" \
             --baseline-package "$test_root/baseline.${{ matrix.package_ext }}" \
+            --baseline-release "$test_root/baseline-release.json" \
+            --hook-failure-package "$test_root/hook-failure.${{ matrix.package_ext }}" \
             --preset "$PRESET" \
             --openwrt-version "$OPENWRT_VERSION"
 
-      - name: Upload router-emulator smoke logs on failure
-        if: failure() && (github.event_name == 'push' || github.event_name == 'pull_request') && matrix.name == 'aarch64_cortex-a53' && (startsWith(matrix.openwrt_version, '24.10.') || startsWith(matrix.openwrt_version, '25.12.'))
+      - name: Upload router-emulator smoke evidence
+        if: always() && !cancelled() && (github.event_name == 'push' || github.event_name == 'pull_request') && matrix.name == 'aarch64_cortex-a53' && (startsWith(matrix.openwrt_version, '24.10.') || startsWith(matrix.openwrt_version, '25.12.'))
         uses: actions/upload-artifact@v6
         with:
           name: router-emulator-smoke-${{ matrix.openwrt_version }}-aarch64_cortex-a53
@@ -660,6 +690,10 @@ jobs:
             .build/router-emulator-smoke/Router-Emulator/work/*.log
             .build/router-emulator-smoke/Router-Emulator/work/logs/
             .build/router-emulator-smoke/router-emulator-release.json
+            .build/router-emulator-smoke/baseline-release.json
+            .build/router-emulator-smoke/hook-failure-package.json
+            .build/router-emulator-smoke/candidate/build-metadata.json
+            .build/router-emulator-smoke/candidate/build.log
           if-no-files-found: warn
           retention-days: 7
 

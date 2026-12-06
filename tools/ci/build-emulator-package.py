@@ -26,6 +26,26 @@ def sha256(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def collect_artifact(sdk, output, version, revision):
+    """Select this build's exact SDK version/revision and preserve its bytes.
+
+    apk-tools uses mt-c-VERSION-rREV.apk, unlike opkg's underscore/arch
+    basename. Use the project's release-style underscore name at the output
+    boundary so comparison and WebUI harnesses can consume either format.
+    """
+    artifacts = list((sdk / "bin").rglob(f"mt-c-{version}-r{revision}.apk"))
+    artifacts += list((sdk / "bin").rglob(f"mt-c_{version}-{revision}_*.ipk"))
+    artifacts = [artifact for artifact in artifacts if artifact.is_file()]
+    if len(artifacts) != 1:
+        raise ValueError(f"expected one built package for {version}-{revision}, found {artifacts}")
+    artifact = artifacts[0]
+    filename = (f"mt-c_{version}-{revision}_aarch64_cortex-a53.apk"
+                if artifact.suffix == ".apk" else artifact.name)
+    published = output / filename
+    shutil.copy2(artifact, published)
+    return artifact, published
+
+
 def source_hashes(source):
     root = source / "src/backend-c"
     return {str(p.relative_to(source)): sha256(p) for p in sorted(root.rglob("*"))
@@ -171,13 +191,12 @@ def main():
         run(["make", "defconfig"], sdk, log, env)
         unpacked, cached_archive = prepare_sources(sdk, archive, a.version, hashes, log, env)
         run(["make", "-j2", "package/mt-c/compile", "NO_DEPS=1", "V=s"], sdk, log, env)
-    artifacts = list((sdk / "bin").rglob("mt-c*.apk")) + list((sdk / "bin").rglob("mt-c*.ipk"))
-    if len(artifacts) != 1:
-        raise ValueError(f"expected one built package, found {artifacts}")
+    # A reused SDK may retain the normal CI package while building a separate
+    # numeric-version WebUI fixture. Select only this invocation's version.
+    artifact, published = collect_artifact(sdk, output, a.version, a.revision)
     binary = unpacked / ".pkgdir/mt-c/usr/bin/magitrickled"
-    shutil.copy2(artifacts[0], output / artifacts[0].name)
     shutil.copy2(binary, output / "magitrickled")
-    payload = packaged_binary(sdk, artifacts[0])
+    payload = packaged_binary(sdk, artifact)
     (output / "packaged-magitrickled").write_bytes(payload)
     elf = subprocess.check_output(["readelf", "-h", "-l", "-d", str(binary)], text=True)
     if "AArch64" not in elf or "/lib/ld-musl-aarch64.so.1" not in elf:
@@ -185,7 +204,7 @@ def main():
     (output / "readelf.txt").write_text(elf)
     metadata = dict(source_commit=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source, text=True).strip(),
                     source_sha256=hashes, sdk_unpacked_verified=True, backend_build_cleared=True, manifest_verified=bool(a.manifest),
-                    package=artifacts[0].name, package_sha256=sha256(artifacts[0]), binary_sha256=sha256(binary),
+                    package=published.name, sdk_package=artifact.name, package_sha256=sha256(artifact), binary_sha256=sha256(binary),
                     package_binary_sha256=hashlib.sha256(payload).hexdigest(),
                     sdk=str(sdk), version=a.version, revision=a.revision,
                     recipe_sha256=sha256(package / "Makefile"), source_archive_sha256=sha256(archive),
@@ -193,7 +212,7 @@ def main():
                     feeds_conf=(sdk / "feeds.conf").read_text(),
                     feed_commits={n:subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=sdk/"feeds"/n, text=True).strip() for n in ("base","packages","luci")})
     (output / "build-metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")
-    print(f"PASS: {artifacts[0].name}, AArch64 musl, unpacked sources verified")
+    print(f"PASS: {published.name}, AArch64 musl, unpacked sources verified")
 
 
 if __name__ == "__main__":

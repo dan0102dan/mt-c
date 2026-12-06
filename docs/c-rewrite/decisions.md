@@ -4027,6 +4027,10 @@ test. See `docs/webui-updates.md` and `compatibility-contract.md` §§2, 10.
 ## D-75 — Hand WebUI installs to the system package manager (2026-10-10)
 
 Status: **accepted, intentional simplification of D-74 at the user's request**.
+**2026-12-06 amendment:** D-97 supersedes the no-persisted-result and CLI-only
+diagnostic portions below with one bounded last result and administrative
+recovery in the existing daemon. The detached system installer remains.
+
 Remove the separately packaged `mt-c-updater`, not replace it with another daemon
 mode/copy. The existing `magitrickled` prepares and verifies the exact GitHub
 package on a cancellable background thread, leaving the DNS/HTTP loop responsive.
@@ -5114,3 +5118,77 @@ Keenetic variants. Each declared combination must produce an artifact;
 there are no expected no-package successes. Existing emulator gates are
 selected by release family rather than exact patch version, so updating a
 patch cannot silently disable installation/upgrade tests.
+
+## D-97 — Retain the last update result and keep administration after startup failure (2026-12-06)
+
+**Status: accepted at the user's request.** A package can replace the binary
+before configuration or routing initialization fails. Reporting only a new
+version, a reachable HTTP listener or a released lock can then hide the failed
+installation. This amends D-75's no-result/CLI-only diagnostic policy and extends
+D-91's administrative recovery to initial startup. It does not add another
+daemon, an updater binary, package backups, automatic rollback or update history.
+
+After metadata/download/checksum verification, the existing root-only update
+directory retains one attempt (`job_id`, tag and release ID). The detached
+system shell captures combined package-manager and service output through
+a draining pipeline, retaining only its last 8192 bytes. It records the package
+manager's failure code, or the restart code after successful installation, and
+publishes the output and completion before releasing the inherited lock. Package
+scripts and restarted daemons do not inherit that lock. Preparation and its
+errors remain in memory; recording a new verified handoff replaces the previous
+installation result. There is no growing log or multi-attempt journal.
+
+A package-manager failure can occur after a maintainer hook stopped the old
+daemon but before a new one starts. After a nonzero manager exit, the shell
+checks for `magitrickled`; only if it is absent does the shell attempt the normal
+init `start` once. A still-running daemon is left alone. This best-effort start
+is captured in the same bounded output, but neither its success nor its failure
+replaces the original manager exit code or installation-failed result. It is
+not a restart loop or a package rollback, and an unexecutable binary can still
+prevent recovery.
+
+The unchanged status route reports a live external installer as before. After
+the lock is released, a saved completion becomes `succeeded` or `failed`, with
+optional `exit_code` (0..255) and `output`. A recorded attempt without completion
+is `interrupted`; a free lock alone is never success. Reads are bounded, reject
+symlinks/special files and require root ownership with closed permissions.
+Invalid saved state returns an error. Malformed UTF-8 and terminal control bytes
+in the output tail are sanitized before JSON encoding. Older installers do not
+produce these records and still fall back to `idle` and client-side version
+verification, subject to the recovery failure below.
+
+If configuration loaded but normal runtime startup fails, the daemon tears down
+the partial graph and attempts the existing administrative runtime in the same
+process. It serves the static WebUI, authentication, General settings and update
+routes under the configured access policy. The missing application graph has no
+model routes or routing-readiness hook. General settings report the startup
+cause as a failed operation; unchanged settings can retry runtime creation after
+the underlying cause is fixed. Recovery does not invoke the model save function
+with a missing application. Initial failure does not rewrite the configuration.
+Keenetic init keeps returning nonzero when routing is unavailable while leaving
+the live recovery process accessible; the removed uptime retry loop stays removed.
+This supersedes the December 3 startup note's requirement for a separate process
+restart for every initial failure. Invalid configuration, an unexecutable binary
+or a listener that cannot bind can still require CLI recovery.
+
+An idle or successful update result is exposed as `failed` while the daemon is
+in administrative recovery, even without an attempt record from an older
+installer. The browser preserves explicit failure/interruption before checking
+the running version and never automatically repeats an uncertain POST. A new
+version by itself cannot override these failures. The three request fields are
+unchanged: the server permits an equal installed version only for the exact
+saved failed tag/release ID, or a saved successful result now in recovery.
+Interrupted/unrecorded attempts do not authorize an equal-version retry, and
+downgrades remain rejected. Every accepted retry revalidates the current GitHub
+release, exact platform asset and SHA-256. Ordinary package-manager semantics
+remain; retry does not force removal or promise to replace already-installed files.
+
+Process tests cover manager/restart failures, bounded output and retained results
+after the launching daemon dies, descriptor isolation and invalid result files.
+They also cover start after a failed manager stopped the daemon, preservation
+of that failure when start succeeds or fails, and no start/restart when a service
+process remains alive.
+Settings tests inject initial `MT_ERR_NOENT`, check authenticated administration
+and failure status without a saved attempt, then recover DNS/routing through an
+identical General PUT. These tests do not establish physical-router behavior or
+guarantee recovery from arbitrary package corruption or power loss.

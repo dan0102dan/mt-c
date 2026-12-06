@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Make an older mt-c package for the emulator's real package-upgrade test.
+"""Make disposable mt-c packages for real package-manager upgrade tests.
 
 The candidate is never modified. Its payload, dependencies, and lifecycle
 scripts are reused; only the package version and an inert ELF trailer change.
-The resulting package is a CI fixture, not a release artifact. APK creation
+The legacy baseline mode is retained for standalone comparison tests. The
+hook-failure mode preserves every payload byte and adds a pre-install hook
+which stops the service and fails. It must never be published. APK creation
 requires the SDK's host apk (with mkpkg) and root or fakeroot for file ownership.
 """
 
@@ -25,6 +27,20 @@ ELF_PATH = "usr/bin/magitrickled"
 ELF_TRAILER = b"\nmt-c upgrade-test baseline; not a release\n"
 IPK_VERSION = "0.0.0-0"
 APK_VERSION = "0.0.0-r0"
+HOOK_VERSION = "999.0.2"
+HOOK_MARKER = "MT_CI_UPGRADE_HOOK_FAILURE <script>window.mtciUnsafe=true</script>"
+HOOK_SCRIPT = ("#!/bin/sh\n"
+               "/etc/init.d/magitrickle stop\n"
+               "for attempt in $(seq 1 30); do\n"
+               "  pidof magitrickled >/dev/null || break\n"
+               "  sleep 1\n"
+               "done\n"
+               "if pidof magitrickled >/dev/null; then\n"
+               "  echo MT_CI_HOOK_DID_NOT_STOP_DAEMON >&2\n"
+               "  exit 6\n"
+               "fi\n"
+               f"printf '%s\\n' '{HOOK_MARKER}' >&2\n"
+               "exit 7\n").encode()
 
 
 class FixtureError(RuntimeError):
@@ -87,7 +103,7 @@ def ar_members(payload):
     return members
 
 
-def build_ipk(package, output):
+def build_ipk(package, output, hook_failure=False):
     original = package.read_bytes()
     is_ar = original.startswith(b"!<arch>\n")
     members = ar_members(original) if is_ar else tar_members(original)
@@ -106,7 +122,9 @@ def build_ipk(package, output):
     if len(binaries) != 1 or data[binaries[0]][1] is None:
         raise FixtureError(f"IPK must contain one regular {ELF_PATH}")
     index = binaries[0]
-    binary = mark_binary(data[index][1])
+    if not data[index][1].startswith(b"\x7fELF"):
+        raise FixtureError(f"{ELF_PATH} is not an ELF executable")
+    binary = data[index][1] if hook_failure else mark_binary(data[index][1])
     data[index] = (data[index][0], binary)
 
     control = tar_members(parts["control.tar.gz"])
@@ -117,12 +135,13 @@ def build_ipk(package, output):
             text = payload.decode("utf-8")
             if not re.search(r"^Package: mt-c$", text, re.MULTILINE):
                 raise FixtureError("upgrade fixture requires an mt-c package")
-            text, count = re.subn(r"^Version: .+$", f"Version: {IPK_VERSION}",
+            version = HOOK_VERSION + "-1" if hook_failure else IPK_VERSION
+            text, count = re.subn(r"^Version: .+$", f"Version: {version}",
                                   text, flags=re.MULTILINE)
             if count != 1:
                 raise FixtureError("IPK control must contain one Version field")
             text = re.sub(r"^Installed-Size: ([0-9]+)$",
-                          lambda match: f"Installed-Size: {int(match[1]) + len(ELF_TRAILER)}",
+                          lambda match: f"Installed-Size: {int(match[1]) + (0 if hook_failure else len(ELF_TRAILER))}",
                           text, flags=re.MULTILINE)
             control[i] = (member, text.encode("utf-8"))
             control_count += 1
@@ -134,7 +153,16 @@ def build_ipk(package, output):
                                          payload, flags=re.MULTILINE))
     if control_count != 1:
         raise FixtureError("IPK must contain one control file")
-    parts["data.tar.gz"] = write_tar(parts["data.tar.gz"], data)
+    if hook_failure:
+        control = [(member, body) for member, body in control
+                   if member_name(member.name) != "preinst"]
+        hook = tarfile.TarInfo("./preinst")
+        hook.mode = 0o755
+        hook.uid = hook.gid = 0
+        hook.uname = hook.gname = "root"
+        control.append((hook, HOOK_SCRIPT))
+    else:
+        parts["data.tar.gz"] = write_tar(parts["data.tar.gz"], data)
     parts["control.tar.gz"] = write_tar(parts["control.tar.gz"], control)
     if is_ar:
         result = bytearray(b"!<arch>\n")
@@ -156,15 +184,17 @@ def run_apk(apk_tool, *args):
                           stdout=subprocess.PIPE, text=True).stdout
 
 
-def build_apk(package, output, apk_tool, work):
+def build_apk(package, output, apk_tool, work, hook_failure=False):
     if os.geteuid() != 0:
         raise FixtureError("run APK fixture generation under root or fakeroot to preserve ownership")
     metadata = json.loads(run_apk(apk_tool, "adbdump", "--format", "json", package))
     info = metadata["info"]
     if info.get("name") != "mt-c":
         raise FixtureError("upgrade fixture requires an mt-c package")
-    if run_apk(apk_tool, "version", "-t", APK_VERSION, info["version"]).strip() != "<":
-        raise FixtureError("candidate APK version must be newer than the fixture")
+    version = HOOK_VERSION + "-r1" if hook_failure else APK_VERSION
+    direction = ">" if hook_failure else "<"
+    if run_apk(apk_tool, "version", "-t", version, info["version"]).strip() != direction:
+        raise FixtureError("candidate APK version is not ordered correctly against the fixture")
     unknown = set(metadata) - {"info", "paths", "scripts", "triggers", "replaces-priority"}
     if unknown:
         raise FixtureError(f"cannot preserve unknown APK metadata: {sorted(unknown)}")
@@ -174,7 +204,10 @@ def build_apk(package, output, apk_tool, work):
     binary = payload / ELF_PATH
     if binary.is_symlink() or not binary.is_file():
         raise FixtureError(f"APK must contain a regular {ELF_PATH}")
-    binary.write_bytes(mark_binary(binary.read_bytes()))
+    if not binary.read_bytes().startswith(b"\x7fELF"):
+        raise FixtureError(f"{ELF_PATH} is not an ELF executable")
+    if not hook_failure:
+        binary.write_bytes(mark_binary(binary.read_bytes()))
 
     command = ["mkpkg", "--files", payload, "--output", output]
     # mkpkg recomputes content hashes and sizes. All other info fields,
@@ -183,7 +216,7 @@ def build_apk(package, output, apk_tool, work):
         if key in ("hashes", "file-size", "installed-size"):
             continue
         if key == "version":
-            value = APK_VERSION
+            value = version
         elif isinstance(value, list):
             value = " ".join(value)
         command.extend(("--info", f"{key}:{value}"))
@@ -191,7 +224,14 @@ def build_apk(package, output, apk_tool, work):
         command.extend(("--info", f"replaces-priority:{metadata['replaces-priority']}"))
     scripts = work / "scripts"
     scripts.mkdir()
-    for number, (name, contents) in enumerate(metadata.get("scripts", {}).items()):
+    package_scripts = dict(metadata.get("scripts", {}))
+    if hook_failure:
+        # apk records a failed pre-upgrade script but continues unpacking and
+        # runs post-upgrade. Fail there too, so no normal package postinst can
+        # hide whether the updater itself restores the stopped daemon.
+        package_scripts.update({name: HOOK_SCRIPT.decode() for name in
+                                ("pre-install", "pre-upgrade", "post-install", "post-upgrade")})
+    for number, (name, contents) in enumerate(package_scripts.items()):
         script = scripts / str(number)
         script.write_text(contents, encoding="utf-8")
         command.extend(("--script", f"{name}:{script}"))
@@ -200,7 +240,7 @@ def build_apk(package, output, apk_tool, work):
     run_apk(apk_tool, *command)
 
 
-def build_fixture(package, output, apk_tool=None):
+def build_fixture(package, output, apk_tool=None, hook_failure=False):
     package = package.resolve()
     output = output.absolute()
     if package == output.resolve() or (output.exists() and package.samefile(output)):
@@ -217,9 +257,9 @@ def build_fixture(package, output, apk_tool=None):
         work = Path(temporary)
         result = work / output.name
         if package.suffix == ".ipk":
-            build_ipk(package, result)
+            build_ipk(package, result, hook_failure=hook_failure)
         else:
-            build_apk(package, result, apk_tool, work)
+            build_apk(package, result, apk_tool, work, hook_failure=hook_failure)
         result.replace(output)
 
 
@@ -228,9 +268,25 @@ def main():
     parser.add_argument("--package", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--apk-tool", type=Path)
+    parser.add_argument("--metadata", type=Path,
+                        help="write fixture provenance without including the disposable payload")
+    parser.add_argument("--hook-failure", action="store_true",
+                        help="preserve payload and create a newer package whose pre-install hook stops the daemon and fails")
     args = parser.parse_args()
     try:
-        build_fixture(args.package, args.output, args.apk_tool)
+        build_fixture(args.package, args.output, args.apk_tool, hook_failure=args.hook_failure)
+        if args.metadata:
+            metadata = dict(mode="hook-failure" if args.hook_failure else "legacy-baseline",
+                            input_package_sha256=hashlib.sha256(args.package.read_bytes()).hexdigest(),
+                            fixture_package_sha256=hashlib.sha256(args.output.read_bytes()).hexdigest(),
+                            fixture_package_bytes=args.output.stat().st_size,
+                            version=HOOK_VERSION if args.hook_failure else "0.0.0",
+                            payload_changed=not args.hook_failure)
+            if args.hook_failure:
+                metadata["hook_sha256"] = hashlib.sha256(HOOK_SCRIPT).hexdigest()
+                metadata["hook_error_marker"] = HOOK_MARKER
+            args.metadata.parent.mkdir(parents=True, exist_ok=True)
+            args.metadata.write_text(json.dumps(metadata, indent=2) + "\n")
     except (FixtureError, OSError, ValueError, KeyError, tarfile.TarError,
             subprocess.CalledProcessError) as error:
         print(f"FAIL: {error}", file=sys.stderr)
