@@ -302,7 +302,7 @@ test("the Discord hosts sample imports and copies all 24 distinct pairs", () => 
   assert.equal(parseHostGroupImport(text + "\n" + text).rules.length, 24);
 });
 
-test("bare pattern imports remain typed drafts; actual hosts lines always stay Domain", () => {
+test("bare imports remain typed drafts and explicit types also apply to hosts addresses", () => {
   assert.deepEqual(parseHostGroupImport("Example.org.,EXAMPLE.org\nother.org", "namespace"), {
     rules: [
       { type: "namespace", rule: "example.org", address: "", enable: true },
@@ -322,9 +322,10 @@ test("bare pattern imports remain typed drafts; actual hosts lines always stay D
     parseHostGroupImport(expressions.join("\n"), "regex").rules,
     expressions.map((rule) => ({ rule, type: "regex", address: "", enable: true })),
   );
-  assert.deepEqual(parseHostGroupImport("# hosts\n192.0.2.1 Example.org # hosts", "regex").rules, [
-    { type: "domain", rule: "example.org", address: "192.0.2.1", enable: true },
-  ]);
+  assert.deepEqual(
+    parseHostGroupImport("# hosts\n192.0.2.1 Example.org # hosts", "namespace").rules,
+    [{ type: "namespace", rule: "example.org", address: "192.0.2.1", enable: true }],
+  );
   assert.throws(
     () => parseHostGroupImport("good.org\n.bad.org", "namespace"),
     (error: unknown) => error instanceof HostsDataError && error.line === 2,

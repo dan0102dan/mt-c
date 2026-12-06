@@ -1,23 +1,8 @@
-import { HostsDataError, parseHostGroupImport, type HostRuleType } from "./hosts-data";
+import { RuleListParserSession, type RuleListRequest } from "../groups/rule-list-parser";
+import { parseHostRuleList } from "./hosts-rule-list-parser";
 
-export type HostImportRequest = {
-  text: string;
-  ruleType: HostRuleType;
-};
-export type HostImportResponse =
-  | { value: ReturnType<typeof parseHostGroupImport> }
-  | { error: string; line?: number };
+const session = new RuleListParserSession(undefined, parseHostRuleList);
 
-self.onmessage = (event: MessageEvent<HostImportRequest>) => {
-  const { text, ruleType } = event.data;
-  let result: HostImportResponse;
-  try {
-    result = { value: parseHostGroupImport(text, ruleType) };
-  } catch (error) {
-    result =
-      error instanceof HostsDataError
-        ? { error: error.message, line: error.line }
-        : { error: "Failed to import rules" };
-  }
-  self.postMessage(result);
+self.onmessage = (event: MessageEvent<RuleListRequest>) => {
+  self.postMessage(session.handle(event.data));
 };
