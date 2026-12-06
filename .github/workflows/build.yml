@@ -650,6 +650,9 @@ jobs:
           if [ '${{ matrix.package_ext }}' = apk ]; then
             # Same SDK host tool; preserve payload ownership without another
             # cross-build or any mutation of the successful update candidate.
+            # The relocated SDK wrapper needs this to find its own library
+            # and faked daemon; SDK make normally exports it for packaging.
+            STAGING_DIR_HOST="$SDK_DIR/staging_dir/host" \
             "$SDK_DIR/staging_dir/host/bin/fakeroot" python3 tools/ci/build-upgrade-fixture.py "${fixture_args[@]}" \
               --apk-tool "$SDK_DIR/staging_dir/host/bin/apk"
           else
