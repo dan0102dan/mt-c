@@ -98,13 +98,14 @@ static bool published(const cJSON *release) {
 const char *mt_update_resolve(const char *json, size_t len, bool preview,
                              const char *tag, uint64_t release_id, const char *suffix,
                              const char *installed, uint32_t installed_revision,
-                             mt_update_asset_t *out) {
+                             bool retry, mt_update_asset_t *out) {
     mt_update_version_t current, target;
     if (!out || !tag || !suffix || !mt_update_version_parse(installed, installed_revision, &current)) {
         return "Unknown installed version";
     }
     if (!mt_update_version_parse(tag, 1, &target) || target.development) { return "Invalid release tag"; }
-    if (mt_update_version_compare(&target, &current) <= 0) { return "No newer version"; }
+    int comparison = mt_update_version_compare(&target, &current);
+    if (comparison < 0 || (comparison == 0 && !retry)) { return "No newer version"; }
     if (!json || !len || len > MT_UPDATE_JSON_LIMIT || memchr(json, '\0', len)) { return "Invalid release metadata"; }
     cJSON *root = cJSON_ParseWithLength(json, len);
     if (!root) { return "Invalid release metadata"; }

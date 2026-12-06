@@ -5,6 +5,7 @@ import importlib.util
 import io
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -183,6 +184,115 @@ class PreparedSourceTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "escapes|disposable"):
                         self.prepare()
                 self.assertEqual(sentinel.read_bytes(), b"external source build")
+
+
+class SDKArtifactTests(unittest.TestCase):
+    def test_real_sdk_apk_basename_is_found_and_output_uses_release_style(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sdk, output = root / "sdk", root / "output"
+            packages = sdk / "bin/packages/aarch64_cortex-a53/base"
+            packages.mkdir(parents=True)
+            output.mkdir()
+            for name in ("mt-c-0.8.8_pre20261206120000-r1.apk", "mt-c-999.999.999-r2.apk",
+                         "mt-c-999.999.999-r1.apk"):
+                (packages / name).write_bytes(name.encode() + b"\x00unchanged SDK payload")
+            original, copied = package.collect_artifact(sdk, output, "999.999.999", "1")
+            self.assertEqual(original.name, "mt-c-999.999.999-r1.apk")
+            self.assertEqual(copied.name, "mt-c_999.999.999-1_aarch64_cortex-a53.apk")
+            self.assertEqual(copied.read_bytes(), original.read_bytes())
+            self.assertEqual(list(output.glob("mt-c_999.999.999-*.apk")), [copied])
+
+    def test_ipk_selection_ignores_previous_versions_and_revisions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sdk, output = root / "sdk", root / "output"
+            packages = sdk / "bin/packages/aarch64_cortex-a53/base"
+            packages.mkdir(parents=True)
+            output.mkdir()
+            for name in ("mt-c_0.8.8-1_aarch64_cortex-a53.ipk", "mt-c_999.999.999-2_aarch64_cortex-a53.ipk",
+                         "mt-c_999.999.999-1_aarch64_cortex-a53.ipk"):
+                (packages / name).write_bytes(name.encode())
+            original, copied = package.collect_artifact(sdk, output, "999.999.999", "1")
+            self.assertEqual(copied.name, "mt-c_999.999.999-1_aarch64_cortex-a53.ipk")
+            self.assertEqual(copied.read_bytes(), original.read_bytes())
+            with self.assertRaisesRegex(ValueError, "expected one built package"):
+                package.collect_artifact(sdk, output, "999.999.1000", "1")
+
+    def test_current_opkg_sdk_r_revision_is_selected_without_relaxing_identity(self):
+        # Observed in the real OpenWrt 24.10.8 SDK's ipkg-build output.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sdk, output = root / "sdk", root / "output"
+            packages = sdk / "bin/packages/aarch64_cortex-a53/base"
+            packages.mkdir(parents=True)
+            output.mkdir()
+            for name in ("mt-c_0.8.8-r1_aarch64_cortex-a53.ipk", "mt-c_999.999.999-r2_aarch64_cortex-a53.ipk",
+                         "mt-c_999.999.999-r1_aarch64_cortex-a53.ipk"):
+                (packages / name).write_bytes(name.encode())
+            original, copied = package.collect_artifact(sdk, output, "999.999.999", "1")
+            self.assertEqual(original.name, "mt-c_999.999.999-r1_aarch64_cortex-a53.ipk")
+            self.assertEqual(copied.read_bytes(), original.read_bytes())
+            self.assertEqual(list(output.glob("mt-c_999.999.999-*.ipk")), [copied])
+            # Both spellings for one identity are ambiguous, never a reason to
+            # arbitrarily select an archive from a reused SDK.
+            (packages / "mt-c_999.999.999-1_aarch64_cortex-a53.ipk").write_bytes(b"other package")
+            with self.assertRaisesRegex(ValueError, "expected one built package"):
+                package.collect_artifact(sdk, output, "999.999.999", "1")
+
+
+class SDKVersionTests(unittest.TestCase):
+    def test_package_identity_accepts_major_release_and_high_test_version(self):
+        for identity in ("0.8.8", "1.0.0", "999.999.999", "0.8.8_pre20261206120000"):
+            with self.subTest(identity=identity):
+                self.assertEqual(package.version_makefile(identity, "1"),
+                                 f"MAGITRICKLE_VERSION:={identity}\nMAGITRICKLE_RELEASE:=1\n")
+        for identity, revision in (("999;echo bad", "1"), ("999.999.999", "1\nEXTRA:=1")):
+            with self.subTest(identity=identity, revision=revision), self.assertRaises(ValueError):
+                package.version_makefile(identity, revision)
+
+    def test_real_sdk_recipe_does_not_override_configuration_version(self):
+        # Exercise the real recipe's nested make invocation. The same fixed
+        # YAML format must be used for ordinary, major and synthetic releases.
+        with tempfile.TemporaryDirectory() as directory:
+            sdk = Path(directory)
+            (sdk / "rules.mk").write_text(
+                "INCLUDE_DIR:=$(CURDIR)\nBUILD_DIR:=$(CURDIR)/build\n"
+                "STAGING_DIR:=$(CURDIR)/staging\nPKGARCH:=aarch64_cortex-a53\n"
+                "TARGET_CFLAGS:=-Os -fno-common\nTARGET_LDFLAGS:=-Wl,--gc-sections\n")
+            (sdk / "package.mk").write_text("")
+            recipe = (SCRIPT.parent / "openwrt-package/Makefile").read_text()
+            (sdk / "Makefile").write_text(recipe + "\nfixture-compile:\n\t$(Build/Compile)\n")
+            for identity in ("0.8.8", "1.0.0", "999.999.999", "0.8.8_pre20261206120000"):
+                with self.subTest(identity=identity):
+                    (sdk / "version.mk").write_text(package.version_makefile(identity, "1"))
+                    backend = sdk / f"build/mt-c-{identity}/src/backend-c"
+                    backend.mkdir(parents=True, exist_ok=True)
+                    (backend / "Makefile").write_text(
+                        "all:\n\t@printf '%s\\n' '$(MT_VERSION)' '$(origin MT_CONFIG_VERSION)' "
+                        "'$(CFLAGS_EXTRA)' '$(LDFLAGS_EXTRA)' > observed\n")
+                    result = subprocess.run(["make", "-s", "fixture-compile", f"TOPDIR={sdk}"],
+                                            cwd=sdk, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertEqual((backend / "observed").read_text().splitlines(),
+                                     [identity, "undefined", "-Os -fno-common", "-Wl,--gc-sections"])
+
+    def test_compiled_configuration_version_is_independent_of_application_identity(self):
+        # Compile the actual production header, including the dev default.
+        include = SCRIPT.parents[2] / "src/backend-c/include"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, binary = root / "version.c", root / "version"
+            source.write_text('#include <stdio.h>\n#include "magitrickle/version.h"\n'
+                              'int main(void) { puts(MT_VERSION); puts(MT_CONFIG_VERSION); }\n')
+            for identity in (None, "0.8.7.6", "1.0.0", "999.999.999"):
+                with self.subTest(identity=identity):
+                    command = ["cc", "-std=c11", "-Wall", "-Werror", "-I", str(include)]
+                    if identity is not None:
+                        command.append(f'-DMT_VERSION="{identity}"')
+                    subprocess.run([*command, str(source), "-o", str(binary)], check=True)
+                    self.assertEqual(subprocess.check_output([str(binary)], text=True).splitlines(),
+                                     [identity or "unattached", "0.8.8"])
 
 
 class HostBuildCleanupTests(unittest.TestCase):

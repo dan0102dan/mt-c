@@ -547,7 +547,7 @@ static_analysis_cppcheck:
 clean:
 	rm -rf build
 
-# Do not retain stale installed-version/target metadata on incremental rebuilds.
+# Do not retain stale installed-version or target metadata.
 .PHONY: update-build-info-force
 $(BUILDDIR)/.update-build-info: update-build-info-force
 	@mkdir -p $(dir $@)

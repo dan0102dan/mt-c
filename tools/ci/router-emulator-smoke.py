@@ -4,7 +4,8 @@
 The emulator and its prepared flash folder are supplied by the calling CI job.
 This is a guest integration test, not a host binary/package extraction test:
 OpenWrt boots from flash and executes the real package manager, procd service,
-and HTTP API. Only Python's standard library is needed on the CI host.
+and HTTP API. Orchestration uses Python's standard library; the real WebUI mode
+also needs host OpenSSL, Bun and Playwright, without adding router dependencies.
 """
 
 import argparse
@@ -22,12 +23,16 @@ import time
 import urllib.error
 import urllib.request
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from router_emulator_updates import GitHubFixture, TEST_VERSION, UpdateTestError
+
 
 BOOT_TIMEOUT = 720
 COMMAND_TIMEOUT = 180
 API_HOST_PORT = 18881
 ROUTING_SCRIPT = Path(__file__).with_name("router-emulator-routing.sh")
 DHCP_SCRIPT = Path(__file__).with_name("router-emulator-dhcp.sh")
+RECOVERY_SCRIPT = Path(__file__).with_name("router-emulator-update-recovery.sh")
 
 
 class SmokeFailure(RuntimeError):
@@ -47,6 +52,8 @@ def serve_package(package, baseline_package=None):
                 payload = ROUTING_SCRIPT
             elif self.path == "/dhcp.sh":
                 payload = DHCP_SCRIPT
+            elif self.path == "/update-recovery.sh":
+                payload = RECOVERY_SCRIPT
             else:
                 self.send_error(404)
                 return
@@ -318,7 +325,143 @@ def check_upgraded_service(serial):
     print("PASS: in-place package upgrade replaced the running executable and preserved the conffile", flush=True)
 
 
-def run_test(emulator, package, preset, log_dir, openwrt_version, baseline_package=None):
+def router_api(path, data=None):
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{API_HOST_PORT}/api/v1/" + path,
+        data=json.dumps(data).encode() if data is not None else None,
+        headers={"Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return json.load(response)
+
+
+def preserve_upgrade_config(log_dir, expected=None):
+    """Round-trip a real old-version group through the normal update save path."""
+    group_id = "c1c0ffee"
+    if expected is None:
+        router_api("groups", dict(id=group_id, name="CI preserved before WebUI upgrade",
+                                  interface="br-lan", enable=False, priority=321,
+                                  rules=[dict(name="CI preserved domain", type="domain",
+                                              rule="upgrade.mtci.test", enable=True)]))
+    groups = router_api("groups?with_rules=true")["groups"]
+    actual = next((group for group in groups if group.get("id") == group_id), None)
+    if actual is None:
+        raise SmokeFailure("real baseline configuration group disappeared")
+    if expected is not None and actual != expected:
+        raise SmokeFailure(f"configuration changed during WebUI update: {actual!r} != {expected!r}")
+    (log_dir / ("upgrade-config-before.json" if expected is None else "upgrade-config-after.json")).write_text(
+        json.dumps(actual, ensure_ascii=False, indent=2) + "\n")
+    return actual
+
+
+def record_daemon_evidence(serial, phase, log_dir):
+    """Record the executable actually running inside the guest, including size."""
+    serial.run(
+        'set -- $(pidof magitrickled); test "$#" -eq 1 && '
+        "printf 'MTCI_DAEMON_RECORD pid=%s bytes=%s sha256=%s\\n' \"$1\" "
+        '"$(wc -c < /proc/$1/exe)" "$(sha256sum /proc/$1/exe | cut -d\' \' -f1)"'
+    )
+    match = re.search(rb"(?:^|\n)MTCI_DAEMON_RECORD pid=([0-9]+) bytes=\s*([0-9]+) sha256=([0-9a-f]{64})\r?\n",
+                      serial.recent)
+    if not match:
+        raise SmokeFailure("guest did not provide an unambiguous daemon PID/size/SHA-256 record")
+    record = dict(phase=phase, pid=int(match[1]), bytes=int(match[2]), sha256=match[3].decode())
+    evidence = log_dir / "daemon-size.json"
+    entries = json.loads(evidence.read_text()) if evidence.exists() else []
+    entries.append(record)
+    evidence.write_text(json.dumps(entries, indent=2) + "\n")
+    return record
+
+
+def check_update_package_cleanup(serial, phase, log_dir):
+    """Observe guest downloads without deleting anything on the updater's behalf."""
+    command = ('for mtci_path in /tmp/mt-c-update-*; do '
+               'if test -e "$mtci_path" || test -L "$mtci_path"; then '
+               "printf 'MTCI_UPDATE_LEFTOVER %s\\n' \"$mtci_path\"; fi; done; "
+               "printf 'MTCI_UPDATE_CLEANUP_DONE\\n'")
+    # A restarted daemon can answer before the detached installer exits. Give
+    # its EXIT trap a bounded chance to finish before recording a real leak.
+    deadline = time.monotonic() + 10
+    while True:
+        serial.run(command, timeout=20)
+        if not re.search(rb"(?:^|\n)MTCI_UPDATE_CLEANUP_DONE\r?\n", serial.recent):
+            raise SmokeFailure("guest did not confirm the update download directory scan")
+        leftovers = [path.decode() for path in re.findall(
+            rb"^MTCI_UPDATE_LEFTOVER ([^\r\n]+)\r?$", serial.recent, re.MULTILINE)]
+        if not leftovers or time.monotonic() >= deadline:
+            break
+        time.sleep(0.2)
+    record = dict(phase=phase, leftovers=leftovers)
+    evidence = log_dir / "update-package-cleanup.json"
+    entries = json.loads(evidence.read_text()) if evidence.exists() else []
+    entries.append(record)
+    evidence.write_text(json.dumps(entries, indent=2) + "\n")
+    if leftovers:
+        raise SmokeFailure(f"update left downloaded packages or directories after {phase}: {leftovers}")
+    print(f"PASS: no /tmp/mt-c-update-* remains after {phase}", flush=True)
+
+
+def run_webui_upgrade(serial, package, baseline_release, log_dir, browser_script,
+                      hook_failure_package=None):
+    if hook_failure_package is None:
+        raise SmokeFailure("real WebUI update test requires a package with a failing pre-install hook")
+    release = json.loads(baseline_release.read_text())
+    info = router_api("system/update")
+    if info.get("installed_version") != release["version"] or info.get("installed_revision") != release["revision"]:
+        raise SmokeFailure("running baseline identity differs from the verified published release")
+    if info.get("asset_suffix") != release["suffix"] or not info.get("can_install"):
+        raise SmokeFailure("real baseline cannot update this exact firmware/architecture")
+    preserved = preserve_upgrade_config(log_dir)
+    record_upgrade_baseline(serial)
+    record_daemon_evidence(serial, "published-baseline", log_dir)
+    before_hook = {}
+
+    def record_before_hook():
+        # Called only when the browser has completed the success and invalid
+        # archive cases. No harness restart may hide a dead daemon afterwards.
+        check_upgraded_service(serial)
+        preserve_upgrade_config(log_dir, preserved)
+        before_hook.update(record_daemon_evidence(serial, "current-before-hook-failure", log_dir))
+
+    fixture = GitHubFixture(package, release["suffix"], log_dir.parent / "update-fixture",
+                            hook_failure_package, before_hook_failure=record_before_hook,
+                            before_scenario_change=lambda previous, _next: check_update_package_cleanup(
+                                serial, previous, log_dir))
+    # Test CA and host mapping exist only in the disposable guest. The browser
+    # overrides only GitHub discovery; every router API and package operation is real.
+    with fixture.serve():
+        try:
+            fixture.configure_guest(serial)
+            command = ["bun", str(browser_script), "--router-url", f"http://127.0.0.1:{API_HOST_PORT}",
+                       "--fixture-url", f"http://127.0.0.1:{fixture.control_port}",
+                       "--output-dir", str(log_dir / "webui-update")]
+            with (log_dir / "webui-update-driver.log").open("w") as log:
+                subprocess.run(command, cwd=browser_script.parents[2], stdout=log,
+                               stderr=subprocess.STDOUT, timeout=900, check=True)
+            fixture.require_backend_downloads()
+            check_update_package_cleanup(serial, "hook-failure", log_dir)
+        finally:
+            fixture.restore_guest(serial)
+            (log_dir / "update-fixture-requests.json").write_text(json.dumps(fixture.events, indent=2) + "\n")
+    check_upgraded_service(serial)
+    preserve_upgrade_config(log_dir, preserved)
+    # The actual file must use the same canonical writer version as a normal
+    # release, not the synthetic application version.
+    serial.run("grep -Fx 'configVersion: 0.8.8' /etc/magitrickle/state/config.yaml")
+    if not before_hook:
+        raise SmokeFailure("browser did not exercise the failing package lifecycle hook")
+    recovered = record_daemon_evidence(serial, "current-after-hook-failure", log_dir)
+    if recovered["pid"] == before_hook["pid"] or recovered["sha256"] != before_hook["sha256"]:
+        raise SmokeFailure("failed package hook did not restore the same executable in a new daemon process")
+    serial.run(f"test ! -e /proc/{before_hook['pid']}/exe")
+    info = router_api("system/update")
+    if info.get("installed_version") != TEST_VERSION or info.get("installed_revision") != 1:
+        raise SmokeFailure("failed update replaced the working candidate version")
+    print("PASS: published release -> current SDK build via real WebUI; invalid archive and stopped-daemon hook failures are visible", flush=True)
+
+
+def run_test(emulator, package, preset, log_dir, openwrt_version, baseline_package=None,
+             baseline_release=None, browser_script=None, hook_failure_package=None):
     manager = "opkg" if package.suffix == ".ipk" else "apk"
     guest_package = f"/tmp/mt-c-ci{package.suffix}"
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -355,27 +498,50 @@ def run_test(emulator, package, preset, log_dir, openwrt_version, baseline_packa
             # Fresh flash has no battery-backed RTC. Set and verify UTC only
             # after boot readiness, before any TLS-protected feed access.
             set_guest_clock(serial)
-            download_package(serial, package, guest_package, http_port, f"mt-c{package.suffix}")
+            if baseline_release is None:
+                download_package(serial, package, guest_package, http_port, f"mt-c{package.suffix}")
             run_package_command(serial, f"{manager} update", timeout=180)
             if baseline_package is not None:
+                if baseline_release is not None:
+                    serial.run("! command -v iptables-save && ! command -v iptables-restore")
                 guest_baseline = f"/tmp/mt-c-baseline{package.suffix}"
                 download_package(serial, baseline_package, guest_baseline, http_port,
                                  f"mt-c-baseline{package.suffix}")
                 install_package(serial, manager, guest_baseline)
                 check_running_service(serial)
-                record_upgrade_baseline(serial)
-            install_package(serial, manager, guest_package)
+                if baseline_release is None:
+                    record_upgrade_baseline(serial)
+            install = "opkg install" if manager == "opkg" else "apk add"
+            if baseline_release is not None:
+                # Prove the package manager supplied the declared firewall
+                # commands before any unrelated traffic-test tool is installed.
+                serial.run("(for tool in iptables-save iptables-restore ip6tables-save ip6tables-restore; "
+                           "do command -v \"$tool\" || exit 1; done)")
+                # A failed apk script may commit its package DB entry. Install
+                # traffic-test tooling first, so later checks need no package
+                # transaction to repair or mask the intentional failure.
+                run_package_command(serial, f"{install} ip-full kmod-veth ipset uhttpd curl ca-bundle", timeout=240)
+            if baseline_release is not None:
+                run_webui_upgrade(serial, package, baseline_release, log_dir, browser_script,
+                                  hook_failure_package)
+            else:
+                install_package(serial, manager, guest_package)
             serial.run("test -x /usr/bin/magitrickled && test -x /etc/init.d/magitrickle")
             serial.run("grep -A 3 '^  link:' /etc/magitrickle/state/config.yaml | grep -q 'br-lan'")
-            if baseline_package is not None:
+            if baseline_package is not None and baseline_release is None:
                 check_upgraded_service(serial)
-            else:
+            elif baseline_release is None:
                 check_running_service(serial)
             print(f"PASS: {package.suffix[1:].upper()} installed via {manager}, procd service running, HTTP API responding", flush=True)
             # The forwarding test requires isolated client/server network
             # namespaces, and fails rather than degrading to a rule-only test.
-            install = "opkg install" if manager == "opkg" else "apk add"
-            run_package_command(serial, f"{install} ip-full kmod-veth ipset uhttpd curl", timeout=240)
+            if baseline_release is None:
+                run_package_command(serial, f"{install} ip-full kmod-veth ipset uhttpd curl", timeout=240)
+            if baseline_release is not None:
+                serial.run(f"wget -T 30 -O /tmp/mtci-update-recovery.sh http://10.0.2.2:{http_port}/update-recovery.sh", timeout=60)
+                serial.run("sh /tmp/mtci-update-recovery.sh", timeout=270, show_output=True)
+                check_running_service(serial)
+                print("PASS: missing iptables command preserves administrative HTTP and update access", flush=True)
             # Exercise discovery against a real dnsmasq lease and the exact
             # SSE/JSON interfaces used by the journal, before changing fw4.
             serial.run(f"wget -T 30 -O /tmp/mtci-dhcp.sh http://10.0.2.2:{http_port}/dhcp.sh", timeout=60)
@@ -413,6 +579,8 @@ def run_test(emulator, package, preset, log_dir, openwrt_version, baseline_packa
                     "pidof magitrickled || true",
                     "cat /tmp/mtci-routing.log 2>/dev/null || true",
                     "cat /tmp/mtci-dhcp.log 2>/dev/null || true",
+                    "cat /etc/magitrickle/state/update/result 2>/dev/null || true",
+                    "cat /etc/magitrickle/state/update/output 2>/dev/null || true",
                 ):
                     try:
                         serial.run(diagnostic, timeout=15, check=False, show_output=True)
@@ -431,7 +599,13 @@ def main():
     parser.add_argument("--emulator-dir", type=Path, required=True)
     parser.add_argument("--package", type=Path, required=True)
     parser.add_argument("--baseline-package", type=Path,
-                        help="lower-version fixture to install before upgrading to --package")
+                        help="previous package to install before upgrading to --package")
+    parser.add_argument("--baseline-release", type=Path,
+                        help="verified GitHub baseline metadata; use the real WebUI update path")
+    parser.add_argument("--hook-failure-package", type=Path,
+                        help="valid newer package whose pre-install hook stops the daemon and fails")
+    parser.add_argument("--browser-script", type=Path,
+                        default=Path(__file__).resolve().parents[2] / "src/frontend/tests/emulator/router-update.ts")
     parser.add_argument("--preset", default="cudy-wr3000p-v1")
     parser.add_argument("--openwrt-version", required=True)
     args = parser.parse_args()
@@ -445,11 +619,24 @@ def main():
     baseline = args.baseline_package.resolve() if args.baseline_package else None
     if baseline is not None and (not baseline.is_file() or baseline.suffix != expected_suffix or baseline == package):
         parser.error("--baseline-package must be a separate existing package of the same format")
+    release = args.baseline_release.resolve() if args.baseline_release else None
+    hook_failure = args.hook_failure_package.resolve() if args.hook_failure_package else None
+    browser_script = args.browser_script.resolve()
+    if release is not None and (baseline is None or not release.is_file() or not browser_script.is_file()):
+        parser.error("WebUI upgrade requires --baseline-package, --baseline-release and an existing browser script")
+    if release is not None:
+        if (hook_failure is None or not hook_failure.is_file() or hook_failure.suffix != expected_suffix or
+                hook_failure in (package, baseline)):
+            parser.error("WebUI upgrade requires a separate valid --hook-failure-package of the same format")
+        metadata = json.loads(release.read_text())
+        if hashlib.sha256(baseline.read_bytes()).hexdigest() != metadata.get("sha256"):
+            parser.error("baseline package SHA-256 differs from verified GitHub metadata")
     if not (emulator / "emulator.sh").is_file():
         parser.error("--emulator-dir does not contain emulator.sh")
     try:
-        run_test(emulator, package, args.preset, emulator / "work" / "logs", args.openwrt_version, baseline)
-    except (SmokeFailure, OSError, subprocess.SubprocessError) as error:
+        run_test(emulator, package, args.preset, emulator / "work" / "logs", args.openwrt_version,
+                 baseline, release, browser_script, hook_failure)
+    except (SmokeFailure, UpdateTestError, OSError, ValueError, subprocess.SubprocessError) as error:
         print(f"FAIL: {error}", file=sys.stderr, flush=True)
         return 1
     return 0

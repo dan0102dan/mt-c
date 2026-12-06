@@ -17,6 +17,7 @@ Source: `config/config.go`, `config/app.go`, `config.go`
 |---|---|---|---|
 | File location | `<AppStateDir>/config.yaml` (platform table in `constant/path_*.go`) | Gap | IT |
 | configVersion gate | must have prefix `0.` else load fails (`ErrConfigUnsupportedVersion`); missing file = OK (defaults) | Gap | DIFF |
+| Saved configVersion (D-99, supersedes D-98) | every build writes the fixed YAML format version `MT_CONFIG_VERSION` (`0.8.8`), independent of application/package version. Existing `0.*` files remain supported; the load gate and fields are unchanged | YAML roundtrip/rejection, production HTTP/settings save tests, real emulator upgrade/restart | UT+CT |
 | Overlay semantics | every present `app.*` scalar overrides the default; absent = keep default (pointer fields) | Gap | DIFF |
 | Defaults | DNS host `[::]:3553`, upstream `127.0.0.1:53`, remap53/fakePTR/dropAAAA all **enabled** (disable-flags false), maxIdleConns 10, maxConcurrent 100, timeout 5000 ms, HTTP `[::]:8080` enabled, auth disabled, skin `default`, chainPrefix `MT_`, ipset prefix `mt_`, additionalTTL 1 h, IPv4+IPv6 enabled, startMarkTableIndex 0x4D616769, link `[br0]`, showAllInterfaces false, logLevel info | Gap | DIFF |
 | Duration parsing | yaml v2 accepts Go duration strings (`5s`, `1h0m0s`) and bare integers = **nanoseconds**; legacy normalization: dnsProxy.timeout < 1 ms ⇒ treat as ms; additionalTTL < 1 s ⇒ treat as s (empirically verified) | Gap | DIFF |
@@ -76,24 +77,39 @@ Routes (all under `/api/v1`):
 | GET /system/settings (D-91) | 200 typed `settings`, app-only `revision`, and nullable last `operation` with ID/state/target revision. Uses the current configuration projection; authenticated and not cached. |
 | POST /system/settings/preview (D-92) | JSON `{settings, revision}`; 200 `{dns_restart_required: boolean}` uses the current runtime and normalized changed values. Authenticated, not cached; no writes, operation reservation or DNS resolution. 400 invalid, 409 stale/busy, 500 preparation failure, 503 unavailable. |
 | PUT /system/settings (D-91, D-92) | JSON `{settings, revision, allow_dns_restart?}` for the allowed app fields, including the optional NFQUEUE additions. 202 applies live or recreates the runtime after acknowledgement; 200 unchanged and already active; 400 invalid, 409 stale/busy/restart-not-allowed, 500 preparation failure, 503 unavailable. Optional `allow_dns_restart` defaults to true for older clients; false forbids silent escalation after preview. Completion requires succeeded operation and target revision; startup/write failure preserves or restores previous settings, with rollback failure distinct. |
-| POST /system/hooks/netfilterd (D-95) | Optional `action` is `notify` (default) or `status`; unknown/non-string actions → 400 without queuing work. Legacy body `{"type","table"}` and explicit `notify` retain iptables re-commit and a 200 acknowledgement: Keenetic queues the rebuild; other platforms keep the synchronous path. `{"action":"status"}` only reads local runtime state: empty, uncached 204 after successful current routing application, 503 while pending/failed. Keenetic enabled policies require an initial validated RCI resolution, preserving D-94 disabled/absent/unmarked semantics. Independent of optional DNS history. Absent in settings-only recovery; normal TCP authentication applies. |
+| POST /system/hooks/netfilterd (D-95) | Optional `action` is `notify` (default) or `status`; unknown/non-string actions → 400 without queuing work. Legacy body `{"type","table"}` and explicit `notify` retain iptables re-commit and a 200 acknowledgement: Keenetic queues the rebuild; other platforms keep the synchronous path. `{"action":"status"}` only reads local runtime state: empty, uncached 204 after successful current routing application, 503 while pending/failed. Keenetic enabled policies require an initial validated RCI resolution, preserving D-94 disabled/absent/unmarked semantics. Independent of optional DNS history. Absent in administrative recovery; normal TCP authentication applies. |
 | **GET /system/update (D-74)** | **200** `{"installed_version":string,"installed_revision":positive_integer,"asset_suffix":string,"can_install":bool,"reason":string}`; purely local, no GitHub request; capability failures are described in `reason`, allocation failure → **500** |
-| **GET /system/update/status (D-74)** | **200** volatile preparation/job JSON (D-75); `idle` with no active job, or `installing, external:true` without job ID while a detached system installer holds the lock after restart; lock access/allocation failure → **500** |
-| **POST /system/update/install (D-74)** | JSON `{"tag":string,"release_id":positive_safe_integer,"preview":bool}` (exact fields); accepted → **202** `{"job_id":"<32 hex>","stage":"queued"}`; invalid/non-newer/cross-site/wrong content type → **400**, unavailable privileged installer or target → **403**, active update → **409**, preparation failure → **500** |
+| **GET /system/update/status (D-74, D-97)** | **200** volatile preparation/job JSON or the last saved installation result; `installing, external:true` without job ID while a detached system installer holds the lock after restart. Terminal stages are `succeeded`, `failed`, `interrupted`; optional `exit_code` and bounded `output`. No attempt → `idle`, except administrative recovery reports `failed`. Unsafe/unreadable lock or result, invalid saved state, allocation failure → **500** |
+| **POST /system/update/install (D-74, D-97)** | JSON `{"tag":string,"release_id":positive_safe_integer,"preview":bool}` (exact fields); accepted → **202** `{"job_id":"<32 hex>","stage":"queued"}`. Equal installed version allowed only for the exact saved failed release (including a saved success in administrative recovery); no request-side retry override. Invalid/non-newer/cross-site/wrong content type → **400**, unavailable privileged installer or target → **403**, active update → **409**, preparation failure → **500** |
 
 D-74 routes are an **intentional additive C-only contract**, absent from the
 historical Go parity surface. Both new GET responses have
-`Cache-Control: no-store`. D-75 supersedes durable job status: non-idle preparation
-includes `job_id`, `tag`, `target_version`, `target_revision` and optional transient
-`error`. A restarted daemon may return `{"stage":"installing","external":true}`
-without an ID; otherwise a free lock yields `idle`, not an inferred outcome.
-No update result/log is persisted. D-78 removes the update-only root JWT gate:
+`Cache-Control: no-store`. Preparation remains volatile and includes `job_id`,
+`tag`, `target_version`, `target_revision` and optional `error`. D-97 amends D-75
+to retain only the last installation attempt/result across daemon restarts.
+A restarted daemon may return `{"stage":"installing","external":true}` without
+an ID while the shell holds the lock. Once released, the saved attempt provides
+the job/target fields and `succeeded`, `failed`, or `interrupted` when completion
+is missing. A terminal response may include `exit_code` (0..255) and `output`
+(last 8192 bytes of combined package-manager/service output, sanitized as UTF-8).
+Older installers without a record yield `idle`, not an inferred outcome.
+Administrative recovery overrides `idle`/`succeeded` with `failed`, including
+when the newly running version matches the target. D-78 removes the update-only root JWT gate:
 ordinary WebUI authentication still applies to HTTP requests when enabled,
 and the update handler does not require any particular account name.
 202 acknowledges queued preparation, not an executed/successful package command.
-The browser confirms the running version/revision after the system installer exits
-and never automatically retries an uncertain POST. Errors remain
-`{"error":"..."}`. See D-74/D-75 and `docs/webui-updates.md`.
+The browser confirms the running version/revision after the system installer exits,
+preserves explicit failure/interruption, and never automatically retries an
+uncertain POST. Errors remain `{"error":"..."}`. See D-74/D-75/D-97 and
+`docs/webui-updates.md`.
+
+D-97 also reuses D-91's administrative runtime after initial startup failure:
+after partial cleanup, the same process attempts to serve static WebUI,
+authentication, General settings and update routes with the configured TCP
+access policy. Model routes and routing readiness are absent. The startup cause
+is exposed as a failed settings operation; an identical General PUT can retry
+runtime creation after the cause is resolved. Configuration parse, executable
+load or unavailable listener failures cannot promise a reachable WebUI.
 
 Details to freeze exactly (from code):
 
@@ -373,9 +389,16 @@ Source: root Makefile, `files/**`, CI workflow.
 - D-75 removes the D-74 helper binary. The daemon prepares/validates the package;
   a detached system shell runs `opkg`/`apk`, restarts the standard service and
   cleans its temporary download. No second `magitrickled` is started. A lock
-  serializes transactions; no application-owned status/log/backup is persisted.
+  serializes transactions. D-97 retains only the last attempt, completion and
+  8192-byte output tail in the existing root-only update directory; there is no
+  multi-attempt history, full install log or package backup.
   System privileges, exact package selection, HTTPS and SHA-256 remain required; D-78 supersedes the root-user JWT check.
-  Conffile preservation remains; rollback is not promised. Test real devices.
+  If a failed manager already stopped the daemon, the shell attempts the standard
+  service `start` once; a running daemon is left alone and the original manager
+  failure stays the result. Conffile preservation remains; rollback is not promised. Startup failures may
+  leave the same daemon serving administrative recovery. Keenetic init still
+  reports routing-readiness failure and leaves that live process available.
+  Test real devices.
 - Deps (must stay valid for the C build): Entware `libc, iptables`
   (+socat `_kn`); OpenWrt `libc, iptables-nft, iptables-mod-conntrack-extra,
   kmod-ipt-nat, kmod-ipt-ipset, ip6tables-nft`.

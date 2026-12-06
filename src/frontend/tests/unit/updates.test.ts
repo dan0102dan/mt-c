@@ -14,6 +14,7 @@ import {
   ReleaseClient,
   type BuildInfo,
   type Release,
+  type UpdateStatus,
 } from "../../src/modules/updates/releases.ts";
 
 const info: BuildInfo = {
@@ -131,7 +132,81 @@ test("runtime responses are validated, not merely cast", () => {
   assert.equal(parseStatus({ stage: "installing", external: true }).external, true);
   assert.throws(() => parseStatus({ stage: "queued", external: true }));
   assert.equal(parseStatus({ stage: "queued", job_id: "a".repeat(32) }).stage, "queued");
+  const recovery = { stage: "failed", error: "Service is running in recovery mode" };
+  assert.equal(parseStatus(recovery).error, recovery.error);
+  assert.equal(parseStatus(recovery).job_id, undefined);
+  assert.throws(() => parseStatus({ stage: "failed", error: "Package installation failed" }));
+  assert.throws(() => parseStatus({ ...recovery, job_id: "" }));
+  assert.throws(() => parseStatus({ ...recovery, stage: "interrupted" }));
   assert.throws(() => parseRelease({ ...release(), assets: null }));
+});
+
+test("terminal diagnostics preserve raw text and validate byte and exit-code limits", () => {
+  const status = {
+    stage: "failed",
+    job_id: "a".repeat(32),
+    error: "Package installation failed",
+    output: 'opkg: <img src="x" onerror="alert(1)">\nНе найден пакет iptables\n',
+    exit_code: 255,
+  };
+  assert.equal(parseStatus(status).output, status.output);
+  assert.equal(parseStatus(status).exit_code, 255);
+  assert.equal(parseStatus({ ...status, exit_code: 0 }).exit_code, 0);
+  for (const exit_code of [-1, 256, 1.5, "1", null, NaN, Infinity]) {
+    assert.equal(parseStatus({ ...status, exit_code }).exit_code, undefined);
+  }
+  for (const output of [42, null, "x".repeat(8193), "я".repeat(4097)]) {
+    assert.equal(parseStatus({ ...status, output }).output, undefined);
+  }
+  assert.equal(parseStatus({ ...status, output: "я".repeat(4096) }).output?.length, 4096);
+  assert.equal(parseStatus({ ...status, output: "x".repeat(8192) }).output?.length, 8192);
+  assert.equal(parseStatus({ stage: "idle" }).output, undefined);
+  assert.equal(parseStatus({ stage: "idle" }).exit_code, undefined);
+});
+
+test("only an exact failed target permits retrying an already replaced binary", () => {
+  const installed = { ...info, installed_version: "0.8.3" };
+  const failed: UpdateStatus = {
+    stage: "failed",
+    job_id: "a".repeat(32),
+    tag: "0.8.3",
+    target_version: "0.8.3",
+    target_revision: 1,
+    error: "Package installation failed",
+    exit_code: 1,
+  };
+  const retry = candidate(release(), installed, failed);
+  assert.ok(retry.asset);
+  assert.equal(retry.newer, false);
+  assert.equal(retry.reason, "");
+  assert.equal(candidate(release(), installed).asset, null);
+  for (const patch of [
+    { stage: "idle" },
+    { stage: "succeeded" },
+    { stage: "interrupted" },
+    { tag: "0.8.3-rev1" },
+    { target_version: "0.8.2.2" },
+    { target_revision: 2 },
+    { target_revision: undefined },
+  ] satisfies Partial<UpdateStatus>[]) {
+    assert.equal(candidate(release(), installed, { ...failed, ...patch }).asset, null);
+  }
+  assert.equal(
+    candidate(release(), { ...installed, installed_version: "0.8.4" }, failed).asset,
+    null,
+  );
+  assert.equal(candidate(release(), { ...installed, installed_revision: 2 }, failed).asset, null);
+  const unverified = release();
+  unverified.assets[0].digest = null;
+  assert.equal(candidate(unverified, installed, failed).asset, null);
+  assert.equal(
+    candidate(
+      release(),
+      { ...installed, can_install: false, reason: "Installer unavailable" },
+      failed,
+    ).reason,
+    "Installer unavailable",
+  );
 });
 
 test("page-load fetch is shared by both channels and never sends router credentials", async () => {
@@ -160,7 +235,7 @@ test("page-load fetch is shared by both channels and never sends router credenti
 
 test("new client does not reuse a previous tab's release metadata", async () => {
   let requests = 0;
-  const request: typeof fetch = async () => {
+  const request = async () => {
     requests++;
     return new Response(JSON.stringify([release(requests === 1 ? "0.8.3" : "0.8.4")]));
   };

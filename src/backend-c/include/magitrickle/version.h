@@ -7,4 +7,8 @@
 #define MT_VERSION "unattached"
 #endif
 
+/* Persisted YAML format, independent of the application/package version.
+ * Change only when the configuration format changes (D-99). */
+#define MT_CONFIG_VERSION "0.8.8"
+
 #endif /* MAGITRICKLE_VERSION_H */

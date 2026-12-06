@@ -37,7 +37,7 @@ static const char *resolve(cJSON *root, bool preview, const char *tag, const cha
     char *json = cJSON_PrintUnformatted(list ? list : root);
     cJSON_Delete(list);
     assert(json);
-    const char *error = mt_update_resolve(json, strlen(json), preview, tag, 100, suffix, "0.8.2.2", 1, out);
+    const char *error = mt_update_resolve(json, strlen(json), preview, tag, 100, suffix, "0.8.2.2", 1, false, out);
     free(json);
     return error;
 }
@@ -114,9 +114,9 @@ int main(void) {
     CHECK(resolve(release, false, "0.8.3", "openwrt-24.10.4_aarch64_cortex-a53.ipk", &out) == NULL);
     CHECK(resolve(release, false, "0.8.3", "openwrt-25.12.5_aarch64_cortex-a53.apk", &out) != NULL);
     cJSON_Delete(release);
-    CHECK(mt_update_resolve("{", 1, false, "0.8.3", 100, suffix, "0.8.2.2", 1, &out) != NULL);
-    CHECK(mt_update_resolve("{}", 2, false, "0.8.3", 100, suffix, "0.8.4", 1, &out) != NULL);
-    CHECK(mt_update_resolve("{}", 2, false, "0.8.3", 100, suffix, "unattached", 1, &out) != NULL);
+    CHECK(mt_update_resolve("{", 1, false, "0.8.3", 100, suffix, "0.8.2.2", 1, false, &out) != NULL);
+    CHECK(mt_update_resolve("{}", 2, false, "0.8.3", 100, suffix, "0.8.4", 1, false, &out) != NULL);
+    CHECK(mt_update_resolve("{}", 2, false, "0.8.3", 100, suffix, "unattached", 1, false, &out) != NULL);
     /* Later publication, not highest SemVer or GitHub's /latest designation. */
     list = cJSON_CreateArray();
     cJSON_AddItemToArray(list, fixture("2.0.0", suffix, "2026-10-01T00:00:00Z", false));
@@ -139,9 +139,19 @@ int main(void) {
     char *json = cJSON_PrintUnformatted(list);
     CHECK(json != NULL);
     CHECK(mt_update_resolve(json, strlen(json), false, "0.8.3", 100, suffix,
-                            "0.8.3_pre20261008140000", 1, &out) == NULL);
+                            "0.8.3_pre20261008140000", 1, false, &out) == NULL);
     CHECK(mt_update_resolve(json, strlen(json), false, "0.8.3_pre20261009140000", 100, suffix,
-                            "0.8.2.2", 1, &out) != NULL);
+                            "0.8.2.2", 1, false, &out) != NULL);
+    CHECK(mt_update_resolve(json, strlen(json), false, "0.8.3", 100, suffix,
+                            "0.8.3", 1, false, &out) != NULL);
+    CHECK(mt_update_resolve(json, strlen(json), false, "0.8.3", 100, suffix,
+                            "0.8.3", 1, true, &out) == NULL);
+    CHECK(mt_update_resolve(json, strlen(json), false, "0.8.3", 100, suffix,
+                            "0.8.4", 1, true, &out) != NULL);
+    CHECK(mt_update_resolve(json, strlen(json), false, "0.8.3", 100, suffix,
+                            "0.8.3", 2, true, &out) != NULL);
+    CHECK(mt_update_resolve(json, strlen(json), false, "0.8.3", 101, suffix,
+                            "0.8.3", 1, true, &out) != NULL);
     free(json);
     cJSON_Delete(list);
     printf("%u update release checks passed\n", checks);

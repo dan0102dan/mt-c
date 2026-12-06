@@ -109,6 +109,10 @@ export async function checkUpdates(force = false) {
   updates.release = null;
   updates.checkedAt = 0;
   try {
+    // Explicit Retry also recovers a terminal result which arrived after the
+    // reconnect limit. A newer binary alone must not hide a failed install.
+    if (force && !(await pollStatus())) return;
+    if (signal.aborted || updates.reconnecting || isActive(updates.status)) return;
     // Explicit Retry also refreshes the router's installed version.
     // Ordinary popup opens use the release list already loaded for this page.
     if (force || !updates.info) await refreshBuildInfo(signal);
@@ -150,7 +154,8 @@ function stopWaiting() {
 }
 
 async function pollStatus() {
-  if (!owner || owner.signal.aborted || polling === owner.signal || updates.submitting) return;
+  if (!owner || owner.signal.aborted || polling === owner.signal || updates.submitting)
+    return false;
   const signal = owner.signal;
   const epoch = operationEpoch;
   polling = signal;
@@ -163,13 +168,13 @@ async function pollStatus() {
       }),
     );
     // Discard a GET started before a new POST, even if it arrives last.
-    if (signal.aborted || epoch !== operationEpoch) return;
+    if (signal.aborted || epoch !== operationEpoch) return false;
     const wasActive = isActive(updates.status);
     updates.status = status;
     updates.reconnecting = false;
     if (isActive(status)) {
-      // An existing preparation may be observed by another tab. A restarted
-      // daemon can only report that the system installer holds the lock.
+      // An existing preparation may be observed by another tab. Older daemons
+      // only report that the system installer holds the lock after restart.
       if (!pending && status.tag && status.target_version && status.target_revision) {
         rememberPending({
           tag: status.tag,
@@ -179,17 +184,22 @@ async function pollStatus() {
       }
       reconnectAttempts = 0;
     } else if (status.stage === "failed" || status.stage === "interrupted") {
+      const finished = wasActive || pending !== null;
       rememberPending(null);
-      updates.info = null;
-      await refreshBuildInfo(signal);
-      if (!signal.aborted) void checkUpdates();
+      updates.installedThisSession = false;
+      if (finished) {
+        updates.info = null;
+        await refreshBuildInfo(signal);
+        if (!signal.aborted) void checkUpdates();
+      }
     } else if (pending) {
-      // The daemon deliberately does not persist job outcomes. A free lock or
-      // reachable HTTP alone is not success: read the newly running version.
+      // Older daemons do not persist job outcomes. A free lock or reachable
+      // HTTP alone is not success: read the newly running version. An explicit
+      // failure above always takes precedence over a replaced binary.
       updates.reconnecting = true;
       const expected = pending;
       await refreshBuildInfo(signal);
-      if (signal.aborted) return;
+      if (signal.aborted) return false;
       if (
         updates.info?.installed_version === expected.version &&
         updates.info?.installed_revision === expected.revision
@@ -207,6 +217,7 @@ async function pollStatus() {
       await refreshBuildInfo(signal);
       if (!signal.aborted) void checkUpdates();
     }
+    return !signal.aborted;
   } catch (error) {
     if (!signal.aborted) {
       if (pending || isActive(updates.status) || updates.submitting || updates.reconnecting) {
@@ -218,6 +229,7 @@ async function pollStatus() {
         updates.error = error instanceof Error ? error.message : "Invalid update response";
       }
     }
+    return false;
   } finally {
     if (polling === signal) polling = null;
     if (
@@ -231,7 +243,7 @@ async function pollStatus() {
 }
 
 export async function installUpdate() {
-  const selected = candidate(updates.release, updates.info);
+  const selected = candidate(updates.release, updates.info, updates.status);
   if (
     !owner ||
     !updates.release ||

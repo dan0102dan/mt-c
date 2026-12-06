@@ -40,11 +40,13 @@ bool mt_update_version_parse(const char *text, uint32_t revision, mt_update_vers
 int mt_update_version_compare(const mt_update_version_t *a, const mt_update_version_t *b);
 bool mt_update_download_host_allowed(const char *url);
 /* suffix is compiled target + validated local OS identity, never browser input.
+ * retry permits only an equal version, never a downgrade. The caller must
+ * verify it against the saved failed attempt before enabling it.
  * Returns a stable error key, or NULL on success. */
 const char *mt_update_resolve(const char *json, size_t len, bool preview,
                              const char *tag, uint64_t release_id, const char *suffix,
                              const char *installed, uint32_t installed_revision,
-                             mt_update_asset_t *out);
+                             bool retry, mt_update_asset_t *out);
 
 struct mt_httpd;
 struct mt_system_ctx;

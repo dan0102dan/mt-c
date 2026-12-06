@@ -4,8 +4,10 @@
 from contextlib import ExitStack, nullcontext, redirect_stdout
 import importlib.util
 import io
+import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import tempfile
 import unittest
@@ -32,13 +34,18 @@ class RouterEmulatorTest(unittest.TestCase):
         (self.emulator / "emulator.sh").touch()
 
     def run_guest(self, version, fail_update=False, fail_install=False, fail_clock_times=0,
-                  baseline=False, fail_upgrade=False, fail_replacement=False):
+                  baseline=False, fail_upgrade=False, fail_replacement=False, webui=False,
+                  fail_webui=False):
         serial = MagicMock()
         clock_calls = 0
         baseline_package = None
         if baseline:
             baseline_package = self.directory / ("baseline" + self.package.suffix)
             baseline_package.write_bytes(b"lower-version fixture with a different executable")
+        baseline_release = None
+        if webui:
+            baseline_release = self.directory / "baseline-release.json"
+            baseline_release.write_text(json.dumps({"version": "0.8.7.6", "revision": 1}))
 
         def run(command, **kwargs):
             nonlocal clock_calls
@@ -65,16 +72,98 @@ class RouterEmulatorTest(unittest.TestCase):
             stack.enter_context(patch.object(smoke, "SerialConsole", return_value=serial))
             api = stack.enter_context(patch.object(smoke, "check_http_api"))
             stop = stack.enter_context(patch.object(smoke, "stop_emulator"))
+            browser = stack.enter_context(patch.object(smoke, "run_webui_upgrade"))
+            if fail_webui:
+                browser.side_effect = smoke.SmokeFailure("real WebUI upgrade failed")
             stack.enter_context(patch.object(smoke.time, "sleep"))
             try:
                 smoke.run_test(self.emulator, self.package, "cudy-wr3000p-v1",
-                               self.directory / "logs", version, baseline_package)
+                               self.directory / "logs", version, baseline_package,
+                               baseline_release, self.directory / "router-update.ts")
             finally:
                 self.assertTrue(stop.called)
                 serial.close.assert_called_once()
                 self.commands = [call.args[0] for call in serial.run.call_args_list]
                 self.api_called = api.called
                 self.api_calls = api.call_count
+                self.browser_calls = browser.call_count
+
+    def test_webui_upgrade_installs_only_real_baseline_from_harness(self):
+        for version, suffix, install in (("24.10.8", ".ipk", "opkg install"),
+                                         ("25.12.6", ".apk", "apk add --allow-untrusted")):
+            with self.subTest(version=version):
+                self.package = self.package.rename(self.package.with_suffix(suffix))
+                self.run_guest(version, baseline=True, webui=True)
+                self.assertIn(f"{install} /tmp/mt-c-baseline{suffix}", self.commands)
+                self.assertNotIn(f"{install} /tmp/mt-c-ci{suffix}", self.commands)
+                self.assertFalse(any(f"wget -T 30 -O /tmp/mt-c-ci{suffix}" in command
+                                     for command in self.commands))
+                self.assertEqual(self.browser_calls, 1)
+                self.assertTrue(any("command -v \"$tool\"" in command for command in self.commands))
+                missing = self.commands.index("! command -v iptables-save && ! command -v iptables-restore")
+                installed = self.commands.index(f"{install} /tmp/mt-c-baseline{suffix}")
+                present = next(i for i, command in enumerate(self.commands) if "command -v \"$tool\"" in command)
+                tools = next(i for i, command in enumerate(self.commands) if "ip-full kmod-veth" in command)
+                self.assertLess(missing, installed)
+                self.assertLess(installed, present)
+                self.assertLess(present, tools)
+                self.assertIn("sh /tmp/mtci-update-recovery.sh", self.commands)
+                self.assertFalse(any(" install iptables" in command or " add iptables" in command
+                                     for command in self.commands))
+
+    def test_daemon_evidence_reads_real_serial_output_instead_of_terminal_echo(self):
+        serial = MagicMock()
+        digest = "a" * 64
+        serial.recent = (b"printf 'MTCI_DAEMON_RECORD pid=%s bytes=%s sha256=%s\\n' ...\r\n" +
+                         f"MTCI_DAEMON_RECORD pid=321 bytes= 474348 sha256={digest}\r\n".encode())
+        record = smoke.record_daemon_evidence(serial, "published-baseline", self.directory)
+        self.assertEqual(record, dict(phase="published-baseline", pid=321, bytes=474348, sha256=digest))
+        self.assertEqual(json.loads((self.directory / "daemon-size.json").read_text()), [record])
+        serial.recent = b"printf 'MTCI_DAEMON_RECORD pid=%s bytes=%s sha256=%s\\n' ...\r\n"
+        with self.assertRaisesRegex(smoke.SmokeFailure, "unambiguous"):
+            smoke.record_daemon_evidence(serial, "current", self.directory)
+
+    def test_download_cleanup_observes_real_files_directories_and_dangling_links(self):
+        guest_tmp = self.directory / "guest-tmp"
+        guest_tmp.mkdir()
+        serial = MagicMock()
+
+        def scan(command, **_kwargs):
+            # Execute the guest shell scan in an isolated host directory. The
+            # scanner must report leaks, never erase them to make itself pass.
+            command = command.replace("/tmp/mt-c-update-*", shlex.quote(str(guest_tmp)) + "/mt-c-update-*")
+            result = subprocess.run(["sh", "-c", command], capture_output=True, check=True)
+            serial.recent = command.encode() + b"\r\n" + result.stdout
+
+        serial.run.side_effect = scan
+        smoke.check_update_package_cleanup(serial, "success", self.directory)
+        leaks = [guest_tmp / ("mt-c-update-" + suffix) for suffix in ("dir", "file", "symlink")]
+        leaks[0].mkdir()
+        (leaks[0] / "package.apk").write_bytes(b"downloaded package")
+        leaks[1].write_bytes(b"unexpected download file")
+        leaks[2].symlink_to(guest_tmp / "missing-target")
+        with patch.object(smoke.time, "monotonic", side_effect=[0, 11]), \
+                self.assertRaisesRegex(smoke.SmokeFailure, "left downloaded packages"):
+            smoke.check_update_package_cleanup(serial, "failure", self.directory)
+        records = json.loads((self.directory / "update-package-cleanup.json").read_text())
+        self.assertEqual(records[0], dict(phase="success", leftovers=[]))
+        self.assertEqual(records[1], dict(phase="failure", leftovers=sorted(map(str, leaks))))
+        self.assertEqual((leaks[0] / "package.apk").read_bytes(), b"downloaded package")
+        self.assertTrue(leaks[1].exists())
+        self.assertTrue(leaks[2].is_symlink())
+
+    def test_download_cleanup_cannot_pass_from_terminal_echo_alone(self):
+        serial = MagicMock()
+        serial.recent = b"printf 'MTCI_UPDATE_CLEANUP_DONE\\n'\r\n"
+        with self.assertRaisesRegex(smoke.SmokeFailure, "did not confirm"):
+            smoke.check_update_package_cleanup(serial, "success", self.directory)
+
+    def test_webui_failure_cannot_fall_back_to_cli_install(self):
+        with self.assertRaisesRegex(smoke.SmokeFailure, "real WebUI upgrade failed"):
+            self.run_guest("24.10.8", baseline=True, webui=True, fail_webui=True)
+        self.assertEqual(self.browser_calls, 1)
+        self.assertNotIn("opkg install /tmp/mt-c-ci.ipk", self.commands)
+        self.assertFalse(any("wget -T 30 -O /tmp/mtci-dhcp.sh" in command for command in self.commands))
 
     def test_ipk_installs_with_opkg_before_testing_backend(self):
         self.run_guest("24.10.4")

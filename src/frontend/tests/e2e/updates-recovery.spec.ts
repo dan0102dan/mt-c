@@ -1,6 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
 
 import type { UpdateStatus } from "../../src/modules/updates/releases";
+import { generalSettings } from "../mocks/general-settings";
+import { openMobileNavigation } from "./fixtures/navigation";
 
 const job = (stage: UpdateStatus["stage"]): UpdateStatus => ({
   stage,
@@ -16,11 +18,15 @@ async function setup(page: Page) {
     installed: "1.0.0",
     release: "2.0.0",
     previewRelease: "4.0.0",
+    assetSuffix: "test.ipk",
     offline: false,
     emptyReleases: false,
     failedInfoReads: 0,
     infoReads: 0,
     releaseReads: 0,
+    statusReads: 0,
+    failedStatusReads: 0,
+    statusFailures: 0,
     installs: 0,
   };
   await page.route("**/auth", (route) => route.fulfill({ json: { enabled: false } }));
@@ -36,13 +42,21 @@ async function setup(page: Page) {
       json: {
         installed_version: state.installed,
         installed_revision: 1,
-        asset_suffix: "test.ipk",
+        asset_suffix: state.assetSuffix,
         can_install: true,
         reason: "",
       },
     });
   });
-  await page.route("**/system/update/status", (route) => route.fulfill({ json: state.status }));
+  await page.route("**/system/update/status", (route) => {
+    state.statusReads++;
+    if (state.failedStatusReads > 0) {
+      state.failedStatusReads--;
+      state.statusFailures++;
+      return route.abort("connectionfailed");
+    }
+    return route.fulfill({ json: state.status });
+  });
   await page.route("**/system/update/install", (route) => {
     state.installs++;
     state.status = job("downloading");
@@ -53,8 +67,8 @@ async function setup(page: Page) {
     expect(route.request().url()).toContain("releases?per_page=100");
     if (state.offline) return route.fulfill({ status: 503, json: {} });
     if (state.emptyReleases) return route.fulfill({ json: [] });
-    const name = `mt-c_${state.release}-1_test.ipk`;
-    const previewName = `mt-c_${state.previewRelease}-1_test.ipk`;
+    const name = `mt-c_${state.release}-1_${state.assetSuffix}`;
+    const previewName = `mt-c_${state.previewRelease}-1_${state.assetSuffix}`;
     const downloadBase = "https://github.com/dan0102dan/mt-c/releases/download";
     return route.fulfill({
       json: [
@@ -328,3 +342,156 @@ test("manual Retry rereads the installed version after an interrupted connection
   expect(state.infoReads).toBe(2);
   expect(state.installs).toBe(0);
 });
+
+for (const manager of ["opkg", "apk"] as const) {
+  test(`${manager} failure survives a replaced binary and reload, then permits an explicit retry`, async ({
+    page,
+  }) => {
+    const state = await setup(page);
+    state.assetSuffix = manager === "opkg" ? "test.ipk" : "test.apk";
+    await page.goto("/");
+    let popup = await openPopup(page);
+    await popup.getByRole("button", { name: "Update", exact: true }).click();
+    await expect(popup.getByRole("button", { name: "Updating…" })).toBeDisabled();
+
+    // Unpacking can replace the binary before a package's post-install fails.
+    // Matching /system/update's version must never override the failed result.
+    state.installed = "2.0.0";
+    const output = `${manager}: package configuration failed\n<image src=x onerror=alert(1)>\nНе найден пакет iptables\n`;
+    state.status = {
+      ...job("failed"),
+      error: "Package installation failed",
+      output,
+      exit_code: manager === "opkg" ? 255 : 1,
+    };
+    await expect(popup.getByRole("alert")).toContainText(output.trim(), { timeout: 10000 });
+    await expect(popup.getByRole("alert")).toContainText(`Exit code: ${state.status.exit_code}`);
+    await expect(popup.getByRole("button", { name: "Up to date" })).toHaveCount(0);
+    await expect(popup.getByRole("button", { name: "Update", exact: true })).toBeEnabled();
+    await expect(popup.locator("image, img, script")).toHaveCount(0);
+    expect(state.installs).toBe(1);
+
+    await page.reload();
+    popup = await openPopup(page);
+    await expect(popup.getByRole("alert")).toContainText(output.trim());
+    await expect(popup.getByRole("alert")).toContainText(`Exit code: ${state.status.exit_code}`);
+    await expect(popup.getByRole("button", { name: "Up to date" })).toHaveCount(0);
+    await expect(popup.getByRole("button", { name: "Update", exact: true })).toBeEnabled();
+    expect(state.installs).toBe(1);
+    expect(await page.evaluate(() => sessionStorage.getItem("mt-c.update-pending.v1"))).toBeNull();
+
+    await popup.getByRole("button", { name: "Update", exact: true }).click();
+    await expect(popup.getByRole("button", { name: "Updating…" })).toBeDisabled();
+    await expect(popup.getByRole("alert")).toHaveCount(0);
+    state.status = { ...job("succeeded"), exit_code: 0 };
+    await expect(popup.getByRole("button", { name: "Up to date" })).toBeDisabled({
+      timeout: 10000,
+    });
+    expect(state.installs).toBe(2);
+  });
+}
+
+test("manual status refresh recovers a package-manager failure after reconnect polling expires", async ({
+  page,
+}) => {
+  test.setTimeout(60000);
+  await page.clock.install();
+  const state = await setup(page);
+  await page.goto("/");
+  const popup = await openPopup(page);
+  await expect(popup.getByRole("button", { name: "Update", exact: true })).toBeEnabled();
+  state.failedStatusReads = 30;
+  await popup.getByRole("button", { name: "Update", exact: true }).click();
+  await expect.poll(() => state.statusFailures).toBe(1);
+  for (let advance = 0; advance < 30 && state.statusFailures < 30; advance++) {
+    const previous = state.statusFailures;
+    await page.clock.fastForward(10000);
+    await expect.poll(() => state.statusFailures).toBeGreaterThan(previous);
+  }
+  expect(state.statusFailures).toBe(30);
+  await expect(
+    popup.getByText("Update could not be confirmed; check the package manager from CLI"),
+  ).toBeVisible();
+  state.installed = "2.0.0";
+  state.status = {
+    ...job("failed"),
+    error: "Package installation failed",
+    output: "Collected errors:\n * satisfy_dependencies_for: Cannot satisfy iptables dependency.\n",
+    exit_code: 255,
+  };
+  await popup.getByRole("button", { name: "Check for updates", exact: true }).click();
+  await expect(popup.getByRole("alert")).toContainText("Cannot satisfy iptables dependency.");
+  await expect(popup.getByRole("button", { name: "Up to date" })).toHaveCount(0);
+  await expect(popup.getByRole("button", { name: "Update", exact: true })).toBeEnabled();
+  expect(state.installs).toBe(1);
+});
+
+test("long package-manager diagnostics stay readable inside the mobile popup", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const state = await setup(page);
+  const output = `opkg: ${"package-name-".repeat(100)}\n${"detail\n".repeat(100)}`;
+  state.status = { ...job("failed"), error: "Package installation failed", output, exit_code: 255 };
+  await page.goto("/");
+  const popup = await openPopup(page);
+  await expect(popup.getByRole("alert")).toContainText(output.trim());
+  const bounds = await popup.boundingBox();
+  expect(bounds!.x).toBeGreaterThanOrEqual(0);
+  expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(390);
+  await expect(popup.getByRole("button", { name: "Update", exact: true })).toBeEnabled();
+  expect(await popup.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+});
+
+for (const width of [1280, 390]) {
+  test(`routing startup failure keeps settings and update access at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    const state = await setup(page);
+    state.status = {
+      stage: "failed",
+      error: "Service is running in recovery mode",
+    };
+    const error = "Cannot prepare routing tables (not found); routing is unavailable";
+    await page.route("**/api/v1/system/settings", (route) =>
+      route.fulfill({
+        json: {
+          settings: generalSettings(),
+          revision: "1".repeat(64),
+          operation: { id: "", state: "failed", target_revision: "", error },
+        },
+      }),
+    );
+    await page.route(/\/api\/v1\/(groups|profiles|subscriptions)(\?|$)/, (route) =>
+      route.fulfill({ status: 404, json: { error: "Not found" } }),
+    );
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto("/");
+    const popup = await openPopup(page);
+    await expect(popup.getByRole("alert")).toContainText("Service is running in recovery mode");
+    await expect(popup.getByRole("button", { name: "Update", exact: true })).toBeEnabled();
+    await expect(popup.getByRole("button", { name: "Up to date", exact: true })).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await openMobileNavigation(page);
+    await page.getByRole("tab", { name: "Settings", exact: true }).click();
+    await page.getByRole("tab", { name: "General", exact: true }).click();
+    await expect(
+      page.getByRole("textbox", { name: "Upstream DNS server", exact: true }),
+    ).toBeEnabled();
+    await expect(page.locator("#general")).toHaveAttribute("data-application-state", "failed");
+    await page.getByRole("button", { name: "Settings need attention", exact: true }).click();
+    await expect(page.getByRole("alert")).toContainText(error);
+    await page.keyboard.press("Escape");
+    await page
+      .getByRole("switch", { name: "Show all interfaces in selectors", exact: true })
+      .click();
+    await page.locator("#save-settings").click();
+    const confirmation = page.getByRole("dialog", { name: "Apply general settings?", exact: true });
+    await expect(confirmation).toContainText(
+      "DNS routing may be temporarily unavailable while settings are being applied.",
+    );
+    await confirmation.getByRole("button", { name: "Cancel", exact: true }).click();
+    expect(state.installs).toBe(0);
+    expect(errors).toEqual([]);
+  });
+}
