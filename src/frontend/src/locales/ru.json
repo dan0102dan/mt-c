@@ -466,6 +466,7 @@
   "Rule list": "Список правил",
   "Auto": "Авто",
   "Parsed rules. Click to edit": "Распознанные правила. Нажмите для редактирования",
+  "Go to first invalid line": "Перейти к первой ошибочной строке",
   "Insert hosts entries, one per line: IP address and domain or pattern": "Вставьте записи hosts: IP-адрес и домен или шаблон, по одной на строку",
   "Rule list or hosts text": "Список правил или текст hosts",
   "Duplicate domain in a group": "В группе повторяется доменное имя",
