@@ -18,6 +18,8 @@ export { default as Sponsorship } from "@lucide/svelte/icons/heart";
 export { default as Save } from "@lucide/svelte/icons/save";
 export { default as ScrollToBottom } from "@lucide/svelte/icons/arrow-down-to-line";
 export { default as WrapText } from "@lucide/svelte/icons/wrap-text";
+export { default as Expand } from "@lucide/svelte/icons/maximize-2";
+export { default as Collapse } from "@lucide/svelte/icons/minimize-2";
 export { default as Clear } from "@lucide/svelte/icons/eraser";
 export { default as Play } from "@lucide/svelte/icons/play";
 export { default as Pause } from "@lucide/svelte/icons/pause";

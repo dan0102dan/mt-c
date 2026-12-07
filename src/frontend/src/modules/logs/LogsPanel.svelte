@@ -1,19 +1,21 @@
 <script lang="ts">
   // Design port: MagiTrickle/MagiTrickle@4f94aa6 by shevernitskiy.
   // The application store owns transport/history, never this virtualized view.
-  import { tick, untrack } from "svelte";
+  import { onDestroy, tick, untrack } from "svelte";
 
   import Button from "../../components/ui/Button.svelte";
   import PanelSurface from "../../components/ui/PanelSurface.svelte";
   import SearchField from "../../components/ui/SearchField.svelte";
   import Tooltip from "../../components/ui/Tooltip.svelte";
   import VirtualList from "../../components/ui/VirtualList.svelte";
+  import { hide } from "../../lib/tooltip/tooltip.svelte";
   import { persistedState } from "../../utils/persisted-state.svelte";
 
-  import { Clear, ScrollToBottom, WrapText } from "../../components/ui/icons";
+  import { Clear, Collapse, Expand, ScrollToBottom, WrapText } from "../../components/ui/icons";
   import { LOG_LEVELS, logLevel, logText, logTokens, matchesLog, type LogEntry } from "./log-view";
 
   type Props = {
+    active?: boolean;
     entries: readonly LogEntry[];
     revision?: number;
     onclear: () => void;
@@ -21,6 +23,8 @@
       filter: string;
       clear: string;
       wrap: string;
+      expand: string;
+      collapse: string;
       scrollToBottom: string;
       results: string;
       empty: string;
@@ -28,7 +32,8 @@
     };
   };
 
-  let { entries, revision = 0, onclear, labels }: Props = $props();
+  let { active = true, entries, revision = 0, onclear, labels }: Props = $props();
+  const panelId = $props.id();
   const LINE_HEIGHT = 16;
   const SCROLL_TO_BOTTOM_DELTA = 40;
   const wrapPreference = persistedState("log_wrap", false);
@@ -38,6 +43,276 @@
   let container_height = $state(0);
   let follow_tail = $state(true);
   let measurements = $state(0);
+  let expanded = $state(false);
+  let floating = $state(false);
+  let moving = $state(false);
+  let controls_height = $state(0);
+  let frame: HTMLDivElement;
+  let viewport: HTMLDivElement;
+  let actions: HTMLDivElement;
+  let list = $state<{
+    refresh: () => void;
+    scrollToIndex: (
+      index: number,
+      align?: "start" | "center" | "nearest",
+      signal?: AbortSignal,
+    ) => Promise<void>;
+  }>();
+  let motion: Animation | undefined;
+  let actionsMotion: Animation | undefined;
+  let searchMotion: Animation | undefined;
+  let releasePage: (() => void) | undefined;
+  let restoring = false;
+  let restoreController: AbortController | undefined;
+  let restoreVersion = 0;
+  let restoreTask = Promise.resolve();
+  let motionVersion = 0;
+  let userScrolledDuringMotion = false;
+
+  type ScrollAnchor = { index: number; offset: number; left: number; follow: boolean };
+  function scrollAnchor(): ScrollAnchor {
+    const top = container?.getBoundingClientRect().top ?? 0;
+    const rows = container?.querySelectorAll<HTMLElement>("[data-virtual-index]") ?? [];
+    const row = Array.from(rows).find((item) => item.getBoundingClientRect().bottom > top + 5);
+    return {
+      index: Number(row?.dataset.virtualIndex ?? 0),
+      offset: row ? top + 5 - row.getBoundingClientRect().top : 0,
+      left: container?.scrollLeft ?? 0,
+      follow: follow_tail,
+    };
+  }
+
+  async function restoreAnchor(anchor: ScrollAnchor) {
+    restoreController?.abort();
+    const controller = new AbortController();
+    restoreController = controller;
+    const version = ++restoreVersion;
+    restoring = true;
+    try {
+      await tick();
+      if (!active || version !== restoreVersion || !container || !list) return;
+      list.refresh();
+      // Let the new spacer height reach the DOM before changing scrollTop.
+      // Otherwise a wrapped tail can be clamped against the old width's total.
+      await tick();
+      if (!active || version !== restoreVersion || !container || !list) return;
+      follow_tail = anchor.follow;
+      await list.scrollToIndex(
+        anchor.follow
+          ? items_filtered.length - 1
+          : Math.min(anchor.index, items_filtered.length - 1),
+        anchor.follow ? "nearest" : "start",
+        controller.signal,
+      );
+      if (!active || version !== restoreVersion || !container) return;
+      if (anchor.follow) container.scrollTop = container.scrollHeight;
+      else {
+        const row = container.querySelector<HTMLElement>(`[data-virtual-index="${anchor.index}"]`);
+        if (row) {
+          const bounds = row.getBoundingClientRect();
+          container.scrollTop +=
+            bounds.top -
+            container.getBoundingClientRect().top -
+            5 +
+            Math.min(anchor.offset, Math.max(0, bounds.height - 1));
+        }
+      }
+      container.scrollLeft = anchor.left;
+      follow_tail = anchor.follow;
+    } finally {
+      if (restoreController === controller) {
+        restoring = false;
+        restoreController = undefined;
+      }
+    }
+  }
+
+  function cancelAnchorRestore() {
+    if (!restoring && !moving) return;
+    userScrolledDuringMotion = true;
+    restoreController?.abort();
+    restoreController = undefined;
+    restoreVersion++;
+    restoring = false;
+    follow_tail = false;
+  }
+
+  function lockPage() {
+    if (releasePage) return;
+    const root = document.documentElement;
+    const overflow = root.style.overflow;
+    const scroll = { x: window.scrollX, y: window.scrollY };
+    const inert: [HTMLElement, boolean][] = [];
+    // Keep the panel in place; only sibling page controls become unavailable.
+    let branch: HTMLElement | null = frame;
+    const main = frame.closest("main");
+    while (branch?.parentElement && branch !== main) {
+      for (const sibling of branch.parentElement.children) {
+        if (sibling !== branch && sibling instanceof HTMLElement) {
+          inert.push([sibling, sibling.inert]);
+          sibling.inert = true;
+        }
+      }
+      branch = branch.parentElement;
+    }
+    root.style.overflow = "hidden";
+    releasePage = () => {
+      root.style.overflow = overflow;
+      for (const [element, wasInert] of inert) element.inert = wasInert;
+      window.scrollTo(scroll.x, scroll.y);
+      releasePage = undefined;
+    };
+  }
+
+  function cancelMotion() {
+    motionVersion++;
+    motion?.cancel();
+    actionsMotion?.cancel();
+    searchMotion?.cancel();
+    motion = actionsMotion = searchMotion = undefined;
+  }
+
+  async function finishMotion(version: number) {
+    if (version !== motionVersion) return;
+    cancelMotion();
+    const settledVersion = motionVersion;
+    if (!expanded) {
+      const anchor = scrollAnchor();
+      floating = false;
+      releasePage?.();
+      await tick();
+      if (settledVersion !== motionVersion || !active) return;
+      restoreTask = restoreAnchor(anchor);
+    }
+    await restoreTask;
+    // Browser scroll events from the last size/anchor adjustment arrive in the
+    // next rendering opportunity; they must not change the user's follow mode.
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    if (settledVersion !== motionVersion) return;
+    moving = false;
+    if (!expanded && active) {
+      viewport
+        .querySelector<HTMLButtonElement>("[data-log-expand]")
+        ?.focus({ preventScroll: true });
+    }
+  }
+
+  function startMotion(compact: DOMRect, opening: boolean) {
+    const version = ++motionVersion;
+    const width = viewport.clientWidth;
+    const height = viewport.clientHeight;
+    const duration = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 240;
+    const options: KeyframeAnimationOptions = {
+      duration,
+      easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+      fill: "both",
+      direction: opening ? "normal" : "reverse",
+    };
+    // Layout changes once. Only translation and clipping animate, so text is
+    // never scaled and the virtual list does not remeasure its width per frame.
+    motion = viewport.animate(
+      [
+        {
+          transform: `translate3d(${compact.left}px, ${compact.top}px, 0)`,
+          clipPath: `inset(0 ${Math.max(0, width - compact.width)}px ${Math.max(0, height - compact.height)}px 0 round 8px)`,
+        },
+        { transform: "translate3d(0, 0, 0)", clipPath: "inset(0 0 0 0 round 0px)" },
+      ],
+      options,
+    );
+    // Keep the rightmost controls on the moving edge instead of clipping them.
+    actionsMotion = actions.animate(
+      [
+        { transform: `translate3d(${compact.width - width}px, 0, 0)` },
+        { transform: "translate3d(0, 0, 0)" },
+      ],
+      options,
+    );
+    searchMotion = viewport
+      .querySelector<HTMLElement>(".logs-search")
+      ?.animate(
+        [
+          { clipPath: `inset(0 ${Math.max(0, width - compact.width)}px 0 0 round 8px)` },
+          { clipPath: "inset(0 0 0 0 round 8px)" },
+        ],
+        options,
+      );
+    motion.onfinish = () => void finishMotion(version);
+  }
+
+  async function toggleExpanded() {
+    if (!active) return;
+    hide();
+    expanded = !expanded;
+    moving = true;
+    if (motion) {
+      motion.reverse();
+      actionsMotion?.reverse();
+      searchMotion?.reverse();
+      return;
+    }
+    userScrolledDuringMotion = false;
+    const compact = frame.getBoundingClientRect();
+    if (!floating) {
+      const anchor = scrollAnchor();
+      const version = motionVersion;
+      floating = true;
+      lockPage();
+      await tick();
+      if (!active || !floating || !expanded || version !== motionVersion) return;
+      startMotion(compact, true);
+      restoreTask = restoreAnchor(anchor);
+    } else startMotion(compact, false);
+  }
+
+  function closeExpansion() {
+    cancelMotion();
+    restoreController?.abort();
+    restoreController = undefined;
+    restoreVersion++;
+    restoring = false;
+    expanded = floating = moving = false;
+    releasePage?.();
+  }
+  function expansionKeydown(event: KeyboardEvent) {
+    if (!active || !floating || event.defaultPrevented) return;
+    if (event.key === "Escape" && expanded) {
+      event.preventDefault();
+      void toggleExpanded();
+    } else if (
+      event.target === container &&
+      ["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)
+    ) {
+      cancelAnchorRestore();
+    } else if (event.key === "Tab") {
+      const controls = Array.from(
+        viewport.querySelectorAll<HTMLElement>(
+          'button:not(:disabled), input:not(:disabled), [tabindex="0"]',
+        ),
+      ).filter((element) => element.getClientRects().length);
+      const first = controls[0];
+      const last = controls.at(-1);
+      if (
+        document.activeElement === container ||
+        !viewport.contains(document.activeElement) ||
+        (event.shiftKey && document.activeElement === first) ||
+        (!event.shiftKey && document.activeElement === last)
+      ) {
+        event.preventDefault();
+        (event.shiftKey ? last : first)?.focus({ preventScroll: true });
+      }
+    }
+  }
+  function resizeExpansion() {
+    if (!floating) return;
+    // A resize invalidates the old animation endpoints. Settle the requested
+    // state, then let the same measured list adapt to the new viewport.
+    if (motion) void finishMotion(motionVersion);
+  }
+  $effect(() => {
+    if (!active) untrack(closeExpansion);
+  });
+  onDestroy(closeExpansion);
 
   let items_filtered = $derived.by(() => {
     void revision; // Plain ingest array is published once per batch, not per record.
@@ -49,7 +324,7 @@
   });
 
   function scrollTopChanges() {
-    if (!container) return;
+    if (!container || restoring || (moving && !userScrolledDuringMotion)) return;
     follow_tail =
       container.scrollHeight - container.clientHeight - container.scrollTop <
       SCROLL_TO_BOTTOM_DELTA;
@@ -57,12 +332,17 @@
 
   function scrollToBottom() {
     if (!container) return;
+    cancelAnchorRestore();
     follow_tail = true;
     container.focus({ preventScroll: true });
     container.scrollTop = container.scrollHeight;
   }
 
   function resetScroll() {
+    restoreController?.abort();
+    restoreController = undefined;
+    restoreVersion++;
+    restoring = false;
     follow_tail = false;
     if (container) container.scrollTop = 0;
   }
@@ -74,7 +354,7 @@
     void measurements;
     void wrap;
     const target = container;
-    const follow = untrack(() => follow_tail);
+    const follow = untrack(() => follow_tail && !restoring);
     let cancelled = false;
     if (target && follow) {
       void tick().then(() => {
@@ -96,109 +376,183 @@
   }
 </script>
 
+<svelte:window onkeydown={expansionKeydown} onresize={resizeExpansion} />
+
 {#snippet highlighted(value: string, keys = true)}
   {#each logTokens(value, keys) as token}
     {#if token.kind === "text"}{token.text}{:else}<span class={token.kind}>{token.text}</span>{/if}
   {/each}
 {/snippet}
 
-<PanelSurface class="logs-panel">
-  {#snippet header()}
-    <div class="logs-controls">
-      <SearchField
-        class="logs-search"
-        label={labels.filter}
-        bind:value={filter}
-        oninput={resetScroll}
-      />
-      <div class="logs-controls-actions">
-        <Tooltip value={labels.wrap}>
-          <Button
-            type="button"
-            onclick={() => (wrapPreference.current = !wrap)}
-            aria-label={labels.wrap}
-            aria-pressed={wrap}
-          >
-            <WrapText size={22} />
-          </Button>
-        </Tooltip>
-        <Tooltip value={labels.clear}>
-          <Button
-            type="button"
-            onclick={clearLines}
-            aria-label={labels.clear}
-            disabled={!hasEntries}
-          >
-            <Clear size={22} />
-          </Button>
-        </Tooltip>
-        <Tooltip value={labels.scrollToBottom}>
-          <Button type="button" onclick={scrollToBottom} aria-label={labels.scrollToBottom}>
-            <ScrollToBottom size={22} />
-          </Button>
-        </Tooltip>
-      </div>
-    </div>
-  {/snippet}
-
+<div bind:this={frame} class="logs-frame" style:--logs-toolbar-height={`${controls_height}px`}>
+  <div class="logs-placeholder" hidden={!floating} aria-hidden="true"></div>
   <div
-    bind:this={container}
-    bind:clientHeight={container_height}
-    onscroll={scrollTopChanges}
-    class="container"
-    class:wrap
-    role="region"
-    aria-label={labels.results}
-    tabindex="-1"
+    bind:this={viewport}
+    id={panelId}
+    class="logs-viewport"
+    class:floating
+    data-expanded={expanded}
+    data-motion={moving}
+    role={floating ? "dialog" : undefined}
+    aria-modal={floating ? true : undefined}
+    aria-label={floating ? labels.results : undefined}
   >
-    {#if hasEntries && filter.trim() && !items_filtered.length}
-      <div class="empty">{labels.empty}</div>
-    {/if}
-    {#key wrap}
-      <VirtualList
-        count={items_filtered.length}
-        getKey={(index) => items_filtered[index].id}
-        estimateSize={wrap ? LINE_HEIGHT * 3 : LINE_HEIGHT}
-        scrollElement={container}
-        revision={items_filtered}
-        onmeasure={() => measurements++}
-      >
-        {#snippet children(index)}
-          {@const item = items_filtered[index]}
-          <div class="line" class:session={item.kind === "session"}>
-            <span class="time">{logText(item.fields.time)}</span>
-            {#if item.kind === "session"}
-              {labels.session ?? item.message}
-            {:else}
-              <span class={Object.hasOwn(LOG_LEVELS, item.level) ? item.level : "unknown"}
-                >{logLevel(item.level)[1]}</span
+    <PanelSurface class="logs-panel">
+      {#snippet header()}
+        <div class="logs-controls" bind:clientHeight={controls_height}>
+          <SearchField
+            class="logs-search"
+            label={labels.filter}
+            bind:value={filter}
+            oninput={resetScroll}
+          />
+          <div class="logs-controls-actions" bind:this={actions}>
+            <Tooltip value={labels.wrap}>
+              <Button
+                type="button"
+                onclick={() => {
+                  cancelAnchorRestore();
+                  wrapPreference.current = !wrap;
+                }}
+                aria-label={labels.wrap}
+                aria-pressed={wrap}
               >
-              {@render highlighted(item.message)}
-              {#each Object.entries(item.fields) as [key, value]}
-                {#if key !== "time"}
-                  {" "}<span class="key">{logText(key)}=</span><span class="value"
-                    >{@render highlighted(value, false)}</span
-                  >
-                {/if}
-              {/each}
-            {/if}
+                <WrapText size={22} />
+              </Button>
+            </Tooltip>
+            <Tooltip value={labels.clear}>
+              <Button
+                type="button"
+                onclick={clearLines}
+                aria-label={labels.clear}
+                disabled={!hasEntries}
+              >
+                <Clear size={22} />
+              </Button>
+            </Tooltip>
+            <Tooltip value={labels.scrollToBottom}>
+              <Button type="button" onclick={scrollToBottom} aria-label={labels.scrollToBottom}>
+                <ScrollToBottom size={22} />
+              </Button>
+            </Tooltip>
+            <Tooltip value={expanded ? labels.collapse : labels.expand}>
+              <Button
+                type="button"
+                onclick={() => void toggleExpanded()}
+                aria-label={expanded ? labels.collapse : labels.expand}
+                aria-expanded={expanded}
+                aria-controls={panelId}
+                data-log-expand
+              >
+                {#if expanded}<Collapse size={22} />{:else}<Expand size={22} />{/if}
+              </Button>
+            </Tooltip>
           </div>
-        {/snippet}
-      </VirtualList>
-    {/key}
+        </div>
+      {/snippet}
+
+      <div
+        bind:this={container}
+        bind:clientHeight={container_height}
+        onscroll={scrollTopChanges}
+        onwheel={cancelAnchorRestore}
+        ontouchstart={cancelAnchorRestore}
+        onpointerdown={cancelAnchorRestore}
+        class="container"
+        class:wrap
+        class:following={follow_tail}
+        role="region"
+        aria-label={labels.results}
+        tabindex="-1"
+      >
+        {#if hasEntries && filter.trim() && !items_filtered.length}
+          <div class="empty">{labels.empty}</div>
+        {/if}
+        {#key wrap}
+          <VirtualList
+            bind:this={list}
+            count={items_filtered.length}
+            getKey={(index) => items_filtered[index].id}
+            estimateSize={wrap ? LINE_HEIGHT * 3 : LINE_HEIGHT}
+            scrollElement={container}
+            revision={items_filtered}
+            onmeasure={() => measurements++}
+          >
+            {#snippet children(index)}
+              {@const item = items_filtered[index]}
+              <div class="line" class:session={item.kind === "session"}>
+                <span class="time">{logText(item.fields.time)}</span>
+                {#if item.kind === "session"}
+                  {labels.session ?? item.message}
+                {:else}
+                  <span class={Object.hasOwn(LOG_LEVELS, item.level) ? item.level : "unknown"}
+                    >{logLevel(item.level)[1]}</span
+                  >
+                  {@render highlighted(item.message)}
+                  {#each Object.entries(item.fields) as [key, value]}
+                    {#if key !== "time"}
+                      {" "}<span class="key">{logText(key)}=</span><span class="value"
+                        >{@render highlighted(value, false)}</span
+                      >
+                    {/if}
+                  {/each}
+                {/if}
+              </div>
+            {/snippet}
+          </VirtualList>
+        {/key}
+      </div>
+    </PanelSurface>
   </div>
-</PanelSurface>
+</div>
 
 <style>
+  .logs-frame {
+    --logs-normal-height: calc(100vh - 310px);
+    min-width: 0;
+  }
+  .logs-placeholder {
+    height: calc(
+      max(12rem, var(--logs-normal-height)) + var(--logs-toolbar-height) + var(--panel-inset) * 2 +
+        12px
+    );
+  }
+  .logs-viewport.floating {
+    position: fixed;
+    inset: 0;
+    height: 100dvh;
+    z-index: 12;
+    background: var(--bg-dark-extra);
+  }
+  .logs-viewport[data-motion="true"] {
+    will-change: transform, clip-path;
+  }
+  .floating :global(.logs-panel) {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    box-sizing: border-box;
+    height: 100%;
+    border-radius: 0;
+  }
+  .floating .container {
+    height: auto;
+    min-height: 0;
+    border-radius: 0;
+    overscroll-behavior: contain;
+  }
   .container {
     position: relative;
-    height: calc(100vh - 310px);
+    height: var(--logs-normal-height);
     min-height: 12rem;
     overflow: auto;
-    overflow-anchor: none;
+    overflow-anchor: auto;
     padding: 5px 0.5rem;
     border-radius: 0 0 var(--radius-panel) var(--radius-panel);
     background-color: var(--bg-dark-extra);
+  }
+  .container.following,
+  .logs-viewport[data-motion="true"] .container {
+    overflow-anchor: none;
   }
   .logs-controls {
     display: flex;

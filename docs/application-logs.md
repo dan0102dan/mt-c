@@ -43,6 +43,13 @@ horizontal scrolling. It is off by default and saved as the browser-local
 still renders only the visible range and retains its follow-latest behavior.
 This preference does not change router configuration or split original records.
 
+**Expand logs** fills the browser page with the existing panel. The rightmost
+toolbar button restores its previous size; Escape also restores it when the
+search field or another control has not already handled that key. The search,
+received history and reading position remain in the same view. The transition
+uses translation and clipping rather than resizing every log row on every
+animation frame. Reduced-motion preferences disable the transition.
+
 Unlimited retention is not unlimited physical memory: a long/noisy recording
 can exhaust RAM. Allocation failures are counted and surfaced as `dropped`,
 not concealed as successful delivery. Stop recording when diagnostics are done.
@@ -106,8 +113,10 @@ The full-message formatter incorporates the independent logging fix from PR #42.
   owned diagnostic metadata and disabled-INFO behavior. Existing routing/cache
   equivalence assertions continue to exercise the unchanged matching pipeline.
 - `application-logs.spec.ts`: real chunked HTTP fixture for opt-in operation,
-  tab switching, disconnect/offline export and resume. This is not a substitute
-  for router hardware testing or killing a deployed daemon.
+  tab switching, disconnect/offline export, resume, wrapping and page expansion.
+  It also checks rapid animation reversals, retained reading position, viewport
+  resizing and reduced motion. This is not a substitute for router hardware
+  testing or killing a deployed daemon.
 
 No performance improvement is claimed without measurements.
 

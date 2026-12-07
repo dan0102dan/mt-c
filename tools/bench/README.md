@@ -74,3 +74,34 @@ production builds produced byte-identical bundles. The old workflow's successful
 the CI baseline. Compare its job/step execution times separately from time spent
 waiting for a runner. Do not compare a failed or partially rerun pipeline with a
 single successful complete run, or report the sum of runner times as elapsed time.
+
+### Application-log expansion
+
+`frontend-log-expand.mjs` measures the production log viewer with 10,000 retained
+records and 20 new records per second. It exercises repeated expansion,
+restoration and rapid reversal at desktop and mobile widths, with wrapping on
+and off and while reading older entries. The SSE server is the same fixture
+used by the application-log browser tests; no router is contacted.
+
+```sh
+cd src/frontend
+bun --bun run build
+cd ../..
+bun tools/bench/frontend-log-expand.mjs --serve --out /tmp/log-expand.json
+```
+
+Use `--executable /path/to/chromium` for an installed browser, or `--cpu 4` for
+Chromium CPU throttling. The report records requestAnimationFrame intervals,
+long tasks, layout counts and visible areas without rendered rows. Raw frames
+are written beside the report. The idle phase uses the same incoming log stream
+and background effects. Run on an otherwise idle host; headless rAF measurements
+describe main-thread cadence, not physical monitor presentation or every user's
+device. This diagnostic is not a machine-dependent CI timing assertion.
+
+The [2026-12-07 production run](results/log-expand-2026-12-07.json) used
+Chromium 148.0.7778.96 with no CPU throttling. Across all six scenarios, the
+95th-percentile frame interval was at most 16.8 ms. No long task over 50 ms or
+uncovered log area was observed; at most 107 log rows were mounted. Two isolated
+33.3–33.4 ms rAF intervals occurred during desktop tail transitions. These are
+reported rather than treated as proof of constant 60 FPS or zero presentation
+drops on physical devices. Mobile-size runs use Chromium, not Safari/iOS.

@@ -80,6 +80,7 @@
 >
   <h2 id="application-logs-heading" class="sr-only">{t("Logs")}</h2>
   <LogsPanel
+    {active}
     entries={logs.entries}
     revision={logs.revision}
     onclear={() => logs.clear()}
@@ -87,6 +88,8 @@
       filter: t("Search application logs..."),
       clear: t("Clear local logs"),
       wrap: t("Wrap log lines"),
+      expand: t("Expand logs"),
+      collapse: t("Collapse logs"),
       scrollToBottom: t("Scroll to latest log"),
       results: t("Application log entries"),
       empty: t("No matching application logs"),
