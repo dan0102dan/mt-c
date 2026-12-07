@@ -49,6 +49,9 @@
   let controls_height = $state(0);
   let frame: HTMLDivElement;
   let viewport: HTMLDivElement;
+  let reveal: HTMLDivElement;
+  let content: HTMLDivElement;
+  let searchReveal: HTMLDivElement;
   let actions: HTMLDivElement;
   let list = $state<{
     refresh: () => void;
@@ -59,8 +62,7 @@
     ) => Promise<void>;
   }>();
   let motion: Animation | undefined;
-  let actionsMotion: Animation | undefined;
-  let searchMotion: Animation | undefined;
+  let companionMotions: Animation[] = [];
   let releasePage: (() => void) | undefined;
   let restoring = false;
   let restoreController: AbortController | undefined;
@@ -167,9 +169,9 @@
   function cancelMotion() {
     motionVersion++;
     motion?.cancel();
-    actionsMotion?.cancel();
-    searchMotion?.cancel();
-    motion = actionsMotion = searchMotion = undefined;
+    for (const animation of companionMotions) animation.cancel();
+    motion = undefined;
+    companionMotions = [];
   }
 
   async function finishMotion(version: number) {
@@ -201,42 +203,69 @@
     const version = ++motionVersion;
     const width = viewport.clientWidth;
     const height = viewport.clientHeight;
+    const remainingWidth = Math.max(0, width - compact.width);
+    const remainingHeight = Math.max(0, height - compact.height);
     const duration = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 240;
     const options: KeyframeAnimationOptions = {
       duration,
-      easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+      easing: "ease-in-out",
       fill: "both",
       direction: opening ? "normal" : "reverse",
     };
-    // Layout changes once. Only translation and clipping animate, so text is
-    // never scaled and the virtual list does not remeasure its width per frame.
+    // Fixed-size overflow clips move in opposite directions: their intersection
+    // reveals the panel, while the content's net translation stays unchanged.
+    // Every animated property is a transform; text and list geometry never scale.
     motion = viewport.animate(
       [
-        {
-          transform: `translate3d(${compact.left}px, ${compact.top}px, 0)`,
-          clipPath: `inset(0 ${Math.max(0, width - compact.width)}px ${Math.max(0, height - compact.height)}px 0 round 8px)`,
-        },
-        { transform: "translate3d(0, 0, 0)", clipPath: "inset(0 0 0 0 round 0px)" },
-      ],
-      options,
-    );
-    // Keep the rightmost controls on the moving edge instead of clipping them.
-    actionsMotion = actions.animate(
-      [
-        { transform: `translate3d(${compact.width - width}px, 0, 0)` },
+        { transform: `translate3d(${compact.left}px, ${compact.top}px, 0)` },
         { transform: "translate3d(0, 0, 0)" },
       ],
       options,
     );
-    searchMotion = viewport
-      .querySelector<HTMLElement>(".logs-search")
-      ?.animate(
+    companionMotions = [
+      reveal.animate(
         [
-          { clipPath: `inset(0 ${Math.max(0, width - compact.width)}px 0 0 round 8px)` },
-          { clipPath: "inset(0 0 0 0 round 8px)" },
+          { transform: `translate3d(${-remainingWidth}px, ${-remainingHeight}px, 0)` },
+          { transform: "translate3d(0, 0, 0)" },
         ],
         options,
+      ),
+      content.animate(
+        [
+          { transform: `translate3d(${remainingWidth}px, ${remainingHeight}px, 0)` },
+          { transform: "translate3d(0, 0, 0)" },
+        ],
+        options,
+      ),
+      actions.animate(
+        [
+          { transform: `translate3d(${-remainingWidth}px, 0, 0)` },
+          { transform: "translate3d(0, 0, 0)" },
+        ],
+        options,
+      ),
+      searchReveal.animate(
+        [
+          { transform: `translate3d(${-remainingWidth}px, 0, 0)` },
+          { transform: "translate3d(0, 0, 0)" },
+        ],
+        options,
+      ),
+    ];
+    const search = searchReveal.querySelector<HTMLElement>(".logs-search");
+    if (search)
+      companionMotions.push(
+        search.animate(
+          [
+            { transform: `translate3d(${remainingWidth}px, 0, 0)` },
+            { transform: "translate3d(0, 0, 0)" },
+          ],
+          options,
+        ),
       );
+    // Animations created together start on the same rendering opportunity.
+    // Keep their start pending while the new layout and rows are prepared;
+    // assigning this frame's timeline time would spend motion time on that work.
     motion.onfinish = () => void finishMotion(version);
   }
 
@@ -247,8 +276,7 @@
     moving = true;
     if (motion) {
       motion.reverse();
-      actionsMotion?.reverse();
-      searchMotion?.reverse();
+      for (const animation of companionMotions) animation.reverse();
       return;
     }
     userScrolledDuringMotion = false;
@@ -397,112 +425,120 @@
     aria-modal={floating ? true : undefined}
     aria-label={floating ? labels.results : undefined}
   >
-    <PanelSurface class="logs-panel">
-      {#snippet header()}
-        <div class="logs-controls" bind:clientHeight={controls_height}>
-          <SearchField
-            class="logs-search"
-            label={labels.filter}
-            bind:value={filter}
-            oninput={resetScroll}
-          />
-          <div class="logs-controls-actions" bind:this={actions}>
-            <Tooltip value={labels.wrap}>
-              <Button
-                type="button"
-                onclick={() => {
-                  cancelAnchorRestore();
-                  wrapPreference.current = !wrap;
-                }}
-                aria-label={labels.wrap}
-                aria-pressed={wrap}
-              >
-                <WrapText size={22} />
-              </Button>
-            </Tooltip>
-            <Tooltip value={labels.clear}>
-              <Button
-                type="button"
-                onclick={clearLines}
-                aria-label={labels.clear}
-                disabled={!hasEntries}
-              >
-                <Clear size={22} />
-              </Button>
-            </Tooltip>
-            <Tooltip value={labels.scrollToBottom}>
-              <Button type="button" onclick={scrollToBottom} aria-label={labels.scrollToBottom}>
-                <ScrollToBottom size={22} />
-              </Button>
-            </Tooltip>
-            <Tooltip value={expanded ? labels.collapse : labels.expand}>
-              <Button
-                type="button"
-                onclick={() => void toggleExpanded()}
-                aria-label={expanded ? labels.collapse : labels.expand}
-                aria-expanded={expanded}
-                aria-controls={panelId}
-                data-log-expand
-              >
-                {#if expanded}<Collapse size={22} />{:else}<Expand size={22} />{/if}
-              </Button>
-            </Tooltip>
-          </div>
-        </div>
-      {/snippet}
-
-      <div
-        bind:this={container}
-        bind:clientHeight={container_height}
-        onscroll={scrollTopChanges}
-        onwheel={cancelAnchorRestore}
-        ontouchstart={cancelAnchorRestore}
-        onpointerdown={cancelAnchorRestore}
-        class="container"
-        class:wrap
-        class:following={follow_tail}
-        role="region"
-        aria-label={labels.results}
-        tabindex="-1"
-      >
-        {#if hasEntries && filter.trim() && !items_filtered.length}
-          <div class="empty">{labels.empty}</div>
-        {/if}
-        {#key wrap}
-          <VirtualList
-            bind:this={list}
-            count={items_filtered.length}
-            getKey={(index) => items_filtered[index].id}
-            estimateSize={wrap ? LINE_HEIGHT * 3 : LINE_HEIGHT}
-            scrollElement={container}
-            revision={items_filtered}
-            onmeasure={() => measurements++}
-          >
-            {#snippet children(index)}
-              {@const item = items_filtered[index]}
-              <div class="line" class:session={item.kind === "session"}>
-                <span class="time">{logText(item.fields.time)}</span>
-                {#if item.kind === "session"}
-                  {labels.session ?? item.message}
-                {:else}
-                  <span class={Object.hasOwn(LOG_LEVELS, item.level) ? item.level : "unknown"}
-                    >{logLevel(item.level)[1]}</span
-                  >
-                  {@render highlighted(item.message)}
-                  {#each Object.entries(item.fields) as [key, value]}
-                    {#if key !== "time"}
-                      {" "}<span class="key">{logText(key)}=</span><span class="value"
-                        >{@render highlighted(value, false)}</span
-                      >
-                    {/if}
-                  {/each}
-                {/if}
+    <div bind:this={reveal} class="logs-reveal">
+      <div bind:this={content} class="logs-content">
+        <PanelSurface class="logs-panel">
+          {#snippet header()}
+            <div class="logs-controls" bind:clientHeight={controls_height}>
+              <div class="logs-search-viewport">
+                <div bind:this={searchReveal} class="logs-search-reveal">
+                  <SearchField
+                    class="logs-search"
+                    label={labels.filter}
+                    bind:value={filter}
+                    oninput={resetScroll}
+                  />
+                </div>
               </div>
-            {/snippet}
-          </VirtualList>
-        {/key}
+              <div class="logs-controls-actions" bind:this={actions}>
+                <Tooltip value={labels.wrap}>
+                  <Button
+                    type="button"
+                    onclick={() => {
+                      cancelAnchorRestore();
+                      wrapPreference.current = !wrap;
+                    }}
+                    aria-label={labels.wrap}
+                    aria-pressed={wrap}
+                  >
+                    <WrapText size={22} />
+                  </Button>
+                </Tooltip>
+                <Tooltip value={labels.clear}>
+                  <Button
+                    type="button"
+                    onclick={clearLines}
+                    aria-label={labels.clear}
+                    disabled={!hasEntries}
+                  >
+                    <Clear size={22} />
+                  </Button>
+                </Tooltip>
+                <Tooltip value={labels.scrollToBottom}>
+                  <Button type="button" onclick={scrollToBottom} aria-label={labels.scrollToBottom}>
+                    <ScrollToBottom size={22} />
+                  </Button>
+                </Tooltip>
+                <Tooltip value={expanded ? labels.collapse : labels.expand}>
+                  <Button
+                    type="button"
+                    onclick={() => void toggleExpanded()}
+                    aria-label={expanded ? labels.collapse : labels.expand}
+                    aria-expanded={expanded}
+                    aria-controls={panelId}
+                    data-log-expand
+                  >
+                    {#if expanded}<Collapse size={22} />{:else}<Expand size={22} />{/if}
+                  </Button>
+                </Tooltip>
+              </div>
+            </div>
+          {/snippet}
+
+          <div
+            bind:this={container}
+            bind:clientHeight={container_height}
+            onscroll={scrollTopChanges}
+            onwheel={cancelAnchorRestore}
+            ontouchstart={cancelAnchorRestore}
+            onpointerdown={cancelAnchorRestore}
+            class="container"
+            class:wrap
+            class:following={follow_tail}
+            role="region"
+            aria-label={labels.results}
+            tabindex="-1"
+          >
+            {#if hasEntries && filter.trim() && !items_filtered.length}
+              <div class="empty">{labels.empty}</div>
+            {/if}
+            {#key wrap}
+              <VirtualList
+                bind:this={list}
+                count={items_filtered.length}
+                getKey={(index) => items_filtered[index].id}
+                estimateSize={wrap ? LINE_HEIGHT * 3 : LINE_HEIGHT}
+                scrollElement={container}
+                revision={items_filtered}
+                onmeasure={() => measurements++}
+              >
+                {#snippet children(index)}
+                  {@const item = items_filtered[index]}
+                  <div class="line" class:session={item.kind === "session"}>
+                    <span class="time">{logText(item.fields.time)}</span>
+                    {#if item.kind === "session"}
+                      {labels.session ?? item.message}
+                    {:else}
+                      <span class={Object.hasOwn(LOG_LEVELS, item.level) ? item.level : "unknown"}
+                        >{logLevel(item.level)[1]}</span
+                      >
+                      {@render highlighted(item.message)}
+                      {#each Object.entries(item.fields) as [key, value]}
+                        {#if key !== "time"}
+                          {" "}<span class="key">{logText(key)}=</span><span class="value"
+                            >{@render highlighted(value, false)}</span
+                          >
+                        {/if}
+                      {/each}
+                    {/if}
+                  </div>
+                {/snippet}
+              </VirtualList>
+            {/key}
+          </div>
+        </PanelSurface>
       </div>
-    </PanelSurface>
+    </div>
   </div>
 </div>
 
@@ -522,10 +558,26 @@
     inset: 0;
     height: 100dvh;
     z-index: 12;
+    overflow: clip;
+  }
+  .logs-reveal,
+  .logs-content {
+    min-width: 0;
+  }
+  .floating .logs-reveal,
+  .floating .logs-content {
+    height: 100%;
+  }
+  .floating .logs-reveal {
+    overflow: clip;
     background: var(--bg-dark-extra);
   }
-  .logs-viewport[data-motion="true"] {
-    will-change: transform, clip-path;
+  .logs-viewport[data-motion="true"],
+  .logs-viewport[data-motion="true"] .logs-reveal,
+  .logs-viewport[data-motion="true"] .logs-content,
+  .logs-viewport[data-motion="true"] .logs-search-reveal,
+  .logs-viewport[data-motion="true"] :global(.logs-search) {
+    will-change: transform;
   }
   .floating :global(.logs-panel) {
     display: grid;
@@ -566,8 +618,14 @@
     gap: 0.5rem;
     flex-shrink: 0;
   }
-  .logs-controls :global(.logs-search) {
+  .logs-search-viewport {
     flex: 1;
+    min-width: 0;
+  }
+  .logs-search-viewport,
+  .logs-search-reveal {
+    overflow: clip;
+    border-radius: var(--radius-panel);
   }
   .logs-controls-actions :global(button[aria-pressed="true"]) {
     color: var(--blue);
@@ -627,7 +685,7 @@
     .logs-controls {
       flex-wrap: wrap;
     }
-    .logs-controls :global(.logs-search) {
+    .logs-search-viewport {
       flex-basis: 100%;
     }
     .logs-controls-actions {

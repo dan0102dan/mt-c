@@ -15,6 +15,7 @@
 
 #include "magitrickle/app.h"
 #include "magitrickle/dns_cache.h"
+#include "magitrickle/log_history.h"
 #include "magitrickle/loop.h"
 #include "magitrickle/system.h"
 
@@ -627,6 +628,55 @@ TEST netfilterd_hook_ok_and_bad_json(void) {
     PASS();
 }
 
+TEST netfilterd_diagnostics_omit_absent_fields_at_source(void) {
+    static const struct {
+        const char *request;
+        const char *message;
+    } cases[] = {
+        {"{}", " DBG received netfilter.d event:\n"},
+        {"{\"type\":null,\"table\":null}", " DBG received netfilter.d event:\n"},
+        {"{\"type\":\"\",\"table\":\"\"}", " DBG received netfilter.d event:\n"},
+        {"{\"type\":\" \\t\",\"table\":\"\\r\\n \"}", " DBG received netfilter.d event:\n"},
+        {"{\"type\":0,\"table\":false}", " DBG received netfilter.d event:\n"},
+        {"{\"type\":\"iptables\"}", " DBG received netfilter.d event: type=iptables\n"},
+        {"{\"table\":\"nat\"}", " DBG received netfilter.d event: table=nat\n"},
+        {"{\"action\":\"notify\",\"type\":\"iptables\",\"table\":\"nat\"}",
+         " DBG received netfilter.d event: type=iptables table=nat\n"},
+        {"{\"type\":\"unknown\",\"table\":\"null\"}",
+         " DBG received netfilter.d event: type=unknown table=null\n"},
+        {"{\"type\":\"undefined\",\"table\":\"custom table\"}",
+         " DBG received netfilter.d event: type=undefined table=custom table\n"},
+    };
+    harness_t *h = harness_start(false);
+    ASSERT(h != NULL);
+    const mt_log_level_t previous_level = mt_log_level();
+    mt_log_set_level(MT_LOG_DEBUG);
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        ASSERT(mt_log_history_enable(false));
+        ASSERT(mt_log_history_enable(true));
+        ASSERT_EQ(200, do_request("POST", "/api/v1/system/hooks/netfilterd", cases[i].request, NULL));
+        mt_log_history_state_t state;
+        mt_log_history_state(&state);
+        ASSERT_EQ(1u, state.count);
+        char line[512];
+        mt_log_history_piece_t piece;
+        ASSERT(mt_log_history_read(state.session, 1, 0, line, sizeof(line) - 1, &piece));
+        ASSERT_EQ(MT_LOG_DEBUG, piece.level);
+        ASSERT_EQ(piece.length, piece.copied);
+        line[piece.copied] = '\0';
+        const char *message = strchr(line, ' ');
+        ASSERT(message != NULL);
+        ASSERT_STR_EQ(cases[i].message, message);
+        ASSERT_EQ(503, routing_status());
+        mt_log_history_state(&state);
+        ASSERT_EQ(1u, state.count); /* A status check must not add diagnostic records. */
+    }
+    ASSERT(mt_log_history_enable(false));
+    mt_log_set_level(previous_level);
+    harness_stop(h);
+    PASS();
+}
+
 /* Mirrors Go's constant.IgnoredInterfaces (empty by default, a fixed
  * Keenetic virtual-interface list under the entware_kn build tag --
  * src/backend/constant/iface-ignore_entware_kn.go). Go's own dedicated
@@ -671,6 +721,7 @@ int main(int argc, char **argv) {
     RUN_TEST(config_snapshot_roundtrips_full_uint64_without_rounding);
     RUN_TEST(save_config_noop_without_path);
     RUN_TEST(netfilterd_hook_ok_and_bad_json);
+    RUN_TEST(netfilterd_diagnostics_omit_absent_fields_at_source);
     RUN_TEST(ignored_interfaces_list);
     GREATEST_MAIN_END();
 }

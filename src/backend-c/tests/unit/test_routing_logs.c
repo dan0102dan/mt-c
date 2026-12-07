@@ -239,6 +239,7 @@ TEST higher_priority_hosts_address_uses_the_direct_group_in_both_families(void)
     ASSERT(strstr(logs, "kind=AAAA addresses=2001:db8::220 domain=zws2-1.web.telegram.org"));
     ASSERT_EQ(2u, occurrences(logs, "group=Telegram Direct priority=400"));
     ASSERT_EQ(2u, occurrences(logs, "interface=eth2.2"));
+    ASSERT(!strstr(logs, " profile="));
     ASSERT(!strstr(logs, "interface=nwg1")); ASSERT(!strstr(logs, "routing address applied"));
     ASSERT_EQ(2u, f.writes); ASSERT_EQ(2u, f.queries);
     ASSERT(mt_id_equal(direct->group->id, f.queried[0]));
@@ -375,6 +376,84 @@ TEST selected_profile_interfaces_are_family_specific_and_blackhole_does_not_fall
     ASSERT(strstr(logs, "interface=eth2.2 profile=failover"));
     ASSERT(strstr(logs, "interface=blackhole profile=failover"));
     ASSERT(!strstr(logs, "configured-primary")); ASSERT(!strstr(logs, "group=Lower"));
+    fixture_clear(&f); PASS();
+}
+
+TEST routing_logs_omit_only_absent_optional_metadata(void)
+{
+    fixture_t f; fixture_init(&f); mt_log_set_level(MT_LOG_DEBUG);
+    test_route_t *r = add_route(&f, "00000001", "unknown", 0, false, "telegram.org");
+    r->active4 = NULL;
+    const char *values[] = {NULL, "", " \t\r\n\v\f", "unknown", "undefined", "null",
+                            "0", "false", " named profile "};
+    for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); i++) {
+        free(r->group->iface); free(r->group->profile);
+        r->group->iface = values[i] ? strdup(values[i]) : NULL;
+        r->group->profile = values[i] ? strdup(values[i]) : NULL;
+        assert(!values[i] || (r->group->iface && r->group->profile));
+        reset_capture(&f); dispatch(&f, "web.telegram.org", "149.154.167.220");
+        const char *logs = read_logs(&f);
+        ASSERT_EQ(1u, f.writes); ASSERT_EQ(1u, f.queries);
+        ASSERT_EQ(1u, occurrences(logs, " DBG routing set updated:"));
+        ASSERT_EQ(1u, occurrences(logs, " INF routing priority selected:"));
+        ASSERT(strstr(logs, "group=unknown priority=0 source=group interface=unavailable"));
+        if (i < 3) {
+            ASSERT(!strstr(logs, " configured_interface=")); ASSERT(!strstr(logs, " profile="));
+        } else {
+            char expected[128];
+            snprintf(expected, sizeof(expected), " configured_interface=%s", values[i]);
+            ASSERT_EQ(1u, occurrences(logs, expected));
+            snprintf(expected, sizeof(expected), " profile=%s", values[i]);
+            ASSERT_EQ(2u, occurrences(logs, expected));
+        }
+    }
+    fixture_clear(&f); PASS();
+}
+
+TEST failed_routing_writes_omit_absent_metadata_and_keep_profile_names(void)
+{
+    fixture_t f; fixture_init(&f);
+    test_route_t *r = add_route(&f, "00000001", "unknown", 300, false, "telegram.org");
+    free(r->group->iface); r->group->iface = strdup(" \t"); assert(r->group->iface);
+    const char *profiles[] = {NULL, "", " \t\r\n\v\f", "failover", "unknown"};
+    for (size_t i = 0; i < sizeof(profiles) / sizeof(profiles[0]); i++) {
+        free(r->group->profile);
+        r->group->profile = profiles[i] ? strdup(profiles[i]) : NULL;
+        assert(!profiles[i] || r->group->profile);
+        reset_capture(&f);
+        mt_fake_ipset_nl_fail_next(r->kernel, FAKE_IPSET_CALL_ADD, MT_ERR_IO);
+        dispatch(&f, "web.telegram.org", "149.154.167.220");
+        const char *logs = read_logs(&f);
+        ASSERT_EQ(1u, f.writes); ASSERT_EQ(1u, f.queries);
+        ASSERT_EQ(1u, occurrences(logs, " ERR routing set update failed:"));
+        ASSERT(!strstr(logs, "routing priority selected:"));
+        ASSERT(!strstr(logs, " configured_interface="));
+        ASSERT(strstr(logs, "group=unknown"));
+        ASSERT(strstr(logs, "ttl=3660 attempts=1 error="));
+        if (i < 3) {
+            ASSERT(!strstr(logs, " profile="));
+        } else {
+            char expected[128]; snprintf(expected, sizeof(expected), " profile=%s ", profiles[i]);
+            ASSERT(strstr(logs, expected));
+        }
+    }
+    fixture_clear(&f); PASS();
+}
+
+TEST routing_logs_preserve_oversized_optional_profiles(void)
+{
+    fixture_t f; fixture_init(&f); mt_log_set_level(MT_LOG_DEBUG);
+    test_route_t *r = add_route(&f, "00000001", "Profile", 300, false, "telegram.org");
+    r->group->profile = malloc(5000); assert(r->group->profile);
+    memset(r->group->profile, 'p', 5000);
+    memcpy(r->group->profile + 5000 - sizeof("PROFILE-END"), "PROFILE-END", sizeof("PROFILE-END"));
+    dispatch(&f, "web.telegram.org", "149.154.167.220");
+    const char *logs = read_logs(&f);
+    ASSERT_EQ(1u, f.writes); ASSERT_EQ(1u, f.queries);
+    ASSERT_EQ(2u, occurrences(logs, r->group->profile));
+    ASSERT(strstr(logs, "PROFILE-END ttl=3660 attempts=1\n"));
+    ASSERT(strstr(logs, "PROFILE-END\n"));
+    ASSERT(strstr(logs, "configured_interface=configured-primary"));
     fixture_clear(&f); PASS();
 }
 
@@ -546,6 +625,9 @@ int main(int argc, char **argv)
     RUN_TEST(info_disabled_skips_diagnostic_reads_but_keeps_routing_writes);
     RUN_TEST(cname_only_replies_use_cached_addresses_and_negative_answers_skip_selection);
     RUN_TEST(selected_profile_interfaces_are_family_specific_and_blackhole_does_not_fall_through);
+    RUN_TEST(routing_logs_omit_only_absent_optional_metadata);
+    RUN_TEST(failed_routing_writes_omit_absent_metadata_and_keep_profile_names);
+    RUN_TEST(routing_logs_preserve_oversized_optional_profiles);
     RUN_TEST(cname_and_address_records_reuse_membership_without_losing_their_context);
     RUN_TEST(repeated_records_share_one_lookup_and_keep_coalesced_writes_and_final_ttl);
     RUN_TEST(evicted_address_is_queried_again_without_dropping_later_records);

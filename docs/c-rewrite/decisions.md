@@ -4,6 +4,22 @@ Format: ID, status (proposed/accepted/superseded), context, decision,
 consequences. Phase 0 entries are **proposed** unless marked otherwise —
 final acceptance happens when the implementing phase starts.
 
+### Omit absent diagnostic fields at their producers (2026-12-08)
+
+**Status: accepted at the user's request.** Optional routing profile/interface,
+validated DNS resolver metadata and netfilter.d event metadata are formatted
+only when present. Whitespace-only optional strings count as absent. The DNS
+observer also stops repeating the constant `selected=unknown`; its inability
+to determine the resolver's selected answer remains documented explicitly.
+
+This happens before stdout and `history_append`, so the journal, SSE and browser
+retain a shorter source record. The WebUI no longer removes fields by their
+text. A real name `unknown`, `null` or `undefined`, a kernel `operstate=unknown`,
+and numeric/boolean values such as `0` or `false` remain meaningful data.
+There is no general parser or rewriting step in the logger and no rewriting
+of previously captured records. Log levels, routing decisions, batch identity,
+retry order, observer eligibility and HTTP event handling are unchanged.
+
 ### Hosts response source and routing priority diagnostics (2026-12-07)
 
 **Status: accepted at the user's request.** The former INFO message

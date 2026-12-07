@@ -346,7 +346,7 @@ static void observer_log(mt_dns_observer_t *s, const mt_dns_observe_result_t *re
         !observer_endpoint(packet, false, from, sizeof(from))) { s->stats.skipped++; return; }
     size_t length = strlen(domain);
     if (length > 1 && domain[length - 1] == '.') { domain[length - 1] = 0; }
-    const char *hint = "unknown", *encryption = "unknown";
+    const char *hint = "", *encryption = "";
     const mt_dns_resolver_t *resolver = mt_dns_resolvers_lookup(&s->resolvers,
         packet->src, packet->family == AF_INET ? 4 : 16, packet->src_port);
     /* This is a live-validated configuration hint. A provider mapping cannot
@@ -355,10 +355,12 @@ static void observer_log(mt_dns_observer_t *s, const mt_dns_observe_result_t *re
         hint = resolver->label;
         encryption = resolver->kind == MT_DNS_RESOLVER_DOH ? "doh" : "dot";
     }
-    MT_DEBUG("dns upstream observed: domain=%s qtype=%u from=%s upstream_peer=%s "
-             "resolver_hint=%s encryption=%s observed_elapsed_us=%" PRIu64
-             " attempts=%u rcode=%u truncated=%s selected=unknown",
-             domain, packet->qtype, from, peer, hint, encryption,
+    MT_DEBUG("dns upstream observed: domain=%s qtype=%u from=%s upstream_peer=%s"
+             "%s%s%s%s observed_elapsed_us=%" PRIu64
+             " attempts=%u rcode=%u truncated=%s",
+             domain, packet->qtype, from, peer,
+             *hint ? " resolver_hint=" : "", hint,
+             *encryption ? " encryption=" : "", encryption,
              result->elapsed_us, result->attempts, packet->flags & 15U,
              (packet->flags & MT_DNS_FLAG_TC) ? "true" : "false");
     s->stats.logs++;

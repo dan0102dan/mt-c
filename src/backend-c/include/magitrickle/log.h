@@ -13,6 +13,22 @@
 #ifndef MAGITRICKLE_LOG_H
 #define MAGITRICKLE_LOG_H
 
+#include <stdbool.h>
+
+/* Optional metadata is absent only when NULL, empty or ASCII whitespace.
+ * Literal names such as "unknown" remain values; never parse finished logs. */
+static inline bool mt_log_has_value(const char *value)
+{
+    if (!value) { return false; }
+    for (; *value; value++) {
+        switch (*value) {
+        case ' ': case '\t': case '\r': case '\n': case '\v': case '\f': break;
+        default: return true;
+        }
+    }
+    return false;
+}
+
 typedef enum mt_log_level {
     MT_LOG_TRACE = 0,
     MT_LOG_DEBUG,

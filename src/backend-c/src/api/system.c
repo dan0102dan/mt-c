@@ -387,9 +387,12 @@ static void handle_netfilterd_hook(mt_http_req_t *req, mt_http_res_t *res, void 
     }
     cJSON *type_j = cJSON_GetObjectItemCaseSensitive(json, "type");
     cJSON *table_j = cJSON_GetObjectItemCaseSensitive(json, "table");
-    MT_DEBUG("received netfilter.d event: type=%s table=%s",
-            cJSON_IsString(type_j) ? type_j->valuestring : "",
-            cJSON_IsString(table_j) ? table_j->valuestring : "");
+    const char *type = cJSON_IsString(type_j) ? type_j->valuestring : "";
+    const char *table = cJSON_IsString(table_j) ? table_j->valuestring : "";
+    if (!mt_log_has_value(type)) { type = ""; }
+    if (!mt_log_has_value(table)) { table = ""; }
+    MT_DEBUG("received netfilter.d event:%s%s%s%s",
+            type[0] ? " type=" : "", type, table[0] ? " table=" : "", table);
     cJSON_Delete(json);
 
     /* Never turned into an HTTP error response: the firmware fires this

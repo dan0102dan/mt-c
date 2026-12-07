@@ -291,6 +291,30 @@ for (const viewport of [
 
       await expand.click();
       await expect(view).toHaveAttribute("data-expanded", "true");
+      await expect(view).toHaveAttribute("data-motion", "true");
+      const positionsWithinPanel = () =>
+        view.evaluate((el) => {
+          const panelBounds = el.getBoundingClientRect();
+          return [
+            el.querySelector<HTMLElement>('[role="region"]')!,
+            el.querySelector<HTMLInputElement>('input[type="search"]')!,
+          ].map((element) => {
+            const bounds = element.getBoundingClientRect();
+            return { left: bounds.left - panelBounds.left, top: bounds.top - panelBounds.top };
+          });
+        });
+      const beforeFocus = await positionsWithinPanel();
+      // Native shortcut focus must not scroll the moving reveal masks.
+      await page.keyboard.press("Control+f");
+      await expect(search).toBeFocused();
+      const afterFocus = await positionsWithinPanel();
+      for (const [index, before] of beforeFocus.entries()) {
+        expect(Math.abs(afterFocus[index].left - before.left)).toBeLessThanOrEqual(1);
+        expect(Math.abs(afterFocus[index].top - before.top)).toBeLessThanOrEqual(1);
+      }
+      expect(
+        await search.evaluate((el: HTMLInputElement) => [el.selectionStart, el.selectionEnd]),
+      ).toEqual([0, "expand-row-".length]);
       await expectPageSized(view);
       await expect(view).not.toHaveAttribute("data-motion", "true");
       await expect.poll(async () => (await visibleLogAnchor(region))?.marker).toBe(anchor!.marker);
@@ -553,34 +577,34 @@ test("capture losses do not add warnings or interrupt received logs", async ({ p
   }
 });
 
-test("log highlighting preserves values, escapes markup and exports the original bytes", async ({
+test("log highlighting preserves server fields, escapes markup and exports the original bytes", async ({
   page,
 }) => {
   const api = await backend();
   const messages = [
-    "routing addresses applied: kind=A addresses=142.251.150.119,142.251.153.119 " +
+    "routing set updated: kind=A addresses=142.251.150.119,142.251.153.119 " +
       "domain=www.google.com matched=www.google.com group=OpenAI, Gemini etc " +
-      "interface=tun-us profile= ttl=3692 attempts=1 note=<svg/onload=window.__logInjection=true>",
-    "routing addresses applied: kind=AAAA addresses=2001:db8::1,2001:db8::2 " +
-      "domain=www.google.com group=OpenAI, Gemini etc interface=tun-us profile= ttl=3692 attempts=1",
+      "configured_interface=tun-us ttl=3692 attempts=1 note=<svg/onload=window.__logInjection=true>",
+    "routing set updated: kind=AAAA addresses=2001:db8::1,2001:db8::2 " +
+      "domain=www.google.com matched=www.google.com group=OpenAI, Gemini etc " +
+      "configured_interface=tun-us ttl=3692 attempts=1",
   ];
   try {
     api.set(true);
-    for (const message of messages) api.emit(message);
+    for (const message of messages) api.emit(message, 1);
     await setup(page, api.url);
     await openLogs(page);
     const panel = page.locator(".application-logs");
     const rows = panel.locator(".line:not(.session)");
     await expect(rows).toHaveCount(2);
-    await expect(rows.first()).toHaveText(`2026-11-11T00:00:00Z INF ${messages[0]}`);
+    await expect(rows.first()).toHaveText(`2026-11-11T00:00:00Z DBG ${messages[0]}`);
     await expect(rows.first().locator(".key")).toHaveText([
       "kind=",
       "addresses=",
       "domain=",
       "matched=",
       "group=",
-      "interface=",
-      "profile=",
+      "configured_interface=",
       "ttl=",
       "attempts=",
       "note=",
@@ -605,11 +629,66 @@ test("log highlighting preserves values, escapes markup and exports the original
     expect(ipColor).not.toBe(keyColor);
 
     await panel.getByRole("button", { name: "Wrap log lines", exact: true }).click();
-    await panel.getByRole("searchbox").fill("profile= ttl=3692");
+    await panel.getByRole("searchbox").fill("configured_interface=tun-us ttl=3692");
     await expect(rows).toHaveCount(2);
     await panel.getByRole("searchbox").fill("142.251.153.119");
     await expect(rows).toHaveCount(1);
-    await expect(rows.first()).toHaveText(`2026-11-11T00:00:00Z INF ${messages[0]}`);
+    await expect(rows.first()).toHaveText(`2026-11-11T00:00:00Z DBG ${messages[0]}`);
+    const downloading = page.waitForEvent("download");
+    await page
+      .locator(".settings-toolbar")
+      .getByRole("button", { name: "Export application logs", exact: true })
+      .click();
+    const stream = await (await downloading).createReadStream();
+    expect(stream).toBeTruthy();
+    const chunks: Buffer[] = [];
+    for await (const chunk of stream!) chunks.push(Buffer.from(chunk));
+    const content = Buffer.concat(chunks).toString("utf8");
+    expect(content.replace(/^# Recording session [^\n]*\n/, "")).toBe(
+      messages.map((message) => `2026-11-11T00:00:00Z DBG ${message}\n`).join(""),
+    );
+  } finally {
+    await api.close();
+  }
+});
+
+test("server-provided names and states remain visible, searchable and exportable", async ({
+  page,
+}) => {
+  const api = await backend();
+  const messages = [
+    "routing priority selected: kind=A addresses=192.0.2.1 domain=unknown.example " +
+      "group=unknown priority=0 source=group interface=tun-us profile=null label=undefined active=false",
+    "interface observation: index=0 operstate=unknown carrier=false",
+    "names: message=\"unknown error\" location='null island' group=OpenAI, Gemini etc enabled=false ttl=0",
+  ];
+  try {
+    api.set(true);
+    for (const message of messages) api.emit(message);
+    await setup(page, api.url);
+    await openLogs(page);
+    const panel = page.locator(".application-logs");
+    const rows = panel.locator(".line:not(.session)");
+    await expect(rows).toHaveCount(messages.length);
+    for (const [index, message] of messages.entries()) {
+      await expect(rows.nth(index)).toHaveText(`2026-11-11T00:00:00Z INF ${message}`);
+    }
+    await expect(rows.first().locator(".key")).toHaveText([
+      "kind=",
+      "addresses=",
+      "domain=",
+      "group=",
+      "priority=",
+      "source=",
+      "interface=",
+      "profile=",
+      "label=",
+      "active=",
+    ]);
+    await panel.getByRole("button", { name: "Wrap log lines", exact: true }).click();
+    await panel.getByRole("searchbox").fill("group=unknown");
+    await expect(rows).toHaveCount(1);
+    await expect(rows).toHaveText(`2026-11-11T00:00:00Z INF ${messages[0]}`);
     const downloading = page.waitForEvent("download");
     await page
       .locator(".settings-toolbar")
@@ -623,6 +702,7 @@ test("log highlighting preserves values, escapes markup and exports the original
     expect(content.replace(/^# Recording session [^\n]*\n/, "")).toBe(
       messages.map((message) => `2026-11-11T00:00:00Z INF ${message}\n`).join(""),
     );
+    expect(api.writes).toBe(0);
   } finally {
     await api.close();
   }
