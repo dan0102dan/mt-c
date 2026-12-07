@@ -39,6 +39,7 @@
 #include "magitrickle/auth.h"
 #include "magitrickle/dns_cache.h"
 #include "magitrickle/dns_query_log.h"
+#include "magitrickle/dns_observer.h"
 #include "magitrickle/dnspipeline.h"
 #include "magitrickle/dnsproxy.h"
 #include "magitrickle/dnsqueue.h"
@@ -90,6 +91,7 @@ struct daemon {
     mt_dnsqueue_t *dns_queue;
     mt_dns_queue_rules_t *dns_queue_rules;
     mt_dns_query_log_t *query_log;
+    mt_dns_observer_t *dns_observer;
     mt_dns_clients_t *dns_clients;
     mt_cache_t *cache;
     mt_dns_pipeline_t *pipeline;
@@ -128,6 +130,22 @@ static int64_t now_unix(void)
     return (int64_t)time(NULL);
 }
 
+/* Optional diagnostics borrow the loop, never the forwarding transport.
+ * INFO and quieter levels own no capture socket, pending table or timer. */
+static void sync_dns_observer(struct daemon *d)
+{
+    if (mt_log_level() > MT_LOG_DEBUG) {
+        mt_dns_observer_destroy(d->dns_observer);
+        d->dns_observer = NULL;
+    } else if (!d->dns_observer && d->loop && (d->proxy || d->dns_queue)) {
+        mt_err_t err = mt_dns_observer_create(d->loop, &d->dns_observer);
+        if (err != MT_OK) {
+            MT_WARN("DNS upstream diagnostics unavailable: %s; DNS forwarding continues",
+                    mt_err_str(err));
+        }
+    }
+}
+
 /* Reverse-order teardown of everything in `struct daemon`. Every
  * destroy/free/disable below is NULL-safe and idempotent, so this can be
  * called from any partially-constructed state (d is always zero-initialized
@@ -140,6 +158,8 @@ static mt_err_t daemon_teardown(struct daemon *d)
     mt_err_t first = MT_OK;
     mt_settings_runtime_stopped(d->settings);
     mt_settings_attach_loop(d->settings, NULL);
+    mt_dns_observer_destroy(d->dns_observer);
+    d->dns_observer = NULL;
     mt_update_shutdown();
 #ifdef MT_ENTWARE_KN
     mt_kn_ifstate_service_destroy(d->interface_service);
@@ -233,6 +253,7 @@ static void reload_config(struct daemon *d)
         return;
     }
     mt_err_t err = mt_app_reload_config(d->app, d->config_path);
+    sync_dns_observer(d);
     mt_httpd_revalidate_streams(d->http_tcp);
     if (d->proxy) {
         mt_dnsproxy_set_disable_flags(d->proxy,
@@ -652,6 +673,7 @@ static mt_err_t daemon_apply_live_settings(mt_app_config_t *next, void *userdata
     next->log_level = NULL; /* transfer this single owned string */
     free(previous_log_level);
     mt_log_set_level(mt_log_level_from_str(d->cfg->app.log_level));
+    sync_dns_observer(d);
     if (d->proxy) {
         mt_dnsproxy_set_disable_flags(d->proxy, d->cfg->app.dns_proxy.disable_fake_ptr,
                                       d->cfg->app.dns_proxy.disable_drop_aaaa);
@@ -821,6 +843,8 @@ static mt_err_t daemon_start(struct daemon *d, mt_config_t *cfg, const char *con
             return err;
         }
     }
+
+    sync_dns_observer(d);
 
     sigset_t set;
     sigemptyset(&set);

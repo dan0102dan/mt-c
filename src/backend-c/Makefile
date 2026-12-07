@@ -85,6 +85,7 @@ CORE_SRCS := \
     src/platform/loop.c \
     src/dns/wire.c \
     src/dns/query_log.c \
+    src/dns/observe.c \
     src/interfaces/dns_clients.c \
     src/dns/proxy.c \
     src/dns_cache/cache.c \
@@ -124,6 +125,8 @@ CONFIG_SRCS := \
 # provides the feed sysroots for the full cross daemon build).
 NETFILTER_SRCS := \
     src/platform/dnsqueue.c \
+    src/platform/dns_observer.c \
+    src/platform/dns_resolvers.c \
     src/netfilter/dns_queue_rules.c \
     src/netfilter/ipset.c \
     src/netfilter/ipset_nl_real.c \
@@ -346,6 +349,22 @@ $(BUILDDIR)/tests/test_dns_stream: tests/unit/test_dns_stream.c $(LIB_OBJS) $(TE
 $(BUILDDIR)/tests/test_dns_query_alloc: tests/unit/test_dns_query_alloc.c $(LIB_OBJS) $(TEST_SUPPORT_OBJS)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -Itests/vendor -Itests/unit $(LDFLAGS) -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=memmove -Wl,--wrap=realloc -o $@ $< $(LIB_OBJS) $(TEST_SUPPORT_OBJS) $(LDLIBS) $(DEP_LIBS)
+
+$(BUILDDIR)/tests/test_dns_observe: tests/unit/test_dns_observe.c $(LIB_OBJS) $(TEST_SUPPORT_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -Itests/vendor -Itests/unit $(LDFLAGS) -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -o $@ $< $(LIB_OBJS) $(TEST_SUPPORT_OBJS) $(LDLIBS) $(DEP_LIBS)
+
+$(BUILDDIR)/tests/test_dns_observer: tests/unit/test_dns_observer.c src/platform/dns_observer.c $(LIB_OBJS) $(TEST_SUPPORT_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -Itests/vendor -Itests/unit $(LDFLAGS) -o $@ $< $(filter-out $(BUILDDIR)/src/platform/dns_observer.o,$(LIB_OBJS)) $(TEST_SUPPORT_OBJS) $(LDLIBS) $(DEP_LIBS)
+
+$(BUILDDIR)/tests/test_dns_observer_lifecycle: tests/unit/test_dns_observer_lifecycle.c $(MAIN_SRC) $(LIB_OBJS) $(TEST_SUPPORT_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -Itests/vendor -Itests/unit $(LDFLAGS) -Wl,--wrap=mt_dns_observer_create -Wl,--wrap=mt_dns_observer_destroy -o $@ $< $(LIB_OBJS) $(TEST_SUPPORT_OBJS) $(LDLIBS) $(DEP_LIBS)
+
+$(BUILDDIR)/dns-observer-peer: ../../tools/bench/dns-observer-host.c $(LIB_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $< $(LIB_OBJS) $(LDLIBS) $(DEP_LIBS)
 
 # Exercise SIGPIPE when a restore child exits between poll(POLLOUT) and write.
 # The wrapper is linker-local to this test; the daemon uses the real write().

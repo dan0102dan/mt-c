@@ -35,6 +35,22 @@ jobs:
           timeout 30s build/host/tests/test_ipset_refresh_app -v 2>&1 | tee recovery-ipset-app.log
           timeout 30s build/host/tests/test_ipset_nl_parser -v 2>&1 | tee recovery-ipset-parser.log
           timeout 30s build/host/tests/test_ipset_nl_commands -v 2>&1 | tee recovery-ipset-wire.log
+      - name: Passive DNS observer kernel checks and resource measurements
+        run: |
+          set -euo pipefail
+          make -C src/backend-c -j"$(nproc)" ENTWARE_KN=1 CFLAGS_EXTRA=-Werror build/host/dns-observer-peer
+          sudo unshare --net timeout 180s python3 tools/bench/run_dns_observer.py \
+            --check --benchmark --output "$RUNNER_TEMP/dns-observer-results" \
+            2>&1 | tee src/backend-c/recovery-dns-observer.log
+      - name: Preserve DNS observer measurements
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dns-observer-kernel-measurements
+          path: |
+            ${{ runner.temp }}/dns-observer-results/
+            src/backend-c/recovery-dns-observer.log
+          retention-days: 14
       - name: Real kernel recovery (iptables-legacy and iptables-nft)
         working-directory: src/backend-c
         run: |
