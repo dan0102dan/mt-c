@@ -406,6 +406,12 @@ Source: root Makefile, `files/**`, CI workflow.
 ## 11. Logging
 
 zerolog console output to stdout; levels trace…disabled via `logLevel`.
+
+Optional DEBUG/TRACE diagnostics observe UDP exchanges on loopback without
+changing DNS/routing. INFO+ releases capture resources. Per-hop endpoint and
+arrival interval are observational; provider labels are validated configuration
+hints, not selected-answer or cache attribution. See
+[DNS upstream diagnostics](../dns-upstream-observation.md).
 Log *content* is not part of the contract except: init scripts pipe stdout;
 keep level names and the general "human console line" style. C-verify: MAN.
 

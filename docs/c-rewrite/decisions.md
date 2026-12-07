@@ -5297,3 +5297,41 @@ without overriding the format version; the YAML roundtrip, compiled-header
 checks (including unattached/999.999.999), and the real guest update/restart
 verify the fixed format marker and preserved data. This does not claim support
 for an incompatible future YAML generation.
+
+
+## Passive local DNS upstream diagnostics (2026-12-07)
+
+At the user’s request, add bounded DEBUG/TRACE observation of loopback UDP
+DNS exchanges with local encrypted-DNS proxies. INFO and quieter thresholds
+allocate no observer state, open no packet socket and perform no discovery.
+The existing live log-level application starts/stops the observer; normal DNS
+proxy/NFQUEUE traffic, routing, configuration schema and journal remain intact.
+Observer errors never stop forwarding.
+
+Use one nonblocking AF_PACKET/SOCK_DGRAM socket bound to loopback with cBPF,
+not additional NFQUEUE verdicts, resolver debug logs or dnsmasq.dns subscribers.
+Track 128 full tuple/interface/ID/question identities in a fixed four-way table;
+parse no answer records and allocate no per-packet storage. Limit receive work
+to 16 packets per callback, 2048 packets and 32 event lines per second window.
+Overflow pauses capture for one second and discards correlations. Idle capture
+has no timer. Kernel packet timestamps preserve intervals when both packets
+wait in the receive queue; missing timestamps or clock discontinuities fail
+closed for diagnostics.
+
+DoH process arguments and bounded Stubby YAML supply resolver_hint metadata.
+Only a single TLS-only Stubby upstream is identifiable; competing providers,
+unknown arguments, stale process/config identity and discovery limits suppress
+labels. Validate only an emitted label’s process, under the line-rate cap.
+Discovery runs on activation, with explicit reactivation after service changes.
+The hint is a configuration snapshot, not proof of what a resolver selected.
+Do not join across ndnproxy/dnsmasq ID rewriting, infer cache hits from silence,
+or attach guessed provider information to routing records.
+
+The first version deliberately captures only loopback, avoiding socket filter
+work for ordinary WAN/LAN traffic. TCP, fragments, IPv6 extension headers in
+the live filter and oversized packets remain unobserved. The fixed memory
+budget is persistent state, not a bound on RSS including transient discovery.
+Native tests, sanitizer cases, kernel regression and reproducible paired
+benchmarks accompany the change. Benchmark process CPU excludes kernel work
+charged elsewhere and cannot establish physical-router performance.
+See [usage and measurement boundaries](../dns-upstream-observation.md).

@@ -1,0 +1,44 @@
+{
+  "scope": "host production proxy plus optional loopback AF_PACKET observer; no routing/firewall writes",
+  "caveats": [
+    "synthetic local replies, no TLS/provider benchmark",
+    "not router hardware or firmware",
+    "high-rate observations intentionally pause at the production budget",
+    "CPU is the proxy process only; filter/softirq work charged elsewhere is not measured",
+    "sender and synthetic upstream process CPU are outside the process measurement"
+  ],
+  "binary": "/home/runner/work/mt-c/mt-c/src/backend-c/build/host/dns-observer-peer",
+  "binary_sha256": "7359171cc52408d94d4867f7bdcfd2c9068cf45c56d2296a4de20a3cd4d2ff05",
+  "source_sha256": {
+    "tools/bench/run_dns_observer.py": "f255f2dff983189563afe7d124c797d1c296c9dcd59df8aa28dff308f049d76d",
+    "tools/bench/dns-observer-host.c": "bf2dfde09c21e71322839ef42c4178a3191dbe6138d188c898d8acbb5076ba37",
+    "src/backend-c/src/platform/dns_observer.c": "fb0208dd403aa016d5072d5497534d10e995f9b5ba6e1c2ff3ff25649d1abdb7",
+    "src/backend-c/src/platform/dns_resolvers.c": "250541c05ad537b4f4ed1c5bf0b1574b4b9f0bea9cdd715217e09536497bf1dd",
+    "src/backend-c/src/dns/observe.c": "281f1e14625a83054e4f7a5d40646326cb337d2ef226a26a3b3673b60c4d6c85",
+    "src/backend-c/src/dns/proxy.c": "7ce62b0c76f37b064fbb29c37d9a7b2ba04b45f990d6ac03ff2c1808751d0366",
+    "src/backend-c/include/magitrickle/dns_observer.h": "8362db67a04c18482b6de5de5ccf0af537574177ff5d1c52c1d6e3f759a31c4d",
+    "src/backend-c/include/magitrickle/dns_resolvers.h": "9ed75afc70eb253ee0464b97dcb4dbbbcd9bcf738d3e4a437c04db20a05d9df0",
+    "src/backend-c/include/magitrickle/dns_observe.h": "3c4401932c8b1647c84dfa7016f207f46598f3d2fc8283b5ce06f8ee4b5cffe6"
+  },
+  "git_commit": "43892ef8bfa6ea59b54bb0a42540f347eb01d839",
+  "host": [
+    "Linux",
+    "runnervmdxvd2",
+    "7.0.0-1020-azure",
+    "#21~24.04.2-Ubuntu SMP PREEMPT Tue Nov 10 01:36:36 UTC 2026",
+    "x86_64",
+    "x86_64"
+  ],
+  "python": "3.12.3 (main, Aug 31 2026, 10:18:26) [GCC 13.3.0]",
+  "started_unix": 1796627458.2323232,
+  "parameters": {
+    "repeats": 3,
+    "duration": 3,
+    "idle_seconds": 2,
+    "warmup_seconds": 0.5,
+    "normal_qps": 100,
+    "high_qps": 3000
+  },
+  "mapped_doh": "synthetic https-dns-proxy process at 127.0.0.1:40510; includes bounded /proc validation and label formatting",
+  "logging": "both variants format proxy DEBUG logs to /dev/null; enabled also formats bounded observer logs"
+}
