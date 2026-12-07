@@ -13,6 +13,7 @@
 typedef struct family_state {
     bool rule_added;
     bool blackhole_added;
+    bool route_verified; /* diagnostics: last per-family reconciliation succeeded */
     bool iface_route_present;
     bool iface_has_gw;
     uint8_t gw[16];
@@ -346,6 +347,7 @@ static mt_err_t reconcile_family(mt_ipset_to_link_t *l, int family)
     mt_err_t err = mt_failover_reconcile(names, count, family, &ops, l, &selected);
     if (err == MT_OK) {
         fs->selected = selected;
+        fs->route_verified = true;
         if (l->n_interfaces && previous != selected) {
             MT_INFO("route profile switched: chain=%s family=%d interface=%s", l->chain_name,
                     family, selected == SIZE_MAX ? MT_IPSET_TO_LINK_BLACKHOLE : names[selected]);
@@ -356,6 +358,9 @@ static mt_err_t reconcile_family(mt_ipset_to_link_t *l, int family)
 
 static mt_err_t insert_family_routes(mt_ipset_to_link_t *l, int family)
 {
+    /* A failed profile reconfiguration may restore an older candidate list.
+     * Do not interpret a stale selected index until that family is reconciled. */
+    family_state(l, family)->route_verified = false;
     mt_rtnl_default_route_t actual;
     mt_err_t err = mt_rtnl_get_default_route(l->rtnl, family, l->table, 20, &actual);
     if (err != MT_OK) { return err; }
@@ -468,6 +473,23 @@ bool mt_ipset_to_link_uses_interface(const mt_ipset_to_link_t *l, const char *na
         if (strcmp(l->interfaces[i], name) == 0) { return true; }
     }
     return false;
+}
+
+const char *mt_ipset_to_link_active_interface(const mt_ipset_to_link_t *l, int family) {
+    if (!l || !l->enabled) { return NULL; }
+    const family_state_t *state;
+    if (family == AF_INET && l->ipt4) { state = &l->v4; }
+    else if (family == AF_INET6 && l->ipt6) { state = &l->v6; }
+    else { return NULL; }
+    if (!state->rule_added || !state->blackhole_added || !state->route_verified) { return NULL; }
+    if (state->selected == SIZE_MAX) {
+        return state->iface_route_present ? NULL : MT_IPSET_TO_LINK_BLACKHOLE;
+    }
+    if (!state->iface_route_present) { return NULL; }
+    if (l->n_interfaces) {
+        return state->selected < l->n_interfaces ? l->interfaces[state->selected] : NULL;
+    }
+    return state->selected == 0 ? l->iface_name : NULL;
 }
 
 static void free_interfaces(char **names, size_t count)
