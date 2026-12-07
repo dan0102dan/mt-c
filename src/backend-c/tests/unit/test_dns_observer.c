@@ -363,13 +363,50 @@ TEST paired_hops_are_observed_without_winner_or_stale_provider_claims(void)
     enqueue(true, 9); dispatch(s);
     ASSERT_EQ(UINT64_C(1), s->stats.replies); ASSERT_EQ(UINT64_C(1), s->stats.logs);
     ASSERT(strstr(mock.last_log, "from=127.0.0.1:53000 upstream_peer=127.0.0.1:5053"));
-    ASSERT(strstr(mock.last_log, "resolver_hint=https://dns.example/dns-query"));
-    ASSERT(strstr(mock.last_log, "attempts=1")); ASSERT(strstr(mock.last_log, "selected=unknown"));
+    ASSERT(strstr(mock.last_log, "resolver_hint=https://dns.example/dns-query encryption=doh"));
+    ASSERT(strstr(mock.last_log, "attempts=1 rcode=0 truncated=false"));
+    ASSERT(!strstr(mock.last_log, " selected="));
     mock.provider_valid = false;
     enqueue(false, 10); enqueue(true, 10); dispatch(s);
-    ASSERT(strstr(mock.last_log, "resolver_hint=unknown"));
+    ASSERT(!strstr(mock.last_log, " resolver_hint=")); ASSERT(!strstr(mock.last_log, " encryption="));
+    ASSERT(!strstr(mock.last_log, " selected="));
+    ASSERT(strstr(mock.last_log, "upstream_peer=127.0.0.1:5053 observed_elapsed_us="));
+    ASSERT(strstr(mock.last_log, "attempts=1 rcode=0 truncated=false"));
     ASSERT_EQ(UINT64_C(2), s->stats.logs); ASSERT_EQ(2U, mock.validates);
     enqueue(true, 10); dispatch(s); ASSERT_EQ(UINT64_C(2), s->stats.logs);
+    mt_dns_observer_destroy(s); PASS();
+}
+
+TEST unmapped_peers_omit_resolver_fields_but_keep_zero_and_false_values(void)
+{
+    reset(); mt_dns_observer_t *s = NULL;
+    ASSERT_EQ(MT_OK, mt_dns_observer_create(fake_loop(), &s));
+    enqueue(false, 11); put16(mock.queue[0].bytes + 22, 53);
+    enqueue(true, 11); put16(mock.queue[1].bytes + 20, 53);
+    dispatch(s);
+    ASSERT_EQ(UINT64_C(1), s->stats.replies); ASSERT_EQ(UINT64_C(1), s->stats.logs);
+    ASSERT_EQ(0U, mock.validates);
+    ASSERT_STR_EQ("dns upstream observed: domain=a qtype=1 from=127.0.0.1:53000 "
+                  "upstream_peer=127.0.0.1:53 observed_elapsed_us=0 attempts=1 rcode=0 truncated=false",
+                  mock.last_log);
+    mt_dns_observer_destroy(s); PASS();
+}
+
+TEST validated_dot_labels_are_retained_in_full(void)
+{
+    reset(); mt_dns_observer_t *s = NULL;
+    ASSERT_EQ(MT_OK, mt_dns_observer_create(fake_loop(), &s));
+    mt_dns_resolver_t *resolver = &s->resolvers.entries[0];
+    resolver->kind = MT_DNS_RESOLVER_DOT;
+    memset(resolver->label, 'd', sizeof(resolver->label));
+    memcpy(resolver->label, "tls://", sizeof("tls://") - 1);
+    memcpy(resolver->label + sizeof(resolver->label) - sizeof(".example:853"),
+           ".example:853", sizeof(".example:853"));
+    enqueue(false, 12); enqueue(true, 12); dispatch(s);
+    ASSERT_EQ(UINT64_C(1), s->stats.logs); ASSERT_EQ(1U, mock.validates);
+    ASSERT(strstr(mock.last_log, resolver->label));
+    ASSERT(strstr(mock.last_log, ".example:853 encryption=dot observed_elapsed_us=0 "));
+    ASSERT(!strstr(mock.last_log, " selected="));
     mt_dns_observer_destroy(s); PASS();
 }
 
@@ -536,6 +573,8 @@ int main(int argc, char **argv)
     RUN_TEST(disabled_is_inert_and_activation_is_bounded);
     RUN_TEST(kernel_filter_selects_dns_and_deduplicates_loopback);
     RUN_TEST(paired_hops_are_observed_without_winner_or_stale_provider_claims);
+    RUN_TEST(unmapped_peers_omit_resolver_fields_but_keep_zero_and_false_values);
+    RUN_TEST(validated_dot_labels_are_retained_in_full);
     RUN_TEST(queued_packets_keep_kernel_arrival_duration);
     RUN_TEST(missing_or_malformed_timestamps_never_fall_back_to_receive_time);
     RUN_TEST(realtime_steps_before_and_during_batch_discard_pending_timing);

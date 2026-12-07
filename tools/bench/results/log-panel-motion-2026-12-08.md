@@ -1,18 +1,28 @@
-# Log-panel motion: baseline / final comparison
+# Log-panel motion: historical baseline / e9a770c comparison
 
 Date: 2026-12-08. The [complete JSON report](log-panel-motion-2026-12-08.json)
 retains every normal, repeated and CPU4 report without rounding. Tables round
 milliseconds to one decimal place. Intermediate candidates are excluded.
 
+The measured candidate is **`e9a770cb78bd9bf3105df0582d326b7f2773d336`**.
+Throughout this report, “final” means that historical candidate. All metrics,
+hashes and validation counts below belong to that revision.
+
+The subsequent follow-up omits absent optional fields at backend emission and
+removes the duplicate UI filter. Its animation implementation is unchanged, but
+**no new performance measurement series was run for the follow-up**. These
+results must not be presented as measurements of the updated source or bundle.
+
 ## Conditions and provenance
 
-- Baseline: `8fb3f8b528773c46ccb0705ca3702320fb774342`. Final: the source snapshot in this change; source and production asset SHA-256 values are in the JSON.
+- Baseline: `8fb3f8b528773c46ccb0705ca3702320fb774342`. Final: `e9a770cb78bd9bf3105df0582d326b7f2773d336`; historical source and production asset SHA-256 values are in the JSON.
 - Baseline assets: `index-DBQYhEOb.js`, `index-fQNuioBv.css`; final assets: `index-xovhIRfn.js`, `index-Cg_muy8h.css`.
 - Bun 1.4.5, production builds, headless Chromium 148.0.7778.96, Linux x86_64. No simultaneous test/build/browser jobs during measurement.
 - Each scenario: 10,000 initial records, 20 new synthetic SSE records/s, idle phase, four expand/collapse cycles, six rapid toggles at 55ms intervals. Background effects remain at application defaults.
 - Normal runs use CPU×1. One full run per version covers six scenarios; two additional alternating pairs repeat desktop `nowrap-tail` and `wrap-tail`. `wrap-middle` and mobile remain single-run.
 - Duration remains **240ms**. Final uses transform-only reveal wrappers, `ease-in-out`, non-scrollable `overflow:clip` masks, and the browser's pending animation start.
 - All retained runs use the same geometry/coverage probe. The final harness adds optional `--trace` capture and report metadata; CPU4 captures used an equivalent scratch copy before the switch was added. Both harness hashes are recorded.
+- The recorded harness hashes refer to the measured version, whose synthetic line included `profile=`. The current harness omits that empty token; its fixture change was not remeasured and does not replace the historical hash.
 
 ## Full normal run: all six scenarios
 
@@ -103,9 +113,12 @@ It is not a measurement of physical presentation duration.
 
 ## Reproduction
 
-Build and preserve the baseline `dist/` from the commit above, then build the
-final source. Run both bundles with the current harness on an otherwise idle
-host; substitute paths to the saved bundle and installed Chromium.
+Build and preserve the baseline `dist/` from the baseline commit above, then
+build the measured candidate at `e9a770cb78bd9bf3105df0582d326b7f2773d336`.
+Run both saved bundles with the harness from that measured commit on an
+otherwise idle host; substitute paths to the bundles and installed Chromium.
+Use the recorded historical fixture and hashes when reproducing this comparison.
+Running the current source or harness creates a new comparison.
 
 ```sh
 bun tools/bench/frontend-log-expand.mjs --serve \
@@ -114,6 +127,7 @@ bun tools/bench/frontend-log-expand.mjs --serve \
   --out /tmp/log-motion-before.json
 
 bun tools/bench/frontend-log-expand.mjs --serve \
+  --preview-dir /path/to/e9a770c-dist \
   --executable /path/to/chrome-headless-shell \
   --out /tmp/log-motion-final.json
 ```
@@ -130,8 +144,14 @@ normal and traced outliers are retained rather than excluded from the report.
 
 ## Functional verification
 
-Final source: `bun run check` (0 errors/warnings), production build, **17/17**
-log-view unit tests and **15/15** application-log Playwright scenarios passed.
+Measured commit `e9a770c`: `bun run check` (0 errors/warnings), production build,
+**17/17** log-view unit tests and **15/15** application-log Playwright scenarios passed.
 Production desktop/mobile states and intermediate animation frames were viewed.
 These checks cover behavior and state preservation; they are separate from
 the performance diagnostics above.
+
+The follow-up passed its separate functional checks: **11/11** log-view unit
+tests after removal of the UI filter, **15/15** application-log browser scenarios,
+`bun run check` (0 errors/warnings), and a production build. These checks verify
+the follow-up's behavior; they do not constitute another performance run or
+replace the historical results above.

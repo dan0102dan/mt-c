@@ -1,12 +1,14 @@
 {
   "schemaVersion": 2,
   "date": "2026-12-08",
-  "status": "final",
-  "comparison": "baseline versus final implementation",
+  "status": "historical",
+  "measuredCommit": "e9a770cb78bd9bf3105df0582d326b7f2773d336",
+  "comparison": "baseline versus measured candidate e9a770c",
+  "reportScope": "All measurements, source and asset hashes, harness hashes, and validation counts describe the measured commit. They are not measurements of the subsequent backend field-omission follow-up.",
   "provenance": {
     "baselineCommit": "8fb3f8b528773c46ccb0705ca3702320fb774342",
     "candidate": {
-      "kind": "Source snapshot included with this report; based on baselineCommit",
+      "kind": "Historical source snapshot at measuredCommit; based on baselineCommit",
       "branch": "fix/log-panel-motion-and-fields",
       "description": "Transform-only reveal, ease-in-out, overflow:clip masks, browser pending start, and display-only omission of absent fields.",
       "sourceFilesSha256": {
@@ -32,7 +34,7 @@
       "path": "tools/bench/frontend-log-expand.mjs",
       "initialBaselineNormalSha256": "4dc034b765ec320e720879beca0862799ae6698b8824f4a7f6636e946f3340b4",
       "finalSha256": "60a471396f3dd5c9837c8953df75f7df7634b91dfd4c25c0b8e973a32552b2b4",
-      "note": "The geometry/coverage probe is identical in all retained runs. The final harness adds an optional --trace switch and tracing metadata. CPU4 traces used the equivalent tracing-enabled scratch copy before that switch was added."
+      "note": "The geometry/coverage probe is identical in all retained runs. The final harness adds an optional --trace switch and tracing metadata. CPU4 traces used the equivalent tracing-enabled scratch copy before that switch was added. These hashes identify the historical measured harness. The subsequent fixture removes the empty profile= token; that updated harness has not been used for a new measurement series."
     },
     "inputReports": [
       {
@@ -72,6 +74,11 @@
       "system": "Linux",
       "architecture": "x86_64"
     }
+  },
+  "followUp": {
+    "description": "Absent optional fields are omitted at backend emission, and the duplicate UI field filter is removed. The animation implementation is unchanged.",
+    "performanceRemeasured": false,
+    "validationScope": "The validation section retains the measured commit's historical 17 unit tests and 15 E2E scenarios. Follow-up functional validation is reported separately and does not update these performance results."
   },
   "conditions": {
     "production": true,

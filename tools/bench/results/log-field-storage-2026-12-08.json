@@ -1,0 +1,120 @@
+{
+  "title": "Source-level omission of absent log fields: exact payload-byte accounting",
+  "date": "2026-12-08",
+  "method": "UTF-8 byte lengths of literal fragments removed from otherwise identical records. This is deterministic string accounting, not a timing benchmark, heap measurement or RSS measurement.",
+  "baselineCommit": "e9a770cb78bd9bf3105df0582d326b7f2773d336",
+  "candidate": {
+    "kind": "Source snapshot included with this report; identified by SHA-256 below",
+    "sources": {
+      "src/backend-c/include/magitrickle/log.h": "fd761d7cb40549135986506e180fb41706255d80a22f4cdbbe27252b6e52801b",
+      "src/backend-c/src/main/main.c": "f733d642f6900fb26c5c356d2133c99b16cb30a37da10c060fb06c57c39bd514",
+      "src/backend-c/src/platform/dns_observer.c": "a2e814d90b4ee8e9e78cfe83e5ffe20272a6668176a84eff68f4a1fa999c83b7",
+      "src/backend-c/src/api/system.c": "d22597d7aa83aea561ad0a5e6ccb4fa81e47d1a1781d233ff3f0ab1af2e168c9",
+      "src/backend-c/src/logging/log_history.inc": "f60a6b51ea701f6e745ad47d003ad87888274d6ba3ba193eadc552781c89af4a",
+      "src/backend-c/src/logging/log.c": "f3858fec0e9c673d55d05efdef5635c79476383a11ab41feb086d7f156ebf7f7",
+      "src/frontend/src/modules/logs/history.ts": "0fcb8fd333dffd4660e681e54c8c04ea9b7e89acb17ae2fb0a374f7b22671e05",
+      "src/frontend/src/modules/logs/log-view.ts": "15cc419a2caa2a2f4a0694fcad8871d8a20ee91f3978cb072b88d31b4911f2b4",
+      "src/frontend/src/modules/logs/LogsPanel.svelte": "e406d8950e23e9eac92f2cc848d8bc3692bb4de80781b9275728feb71f0a6659"
+    }
+  },
+  "fragments": [
+    {
+      "id": "empty_profile",
+      "text": " profile=",
+      "utf8Bytes": 9
+    },
+    {
+      "id": "empty_configured_interface",
+      "text": " configured_interface=",
+      "utf8Bytes": 22
+    },
+    {
+      "id": "unobservable_selection",
+      "text": " selected=unknown",
+      "utf8Bytes": 17
+    },
+    {
+      "id": "unmapped_resolver_hint",
+      "text": " resolver_hint=unknown",
+      "utf8Bytes": 22
+    },
+    {
+      "id": "unmapped_encryption",
+      "text": " encryption=unknown",
+      "utf8Bytes": 19
+    },
+    {
+      "id": "empty_netfilter_type",
+      "text": " type=",
+      "utf8Bytes": 6
+    },
+    {
+      "id": "empty_netfilter_table",
+      "text": " table=",
+      "utf8Bytes": 7
+    }
+  ],
+  "examples": [
+    {
+      "case": "routing_empty_profile",
+      "omittedFragments": [
+        "empty_profile"
+      ],
+      "bytesPerRecord": 9,
+      "recordCount": 10000,
+      "payloadBytesFor10000Records": 90000
+    },
+    {
+      "case": "routing_empty_profile_and_interface",
+      "omittedFragments": [
+        "empty_profile",
+        "empty_configured_interface"
+      ],
+      "bytesPerRecord": 31,
+      "recordCount": 10000,
+      "payloadBytesFor10000Records": 310000
+    },
+    {
+      "case": "observer_validated_resolver",
+      "omittedFragments": [
+        "unobservable_selection"
+      ],
+      "bytesPerRecord": 17,
+      "recordCount": 10000,
+      "payloadBytesFor10000Records": 170000
+    },
+    {
+      "case": "observer_without_validated_resolver",
+      "omittedFragments": [
+        "unobservable_selection",
+        "unmapped_resolver_hint",
+        "unmapped_encryption"
+      ],
+      "bytesPerRecord": 58,
+      "recordCount": 10000,
+      "payloadBytesFor10000Records": 580000
+    },
+    {
+      "case": "netfilter_event_without_metadata",
+      "omittedFragments": [
+        "empty_netfilter_type",
+        "empty_netfilter_table"
+      ],
+      "bytesPerRecord": 13,
+      "recordCount": 10000,
+      "payloadBytesFor10000Records": 130000
+    }
+  ],
+  "retention": {
+    "backend": "When capture is enabled, history_append requests malloc(sizeof(*entry) + len) and copies the complete formatted record. Removing N bytes from a record reduces this requested allocation by N bytes, with unchanged entry metadata and row count. Capture disabled performs no history allocation.",
+    "browser": "history.ts retains raw Uint8Array parts and a parsed message string. Display-only omission leaves both retained forms unchanged; omission at the producer shortens the input to both. JavaScript storage layout is not measured.",
+    "transport": "Console output, raw journal records and exports contain the shortened source bytes. SSE JSON/base64 framing and packet overhead are not included in the table.",
+    "limitations": [
+      "No RSS or physical allocator footprint was measured. Size classes, heap pages, capacity slack and string representation affect actual memory consumption.",
+      "Existing records are not rewritten. Examples apply only to newly emitted records with the listed absent fields.",
+      "Fixed routing-batch storage, per-entry metadata and row-array capacity are unchanged.",
+      "Omission is based on absence at each producer. Real names unknown/null/undefined and meaningful zero, false and kernel states remain present."
+    ]
+  },
+  "reproduce": "For each fragment: len(fragment[\"text\"].encode(\"utf-8\")); for each example: sum(fragment lengths) * recordCount."
+}

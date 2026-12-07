@@ -577,34 +577,34 @@ test("capture losses do not add warnings or interrupt received logs", async ({ p
   }
 });
 
-test("log highlighting omits empty fields, escapes markup and exports the original bytes", async ({
+test("log highlighting preserves server fields, escapes markup and exports the original bytes", async ({
   page,
 }) => {
   const api = await backend();
   const messages = [
-    "routing addresses applied: kind=A addresses=142.251.150.119,142.251.153.119 " +
+    "routing set updated: kind=A addresses=142.251.150.119,142.251.153.119 " +
       "domain=www.google.com matched=www.google.com group=OpenAI, Gemini etc " +
-      "interface=tun-us profile= ttl=3692 attempts=1 note=<svg/onload=window.__logInjection=true>",
-    "routing addresses applied: kind=AAAA addresses=2001:db8::1,2001:db8::2 " +
-      "domain=www.google.com group=OpenAI, Gemini etc interface=tun-us profile= ttl=3692 attempts=1",
+      "configured_interface=tun-us ttl=3692 attempts=1 note=<svg/onload=window.__logInjection=true>",
+    "routing set updated: kind=AAAA addresses=2001:db8::1,2001:db8::2 " +
+      "domain=www.google.com matched=www.google.com group=OpenAI, Gemini etc " +
+      "configured_interface=tun-us ttl=3692 attempts=1",
   ];
-  const displayed = messages[0].replace(" profile=", "");
   try {
     api.set(true);
-    for (const message of messages) api.emit(message);
+    for (const message of messages) api.emit(message, 1);
     await setup(page, api.url);
     await openLogs(page);
     const panel = page.locator(".application-logs");
     const rows = panel.locator(".line:not(.session)");
     await expect(rows).toHaveCount(2);
-    await expect(rows.first()).toHaveText(`2026-11-11T00:00:00Z INF ${displayed}`);
+    await expect(rows.first()).toHaveText(`2026-11-11T00:00:00Z DBG ${messages[0]}`);
     await expect(rows.first().locator(".key")).toHaveText([
       "kind=",
       "addresses=",
       "domain=",
       "matched=",
       "group=",
-      "interface=",
+      "configured_interface=",
       "ttl=",
       "attempts=",
       "note=",
@@ -629,11 +629,66 @@ test("log highlighting omits empty fields, escapes markup and exports the origin
     expect(ipColor).not.toBe(keyColor);
 
     await panel.getByRole("button", { name: "Wrap log lines", exact: true }).click();
-    await panel.getByRole("searchbox").fill("profile= ttl=3692");
+    await panel.getByRole("searchbox").fill("configured_interface=tun-us ttl=3692");
     await expect(rows).toHaveCount(2);
     await panel.getByRole("searchbox").fill("142.251.153.119");
     await expect(rows).toHaveCount(1);
-    await expect(rows.first()).toHaveText(`2026-11-11T00:00:00Z INF ${displayed}`);
+    await expect(rows.first()).toHaveText(`2026-11-11T00:00:00Z DBG ${messages[0]}`);
+    const downloading = page.waitForEvent("download");
+    await page
+      .locator(".settings-toolbar")
+      .getByRole("button", { name: "Export application logs", exact: true })
+      .click();
+    const stream = await (await downloading).createReadStream();
+    expect(stream).toBeTruthy();
+    const chunks: Buffer[] = [];
+    for await (const chunk of stream!) chunks.push(Buffer.from(chunk));
+    const content = Buffer.concat(chunks).toString("utf8");
+    expect(content.replace(/^# Recording session [^\n]*\n/, "")).toBe(
+      messages.map((message) => `2026-11-11T00:00:00Z DBG ${message}\n`).join(""),
+    );
+  } finally {
+    await api.close();
+  }
+});
+
+test("server-provided names and states remain visible, searchable and exportable", async ({
+  page,
+}) => {
+  const api = await backend();
+  const messages = [
+    "routing priority selected: kind=A addresses=192.0.2.1 domain=unknown.example " +
+      "group=unknown priority=0 source=group interface=tun-us profile=null label=undefined active=false",
+    "interface observation: index=0 operstate=unknown carrier=false",
+    "names: message=\"unknown error\" location='null island' group=OpenAI, Gemini etc enabled=false ttl=0",
+  ];
+  try {
+    api.set(true);
+    for (const message of messages) api.emit(message);
+    await setup(page, api.url);
+    await openLogs(page);
+    const panel = page.locator(".application-logs");
+    const rows = panel.locator(".line:not(.session)");
+    await expect(rows).toHaveCount(messages.length);
+    for (const [index, message] of messages.entries()) {
+      await expect(rows.nth(index)).toHaveText(`2026-11-11T00:00:00Z INF ${message}`);
+    }
+    await expect(rows.first().locator(".key")).toHaveText([
+      "kind=",
+      "addresses=",
+      "domain=",
+      "group=",
+      "priority=",
+      "source=",
+      "interface=",
+      "profile=",
+      "label=",
+      "active=",
+    ]);
+    await panel.getByRole("button", { name: "Wrap log lines", exact: true }).click();
+    await panel.getByRole("searchbox").fill("group=unknown");
+    await expect(rows).toHaveCount(1);
+    await expect(rows).toHaveText(`2026-11-11T00:00:00Z INF ${messages[0]}`);
     const downloading = page.waitForEvent("download");
     await page
       .locator(".settings-toolbar")
@@ -646,86 +701,6 @@ test("log highlighting omits empty fields, escapes markup and exports the origin
     const content = Buffer.concat(chunks).toString("utf8");
     expect(content.replace(/^# Recording session [^\n]*\n/, "")).toBe(
       messages.map((message) => `2026-11-11T00:00:00Z INF ${message}\n`).join(""),
-    );
-  } finally {
-    await api.close();
-  }
-});
-
-test("missing log fields disappear without removing meaningful values or raw diagnostics", async ({
-  page,
-}) => {
-  const api = await backend();
-  const records = [
-    {
-      raw:
-        'diagnostic: profile= source=unknown client=undefined gateway=null quoted_empty="" ' +
-        'quoted_unknown=\'unknown\' quoted_null="null" spaces="   " ttl=0 enabled=false ' +
-        'domain=unknown.example interface=tun-null group=unknown artist note="literal selected=unknown profile=" ' +
-        'uppercase=UNKNOWN quoted_false="false" suffix=undefined-value',
-      display:
-        "diagnostic: ttl=0 enabled=false domain=unknown.example interface=tun-null group=unknown artist " +
-        'note="literal selected=unknown profile=" uppercase=UNKNOWN quoted_false="false" suffix=undefined-value',
-      keys: [
-        "ttl=",
-        "enabled=",
-        "domain=",
-        "interface=",
-        "group=",
-        "note=",
-        "uppercase=",
-        "quoted_false=",
-        "suffix=",
-      ],
-    },
-    {
-      raw:
-        "names: message=\"unknown error\" location='null island' fallback=none missing=unknown-user " +
-        "note=undefined is literal prose disabled=false count=0 trailing=",
-      display:
-        "names: message=\"unknown error\" location='null island' fallback=none missing=unknown-user " +
-        "note=undefined is literal prose disabled=false count=0",
-      keys: ["message=", "location=", "fallback=", "missing=", "note=", "disabled=", "count="],
-    },
-    {
-      raw: "unknown response without key fields",
-      display: "unknown response without key fields",
-      keys: [],
-    },
-    {
-      raw: 'blank fields: first=unknown second= third=""',
-      display: "blank fields:",
-      keys: [],
-    },
-  ];
-  try {
-    api.set(true);
-    for (const record of records) api.emit(record.raw);
-    await setup(page, api.url);
-    await openLogs(page);
-    const panel = page.locator(".application-logs");
-    const rows = panel.locator(".line:not(.session)");
-    await expect(rows).toHaveCount(records.length);
-    for (const [index, record] of records.entries()) {
-      await expect(rows.nth(index)).toHaveText(`2026-11-11T00:00:00Z INF ${record.display}`);
-      await expect(rows.nth(index).locator(".key")).toHaveText(record.keys);
-    }
-    await panel.getByRole("button", { name: "Wrap log lines", exact: true }).click();
-    await panel.getByRole("searchbox").fill("source=unknown");
-    await expect(rows).toHaveCount(1);
-    await expect(rows).toHaveText(`2026-11-11T00:00:00Z INF ${records[0].display}`);
-    const downloading = page.waitForEvent("download");
-    await page
-      .locator(".settings-toolbar")
-      .getByRole("button", { name: "Export application logs", exact: true })
-      .click();
-    const stream = await (await downloading).createReadStream();
-    expect(stream).toBeTruthy();
-    const chunks: Buffer[] = [];
-    for await (const chunk of stream!) chunks.push(Buffer.from(chunk));
-    const content = Buffer.concat(chunks).toString("utf8");
-    expect(content.replace(/^# Recording session [^\n]*\n/, "")).toBe(
-      records.map(({ raw }) => `2026-11-11T00:00:00Z INF ${raw}\n`).join(""),
     );
     expect(api.writes).toBe(0);
   } finally {

@@ -12,15 +12,7 @@
   import { persistedState } from "../../utils/persisted-state.svelte";
 
   import { Clear, Collapse, Expand, ScrollToBottom, WrapText } from "../../components/ui/icons";
-  import {
-    LOG_LEVELS,
-    logLevel,
-    logText,
-    logTokens,
-    matchesLog,
-    visibleLogFields,
-    type LogEntry,
-  } from "./log-view";
+  import { LOG_LEVELS, logLevel, logText, logTokens, matchesLog, type LogEntry } from "./log-view";
 
   type Props = {
     active?: boolean;
@@ -531,10 +523,12 @@
                         >{logLevel(item.level)[1]}</span
                       >
                       {@render highlighted(item.message)}
-                      {#each visibleLogFields(item.fields) as [key, value]}
-                        {" "}<span class="key">{logText(key)}=</span><span class="value"
-                          >{@render highlighted(value, false)}</span
-                        >
+                      {#each Object.entries(item.fields) as [key, value]}
+                        {#if key !== "time"}
+                          {" "}<span class="key">{logText(key)}=</span><span class="value"
+                            >{@render highlighted(value, false)}</span
+                          >
+                        {/if}
                       {/each}
                     {/if}
                   </div>

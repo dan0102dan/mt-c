@@ -359,19 +359,22 @@ static bool same_routing_log_context(const routing_log_entry_t *a,
 
 static void write_routing_log(const routing_log_entry_t *entry, const char *addresses)
 {
+    const char *profile = mt_log_has_value(entry->profile) ? entry->profile : "";
     if (entry->selected) {
         MT_INFO("routing priority selected: kind=%s addresses=%s domain=%s "
-                "group=%s priority=%u source=%s interface=%s profile=%s",
+                "group=%s priority=%u source=%s interface=%s%s%s",
                 entry->kind, addresses, entry->domain, entry->group,
                 (unsigned)entry->priority, entry->from_subscription ? "subscription" : "group",
-                entry->iface, entry->profile);
+                entry->iface, *profile ? " profile=" : "", profile);
         return;
     }
+    const char *iface = mt_log_has_value(entry->iface) ? entry->iface : "";
     MT_DEBUG(
         "routing set updated: kind=%s addresses=%s domain=%s matched=%s "
-        "group=%s configured_interface=%s profile=%s ttl=%u attempts=%u",
+        "group=%s%s%s%s%s ttl=%u attempts=%u",
         entry->kind, addresses, entry->domain, entry->matched,
-        entry->group, entry->iface, entry->profile, entry->ttl, entry->attempts);
+        entry->group, *iface ? " configured_interface=" : "", iface,
+        *profile ? " profile=" : "", profile, entry->ttl, entry->attempts);
 }
 
 static void flush_routing_logs(routing_log_batch_t *batch)
@@ -482,11 +485,14 @@ static void on_match(const mt_match_action_t *action, void *ud)
     (void)inet_ntop(action->addr_len == 4 ? AF_INET : AF_INET6,
                     action->addr, entry.address, sizeof(entry.address));
     if (err != MT_OK) {
+        const char *iface = mt_log_has_value(entry.iface) ? entry.iface : "";
+        const char *profile = mt_log_has_value(entry.profile) ? entry.profile : "";
         MT_ERROR(
             "routing set update failed: kind=%s address=%s domain=%s matched=%s "
-            "group=%s configured_interface=%s profile=%s ttl=%u attempts=%u error=%s",
+            "group=%s%s%s%s%s ttl=%u attempts=%u error=%s",
             entry.kind, entry.address, entry.domain, entry.matched,
-            entry.group, entry.iface, entry.profile, ttl, performed, mt_err_str(err));
+            entry.group, *iface ? " configured_interface=" : "", iface,
+            *profile ? " profile=" : "", profile, ttl, performed, mt_err_str(err));
         return;
     }
     add_routing_log(d->routing_logs, &entry);

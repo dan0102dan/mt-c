@@ -65,7 +65,7 @@ const line = (index) =>
   `record-${String(index).padStart(6, "0")} routing addresses applied: kind=A ` +
   "addresses=142.251.150.119,142.251.153.119,142.251.157.119,142.251.156.119 " +
   "domain=www.google.com matched=www.google.com group=OpenAI, Gemini etc " +
-  "interface=tun-us profile= ttl=3692 attempts=1";
+  "interface=tun-us ttl=3692 attempts=1";
 
 function instrument() {
   const state = {

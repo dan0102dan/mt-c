@@ -111,12 +111,29 @@ uncovered log area was observed; at most 107 log rows were mounted. Two isolated
 reported rather than treated as proof of constant 60 FPS or zero presentation
 drops on physical devices. Mobile-size runs use Chromium, not Safari/iOS.
 
-The [2026-12-08 comparison](results/log-panel-motion-2026-12-08.md) records the
-transform-only reveal change against the previous production build, including
-all six scenarios, three desktop runs per version, and separate CPU×4 traces.
+The historical [2026-12-08 comparison](results/log-panel-motion-2026-12-08.md)
+records the transform-only reveal at commit
+`e9a770cb78bd9bf3105df0582d326b7f2773d336` against the previous production build,
+including all six scenarios, three desktop runs per version, and separate CPU×4 traces.
 The configured transition remains 240 ms. In the traced eight normal transitions,
 viewport Paint events fell from 78 to 8 without wrapping and from 86 to 8 with
 wrapping; the final panel animations reported no compositor failures. Normal
 rAF p95 remained around 16.8 ms. The report includes the isolated long tasks in
 the first final run, their absence in the two desktop repeats, and the remaining
 CPU×4 delays. It does not establish zero presentation drops on physical devices.
+
+The later follow-up moves absent-field omission to backend emission and removes
+the UI filter without changing the animation. No new performance series was
+run for that follow-up. The report preserves the measured commit's metrics,
+asset and harness hashes, and historical validation counts. Its harness fixture
+included `profile=`; the current fixture omits that empty token. Reproduce the
+historical comparison with the recorded commit and harness, or record a new
+comparison when using the current source.
+
+## Absent log-field payload accounting
+
+The [2026-12-08 field-byte report](results/log-field-storage-2026-12-08.json)
+records the exact UTF-8 size of omitted source fragments, example totals, and
+source hashes. It explains why omission at the backend reduces retained payload
+while view-only hiding does not. This is deterministic text accounting, not an
+RSS measurement; allocator and JavaScript storage effects are not measured.

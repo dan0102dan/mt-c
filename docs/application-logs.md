@@ -43,11 +43,15 @@ horizontal scrolling. It is off by default and saved as the browser-local
 still renders only the visible range and retains its follow-latest behavior.
 This preference does not change router configuration or split original records.
 
-The displayed message omits fields whose whole value is empty, whitespace,
-`unknown`, `undefined` or `null`, including quoted forms. Meaningful values such
-as `0`, `false`, names and phrases remain visible. Quoted or escaped text is not
-split at a `key=` inside its value. This presentation rule does not alter the
-retained record, search or the original bytes in an export.
+Optional diagnostic fields are omitted by their backend producers before the
+record reaches stdout or the RAM journal. Routing messages include a profile
+only when configured, and a configured interface only when present. Observer
+messages include resolver metadata only when validated; absent netfilter.d
+event metadata is omitted as well. Empty or whitespace-only optional strings
+are absent, while actual names such as `unknown`, `null` and `undefined`, kernel
+states, `0` and `false` remain data. The logger and WebUI do not remove arbitrary
+fields from completed messages. Display, search and export therefore use the
+same received record, including records from older daemon versions.
 
 **Expand logs** fills the browser page with the existing panel. The rightmost
 toolbar button restores its previous size; Escape also restores it when the
@@ -176,4 +180,8 @@ copying. When INFO is disabled, selection queries are skipped as well. Routing,
 cache updates and failure handling are unchanged.
 
 The logger prefixes records with UTC milliseconds; SSE and the browser retain
-and export the full original text.
+and export the full original text. Omitting optional fields at the producer
+shortens the stored record and the transmitted payload; hiding text only in
+the view would not reduce either retained copy. Allocator size classes and
+JavaScript string storage mean byte savings do not imply an identical RSS
+reduction. See the [field-byte accounting](../tools/bench/results/log-field-storage-2026-12-08.json).
