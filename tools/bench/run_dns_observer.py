@@ -101,14 +101,19 @@ class Peer:
     def __init__(self, binary, directory, name, args=(), argv0=None):
         self.log_path = Path(directory) / f"{name}.log"
         self.log = self.log_path.open("w")
-        self.process = subprocess.Popen([argv0 or str(binary), *args], executable=str(binary),
-                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                        stderr=self.log, text=True, bufsize=1)
+        self.closed = False
+        try:
+            self.process = subprocess.Popen([argv0 or str(binary), *args], executable=str(binary),
+                                            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                            stderr=self.log, text=True, bufsize=1)
+        except BaseException:
+            self.log.close()
+            raise
         try:
             if self.readline() != "ready":
                 raise RuntimeError("peer did not acknowledge startup")
         except BaseException:
-            self.close()
+            self.close(suppress_errors=True)
             raise
 
     def readline(self, timeout=5):
@@ -137,23 +142,44 @@ class Peer:
         self.log.flush()
         return self.log_path.read_text()
 
-    def close(self):
-        if self.process.poll() is None:
-            try:
-                self.action("quit")
-                self.process.wait(timeout=3)
-            except (BrokenPipeError, RuntimeError, subprocess.TimeoutExpired):
-                self.process.kill()
-                self.process.wait(timeout=3)
-        self.process.stdin.close()
-        self.process.stdout.close()
-        self.log.close()
+    def close(self, suppress_errors=False):
+        if self.closed:
+            return
+        self.closed = True
+        failure = None
+        try:
+            if self.process.poll() is None:
+                try:
+                    self.action("quit")
+                    self.process.wait(timeout=3)
+                except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+                    failure = RuntimeError(f"peer shutdown failed: {error}")
+                    if self.process.poll() is None:
+                        try:
+                            self.process.kill()
+                        except ProcessLookupError:
+                            pass
+                    self.process.wait(timeout=3)
+            if failure is None and self.process.returncode != 0:
+                failure = RuntimeError(f"peer exited ({self.process.returncode}) during shutdown; "
+                                       f"stderr: {self.logs()[-3000:]}")
+        except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+            failure = RuntimeError(f"peer cleanup failed: {error}")
+        finally:
+            for stream in (self.process.stdin, self.process.stdout, self.log):
+                try:
+                    stream.close()
+                except OSError as error:
+                    if failure is None:
+                        failure = RuntimeError(f"peer stream cleanup failed: {error}")
+        if failure is not None and not suppress_errors:
+            raise failure
 
     def __enter__(self):
         return self
 
-    def __exit__(self, *_):
-        self.close()
+    def __exit__(self, exception_type, _exception, _traceback):
+        self.close(suppress_errors=exception_type is not None)
 
 
 def one_query(port=53, ipv6=False, sequence=1, domain="observer.test"):

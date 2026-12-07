@@ -1,0 +1,17 @@
+2026-12-07T07:10:56.842Z DBG dns upstream observer started: memory_bytes=60616 socket_bytes=16384 packets_per_second=2048 logs_per_second=32 provider_refresh=on-enable
+2026-12-07T07:10:56.842Z DBG dns upstream observed: domain=observer.test qtype=1 from=127.0.0.1:47199 upstream_peer=127.0.0.1:53 resolver_hint=unknown encryption=unknown observed_elapsed_us=98 attempts=1 rcode=0 truncated=false selected=unknown
+2026-12-07T07:10:56.843Z DBG dns upstream observed: domain=observer.test qtype=1 from=127.0.0.1:36740 upstream_peer=127.0.0.1:53 resolver_hint=unknown encryption=unknown observed_elapsed_us=46 attempts=1 rcode=0 truncated=false selected=unknown
+2026-12-07T07:10:56.843Z DBG dns upstream observed: domain=observer.test qtype=1 from=127.0.0.1:33804 upstream_peer=127.0.0.1:53 resolver_hint=unknown encryption=unknown observed_elapsed_us=52 attempts=1 rcode=0 truncated=false selected=unknown
+2026-12-07T07:10:56.843Z DBG dns upstream observed: domain=observer.test qtype=1 from=127.0.0.1:48582 upstream_peer=127.0.0.1:53 resolver_hint=unknown encryption=unknown observed_elapsed_us=104 attempts=1 rcode=0 truncated=false selected=unknown
+2026-12-07T07:10:56.843Z DBG dns upstream observed: domain=observer.test qtype=1 from=[::1]:53345 upstream_peer=[::1]:53 resolver_hint=unknown encryption=unknown observed_elapsed_us=69 attempts=1 rcode=0 truncated=false selected=unknown
+2026-12-07T07:10:56.843Z DBG dns upstream observed: domain=observer.test qtype=1 from=[::1]:36163 upstream_peer=[::1]:53 resolver_hint=unknown encryption=unknown observed_elapsed_us=50 attempts=1 rcode=0 truncated=false selected=unknown
+2026-12-07T07:10:56.843Z DBG dns upstream observed: domain=observer.test qtype=1 from=[::1]:45689 upstream_peer=[::1]:53 resolver_hint=unknown encryption=unknown observed_elapsed_us=38 attempts=1 rcode=0 truncated=false selected=unknown
+2026-12-07T07:10:56.843Z DBG dns upstream observed: domain=observer.test qtype=1 from=[::1]:48889 upstream_peer=[::1]:53 resolver_hint=unknown encryption=unknown observed_elapsed_us=31 attempts=1 rcode=0 truncated=false selected=unknown
+2026-12-07T07:10:56.894Z DBG dns upstream observer stopped: packets=16 replies=8 logs=8 skipped=0 kernel_drops=0 pauses=0
+2026-12-07T07:10:56.900Z DBG dns upstream observer started: memory_bytes=60616 socket_bytes=16384 packets_per_second=2048 logs_per_second=32 provider_refresh=on-enable
+2026-12-07T07:10:56.900Z DBG dns upstream observed: domain=observer.test qtype=1 from=127.0.0.1:50745 upstream_peer=127.0.0.1:53 resolver_hint=unknown encryption=unknown observed_elapsed_us=58 attempts=1 rcode=0 truncated=false selected=unknown
+2026-12-07T07:10:56.900Z DBG dns upstream observer stopped: packets=2 replies=1 logs=1 skipped=0 kernel_drops=0 pauses=0
+2026-12-07T07:10:56.910Z DBG dns upstream observer started: memory_bytes=60616 socket_bytes=16384 packets_per_second=2048 logs_per_second=32 provider_refresh=on-enable
+2026-12-07T07:10:56.911Z DBG dns upstream observed: domain=mapped.observer.test qtype=1 from=127.0.0.1:58617 upstream_peer=127.0.0.1:40510 resolver_hint=https://dns.test/dns-query encryption=doh observed_elapsed_us=36 attempts=1 rcode=0 truncated=false selected=unknown
+2026-12-07T07:10:56.912Z DBG dns upstream observed: domain=stale.observer.test qtype=1 from=127.0.0.1:56091 upstream_peer=127.0.0.1:40510 resolver_hint=unknown encryption=unknown observed_elapsed_us=37 attempts=1 rcode=0 truncated=false selected=unknown
+2026-12-07T07:10:56.962Z DBG dns upstream observer stopped: packets=4 replies=2 logs=2 skipped=0 kernel_drops=0 pauses=0
