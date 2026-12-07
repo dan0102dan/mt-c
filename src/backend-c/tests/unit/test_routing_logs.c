@@ -235,8 +235,8 @@ TEST higher_priority_hosts_address_uses_the_direct_group_in_both_families(void)
     dispatch(&f, "zws2-1.web.telegram.org", "2001:db8::220");
     const char *logs = read_logs(&f);
     ASSERT_EQ(2u, occurrences(logs, "routing priority selected:"));
-    ASSERT(strstr(logs, "kind=A address=149.154.167.220 domain=web.telegram.org"));
-    ASSERT(strstr(logs, "kind=AAAA address=2001:db8::220 domain=zws2-1.web.telegram.org"));
+    ASSERT(strstr(logs, "kind=A addresses=149.154.167.220 domain=web.telegram.org"));
+    ASSERT(strstr(logs, "kind=AAAA addresses=2001:db8::220 domain=zws2-1.web.telegram.org"));
     ASSERT_EQ(2u, occurrences(logs, "group=Telegram Direct priority=400"));
     ASSERT_EQ(2u, occurrences(logs, "interface=eth2.2"));
     ASSERT(!strstr(logs, "interface=nwg1")); ASSERT(!strstr(logs, "routing address applied"));
@@ -352,7 +352,7 @@ TEST cname_only_replies_use_cached_addresses_and_negative_answers_skip_selection
     mt_ruleset_snapshot_t *snapshot = mt_ruleset_snapshot_build(&f.cfg); assert(snapshot);
     mt_dns_pipeline_set_snapshot(f.daemon.pipeline, snapshot);
     on_response(&msg, "192.0.2.10", "tcp", &f.daemon);
-    ASSERT(strstr(read_logs(&f), "kind=CNAME address=149.154.167.220 domain=web.telegram.org"));
+    ASSERT(strstr(read_logs(&f), "kind=CNAME addresses=149.154.167.220 domain=web.telegram.org"));
     ASSERT(strstr(f.text, "group=Direct priority=400 source=group interface=eth2.2"));
     ASSERT_EQ(1u, f.writes); ASSERT_EQ(1u, f.queries);
     reset_capture(&f); msg.flags = MT_DNS_RCODE_NXDOMAIN;
@@ -396,11 +396,9 @@ TEST cname_and_address_records_reuse_membership_without_losing_their_context(voi
     dispatch_records(&f, answers, 3);
     ASSERT_EQ(2u, f.writes); ASSERT_EQ(2u, f.queries); ASSERT(!f.queried_before_writes);
     const char *logs = read_logs(&f);
-    ASSERT_EQ(4u, occurrences(logs, "routing priority selected:"));
-    ASSERT(strstr(logs, "kind=CNAME address=149.154.167.220 domain=web.telegram.org"));
-    ASSERT(strstr(logs, "kind=CNAME address=149.154.167.221 domain=web.telegram.org"));
-    ASSERT(strstr(logs, "kind=A address=149.154.167.220 domain=origin.example"));
-    ASSERT(strstr(logs, "kind=A address=149.154.167.221 domain=origin.example"));
+    ASSERT_EQ(2u, occurrences(logs, "routing priority selected:"));
+    ASSERT(strstr(logs, "kind=CNAME addresses=149.154.167.220,149.154.167.221 domain=web.telegram.org"));
+    ASSERT(strstr(logs, "kind=A addresses=149.154.167.220,149.154.167.221 domain=origin.example"));
     fixture_clear(&f); PASS();
 }
 
@@ -448,7 +446,90 @@ TEST evicted_address_is_queried_again_without_dropping_later_records(void)
     ASSERT_EQ(34u, f.queries);
     ASSERT_EQ(33u, mt_fake_ipset_nl_entry_count(r->kernel, mt_ipset_name4(r->set)));
     ASSERT_EQ(34u, occurrences(read_logs(&f), "routing priority selected:"));
-    ASSERT(strstr(f.text, "address=192.0.2.1 domain=repeat.telegram.org"));
+    ASSERT(strstr(f.text, "addresses=192.0.2.1 domain=repeat.telegram.org"));
+    fixture_clear(&f); PASS();
+}
+
+TEST response_summaries_keep_the_selected_groups_and_configured_writes_distinct(void)
+{
+    fixture_t f; fixture_init(&f);
+    add_route(&f, "00000001", "Domain group", 300, false, "google.com");
+    test_route_t *direct = add_route(&f, "00000002", "Direct", 400, false, NULL);
+    direct->active4 = "eth2.2";
+    seed(direct, "192.0.2.1"); seed(direct, "192.0.2.2");
+    uint8_t addresses[8][4]; mt_dns_rr_t answers[8];
+    for (size_t i = 0; i < 8; i++) {
+        memcpy(addresses[i], (const uint8_t[]){192, 0, 2, (uint8_t)(i + 1)}, 4);
+        answers[i] = (mt_dns_rr_t){.rtype = MT_DNS_TYPE_A, .rclass = 1, .ttl = 60,
+            .rdata = addresses[i], .rdata_len = 4};
+        answers[i].name_len = wire_name(answers[i].name, "www.google.com");
+    }
+    f.minimum_writes = 8;
+    dispatch_records(&f, answers, 8);
+    ASSERT_EQ(8u, f.writes); ASSERT_EQ(14u, f.queries); ASSERT(!f.queried_before_writes);
+    const char *logs = read_logs(&f);
+    ASSERT_EQ(2u, occurrences(logs, "routing priority selected:"));
+    ASSERT(strstr(logs, "kind=A addresses=192.0.2.1,192.0.2.2 domain=www.google.com group=Direct priority=400 source=group interface=eth2.2"));
+    ASSERT(strstr(logs, "addresses=192.0.2.3,192.0.2.4,192.0.2.5,192.0.2.6,192.0.2.7,192.0.2.8 domain=www.google.com group=Domain group priority=300 source=group interface=nwg1"));
+    ASSERT(!strstr(logs, "routing set updated:")); ASSERT(!strstr(logs, "configured-primary"));
+
+    reset_capture(&f); mt_log_set_level(MT_LOG_DEBUG);
+    dispatch_records(&f, answers, 8);
+    logs = read_logs(&f);
+    ASSERT_EQ(1u, occurrences(logs, " DBG routing set updated:"));
+    ASSERT(strstr(logs, "addresses=192.0.2.1,192.0.2.2,192.0.2.3,192.0.2.4,192.0.2.5,192.0.2.6,192.0.2.7,192.0.2.8 domain=www.google.com matched=www.google.com group=Domain group configured_interface=configured-primary"));
+    ASSERT_EQ(2u, occurrences(logs, " INF routing priority selected:"));
+    ASSERT_EQ(8u, f.writes); ASSERT_EQ(14u, f.queries); ASSERT(!f.queried_before_writes);
+    fixture_clear(&f); PASS();
+}
+
+TEST a_failed_priority_lookup_is_not_included_in_the_successful_address_list(void)
+{
+    fixture_t f; fixture_init(&f);
+    add_route(&f, "00000001", "Domain group", 300, false, "google.com");
+    test_route_t *direct = add_route(&f, "00000002", "Direct", 400, false, NULL);
+    direct->active4 = "eth2.2";
+    seed(direct, "192.0.2.1"); seed(direct, "192.0.2.2"); seed(direct, "192.0.2.3");
+    mt_fake_ipset_nl_fail_next(direct->kernel, FAKE_IPSET_CALL_TEST, MT_ERR_IO);
+    uint8_t addresses[3][4] = {{192,0,2,1},{192,0,2,2},{192,0,2,3}};
+    mt_dns_rr_t answers[3];
+    for (size_t i = 0; i < 3; i++) {
+        answers[i] = (mt_dns_rr_t){.rtype = MT_DNS_TYPE_A, .rclass = 1, .ttl = 60,
+            .rdata = addresses[i], .rdata_len = 4};
+        answers[i].name_len = wire_name(answers[i].name, "www.google.com");
+    }
+    dispatch_records(&f, answers, 3);
+    const char *logs = read_logs(&f);
+    ASSERT_EQ(3u, f.writes); ASSERT_EQ(3u, f.queries);
+    ASSERT_EQ(1u, occurrences(logs, " WRN routing priority unavailable:"));
+    ASSERT(strstr(logs, "kind=A address=192.0.2.1 domain=www.google.com"));
+    ASSERT_EQ(1u, occurrences(logs, " INF routing priority selected:"));
+    ASSERT(strstr(logs, "kind=A addresses=192.0.2.2,192.0.2.3 domain=www.google.com group=Direct"));
+    ASSERT(!strstr(logs, "addresses=192.0.2.1")); ASSERT(!strstr(logs, "group=Domain group"));
+    fixture_clear(&f); PASS();
+}
+
+TEST priority_summary_chunks_preserve_all_addresses(void)
+{
+    fixture_t f; fixture_init(&f);
+    add_route(&f, "00000001", "Domain group", 300, false, "google.com");
+    uint8_t addresses[65][4]; mt_dns_rr_t answers[65];
+    for (size_t i = 0; i < 65; i++) {
+        memcpy(addresses[i], (const uint8_t[]){192, 0, 2, (uint8_t)(i + 1)}, 4);
+        answers[i] = (mt_dns_rr_t){.rtype = MT_DNS_TYPE_A, .rclass = 1, .ttl = 60,
+            .rdata = addresses[i], .rdata_len = 4};
+        answers[i].name_len = wire_name(answers[i].name, "www.google.com");
+    }
+    dispatch_records(&f, answers, 65);
+    const char *logs = read_logs(&f);
+    ASSERT_EQ(65u, f.writes); ASSERT_EQ(65u, f.queries);
+    ASSERT_EQ(3u, occurrences(logs, " INF routing priority selected:"));
+    for (size_t i = 0; i < 65; i++) {
+        char address[32];
+        snprintf(address, sizeof(address), "192.0.2.%zu%c", i + 1,
+                 (i % 32 == 31 || i == 64) ? ' ' : ',');
+        ASSERT_EQ(1u, occurrences(logs, address));
+    }
     fixture_clear(&f); PASS();
 }
 
@@ -468,5 +549,8 @@ int main(int argc, char **argv)
     RUN_TEST(cname_and_address_records_reuse_membership_without_losing_their_context);
     RUN_TEST(repeated_records_share_one_lookup_and_keep_coalesced_writes_and_final_ttl);
     RUN_TEST(evicted_address_is_queried_again_without_dropping_later_records);
+    RUN_TEST(response_summaries_keep_the_selected_groups_and_configured_writes_distinct);
+    RUN_TEST(a_failed_priority_lookup_is_not_included_in_the_successful_address_list);
+    RUN_TEST(priority_summary_chunks_preserve_all_addresses);
     GREATEST_MAIN_END();
 }

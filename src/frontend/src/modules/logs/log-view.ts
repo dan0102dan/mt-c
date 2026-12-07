@@ -34,6 +34,58 @@ export function logText(value: string): string {
   });
 }
 
+export type LogToken = { kind: "text" | "key" | "ip"; text: string };
+
+function isAddress(value: string): boolean {
+  if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(value)) {
+    return value.split(".").every((part) => Number(part) <= 255);
+  }
+  if (!value.includes(":")) return false;
+  const [address, zone, ...extra] = value.split("%");
+  if (extra.length || (zone !== undefined && !/^[\w.-]+$/.test(zone))) return false;
+  try {
+    // The URL parser validates compressed and IPv4-mapped IPv6 addresses.
+    return new URL(`http://[${address}]/`).hostname.startsWith("[");
+  } catch {
+    return false;
+  }
+}
+
+/** Display-only tokens: keep every character and never interpret log text as HTML. */
+export function logTokens(value: string, keys = true): LogToken[] {
+  const tokens: LogToken[] = [];
+  function append(text: string, kind: LogToken["kind"] = "text") {
+    if (text) tokens.push({ kind, text: logText(text) });
+  }
+  function appendValue(text: string) {
+    let cursor = 0;
+    // Include adjacent letters so an address-like domain or version is not partly colored.
+    for (const match of text.matchAll(/[A-Za-z0-9_.:%-]+/g)) {
+      let address = match[0];
+      if (!isAddress(address)) {
+        const endpoint = /^(\d+(?:\.\d+){3}):\d*$/.exec(address);
+        if (!endpoint || !isAddress(endpoint[1])) continue;
+        address = endpoint[1];
+      }
+      append(text.slice(cursor, match.index));
+      append(address, "ip");
+      cursor = match.index + address.length;
+    }
+    append(text.slice(cursor));
+  }
+  let cursor = 0;
+  if (keys) {
+    for (const match of value.matchAll(/(?:^|\s)([A-Za-z_][A-Za-z0-9_.-]*)=/g)) {
+      const start = match.index + match[0].length - match[1].length - 1;
+      appendValue(value.slice(cursor, start));
+      append(`${match[1]}=`, "key");
+      cursor = start + match[1].length + 1;
+    }
+  }
+  appendValue(value.slice(cursor));
+  return tokens;
+}
+
 /** Capture severity is controlled by the service configuration, not a second UI threshold. */
 export function matchesLog(entry: LogEntry, filter: string): boolean {
   const needle = filter.trim().toLocaleLowerCase();
@@ -72,14 +124,4 @@ export function logExportParts(entries: readonly LogEntry[]): BlobPart[] {
     }
   }
   return parts;
-}
-
-export function logWindow(count: number, scrollTop: number, height: number) {
-  const lineHeight = 16;
-  const overscan = 20;
-  const first = Math.min(Math.max(0, count - 1), Math.max(0, Math.floor(scrollTop / lineHeight)));
-  return {
-    start: Math.max(0, first - overscan),
-    end: Math.min(count, first + Math.ceil(Math.max(0, height) / lineHeight) + overscan),
-  };
 }

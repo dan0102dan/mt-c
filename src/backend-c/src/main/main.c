@@ -74,6 +74,28 @@
 
 struct bound_ports { uint16_t http, dns; };
 
+/* Diagnostic batches are local to one synchronous DNS response. Keep their
+ * storage bounded independently of answer/group counts, without changing the
+ * matching pipeline or delaying a kernel write. All text is owned until flush. */
+#define ROUTING_LOG_CAP 32
+#define ROUTING_LOG_TEXT_CAP 4096
+typedef struct routing_log_entry {
+    mt_id_t group_id;
+    uint8_t addr_len;
+    bool selected, from_subscription;
+    uint16_t priority;
+    uint32_t ttl;
+    unsigned attempts;
+    const char *kind, *domain, *matched, *group, *iface, *profile;
+    char address[INET6_ADDRSTRLEN];
+} routing_log_entry_t;
+
+typedef struct routing_log_batch {
+    routing_log_entry_t entries[ROUTING_LOG_CAP];
+    char text[ROUTING_LOG_TEXT_CAP];
+    size_t count, text_used;
+} routing_log_batch_t;
+
 struct daemon {
 #ifdef MT_ENTWARE_KN
     mt_kn_policy_service_t *policy_service;
@@ -93,6 +115,7 @@ struct daemon {
     mt_dns_clients_t *dns_clients;
     mt_cache_t *cache;
     mt_dns_pipeline_t *pipeline;
+    routing_log_batch_t *routing_logs; /* borrowed only during on_response */
     mt_ipt_t *ipt4;
     mt_ipt_t *ipt6;
     mt_rtnl_t *rtnl;
@@ -301,6 +324,94 @@ static void on_subscription_auto_update_timer(mt_loop_t *loop, void *ud)
     if (err != MT_OK && err != MT_ERR_LIMIT) { MT_ERROR("failed to schedule hosts subscription sync: %s", mt_err_str(err)); }
 }
 
+static bool same_routing_log_context(const routing_log_entry_t *a,
+                                     const routing_log_entry_t *b)
+{
+    return mt_id_equal(a->group_id, b->group_id) && a->addr_len == b->addr_len &&
+           a->selected == b->selected && a->from_subscription == b->from_subscription &&
+           a->priority == b->priority &&
+           a->ttl == b->ttl && a->attempts == b->attempts &&
+           strcmp(a->kind, b->kind) == 0 && strcmp(a->domain, b->domain) == 0 &&
+           strcmp(a->matched, b->matched) == 0 && strcmp(a->group, b->group) == 0 &&
+           strcmp(a->iface, b->iface) == 0 && strcmp(a->profile, b->profile) == 0;
+}
+
+static void write_routing_log(const routing_log_entry_t *entry, const char *addresses)
+{
+    if (entry->selected) {
+        MT_INFO("routing priority selected: kind=%s addresses=%s domain=%s "
+                "group=%s priority=%u source=%s interface=%s profile=%s",
+                entry->kind, addresses, entry->domain, entry->group,
+                (unsigned)entry->priority, entry->from_subscription ? "subscription" : "group",
+                entry->iface, entry->profile);
+        return;
+    }
+    MT_DEBUG(
+        "routing set updated: kind=%s addresses=%s domain=%s matched=%s "
+        "group=%s configured_interface=%s profile=%s ttl=%u attempts=%u",
+        entry->kind, addresses, entry->domain, entry->matched,
+        entry->group, entry->iface, entry->profile, entry->ttl, entry->attempts);
+}
+
+static void flush_routing_logs(routing_log_batch_t *batch)
+{
+    bool emitted[ROUTING_LOG_CAP] = {false};
+    for (size_t i = 0; i < batch->count; i++) {
+        if (emitted[i]) { continue; }
+        char addresses[ROUTING_LOG_CAP * INET6_ADDRSTRLEN];
+        size_t used = 0;
+        for (size_t j = i; j < batch->count; j++) {
+            if (emitted[j] || !same_routing_log_context(&batch->entries[i], &batch->entries[j])) {
+                continue;
+            }
+            const char *address = batch->entries[j].address;
+            size_t len = strlen(address);
+            if (used) { addresses[used++] = ','; }
+            memcpy(addresses + used, address, len);
+            used += len;
+            emitted[j] = true;
+        }
+        addresses[used] = '\0';
+        write_routing_log(&batch->entries[i], addresses);
+    }
+    batch->count = batch->text_used = 0;
+}
+
+static const char *copy_routing_log_text(routing_log_batch_t *batch, const char *text)
+{
+    size_t len = strlen(text) + 1;
+    char *out = batch->text + batch->text_used;
+    memcpy(out, text, len);
+    batch->text_used += len;
+    return out;
+}
+
+static void add_routing_log(routing_log_batch_t *batch, const routing_log_entry_t *entry)
+{
+    if (batch == NULL) {
+        write_routing_log(entry, entry->address);
+        return;
+    }
+    size_t needed = strlen(entry->kind) + strlen(entry->domain) + strlen(entry->matched) +
+                    strlen(entry->group) + strlen(entry->iface) + strlen(entry->profile) + 6;
+    if (batch->count == ROUTING_LOG_CAP || needed > sizeof(batch->text) - batch->text_used) {
+        flush_routing_logs(batch);
+    }
+    if (needed > sizeof(batch->text)) {
+        /* Preserve unusually long metadata in full instead of truncating it. */
+        write_routing_log(entry, entry->address);
+        return;
+    }
+    routing_log_entry_t *saved = &batch->entries[batch->count++];
+    *saved = *entry;
+    saved->kind = copy_routing_log_text(batch, entry->kind);
+    saved->domain = copy_routing_log_text(batch, entry->domain);
+    saved->matched = copy_routing_log_text(batch, entry->matched);
+    saved->group = copy_routing_log_text(batch, entry->group);
+    saved->iface = copy_routing_log_text(batch, entry->iface);
+    saved->profile = copy_routing_log_text(batch, entry->profile);
+}
+
 /* Match sink: dispatches into the matched group's ipset -- port of dns.go's
  * processARecord/processAAAARecord/processCNameRecord AddIPv4Subnet/
  * AddIPv6Subnet calls. */
@@ -312,14 +423,6 @@ static void on_match(const mt_match_action_t *action, void *ud)
         return;
     }
 
-    /* Diagnostic metadata is optional; tests and recovery paths may have no
-     * configuration. Never dereference a synthetic ruleset for logging. */
-    const mt_group_t *group = d->cfg ? mt_ruleset_group(rs) : NULL;
-    char address[INET6_ADDRSTRLEN] = "unavailable";
-    (void)inet_ntop(action->addr_len == 4 ? AF_INET : AF_INET6,
-                    action->addr, address, sizeof(address));
-    const char *iface = group && group->iface ? group->iface : "";
-    const char *profile = group && group->profile ? group->profile : "";
     uint32_t ttl = action->ttl_seconds;
     mt_err_t err = MT_OK;
     unsigned attempts = action->attempts == 0 ? 1u : action->attempts;
@@ -340,19 +443,32 @@ static void on_match(const mt_match_action_t *action, void *ud)
         if (err == MT_OK) { break; }
     }
 
+    /* A successful set write is not the final routing winner. Avoid formatting
+     * or copying its diagnostic metadata unless DEBUG is enabled. */
+    if (err == MT_OK && mt_log_level() > MT_LOG_DEBUG) { return; }
+    /* Diagnostic metadata is optional; tests and recovery paths may have no
+     * configuration. Never dereference a synthetic ruleset for logging. */
+    const mt_group_t *group = d->cfg ? mt_ruleset_group(rs) : NULL;
+    routing_log_entry_t entry = {
+        .group_id = action->group_id, .addr_len = action->addr_len,
+        .ttl = ttl, .attempts = performed,
+        .kind = action->record_kind, .domain = action->record_domain,
+        .matched = action->matched_name, .group = action->group_name,
+        .iface = group && group->iface ? group->iface : "",
+        .profile = group && group->profile ? group->profile : "",
+        .address = "unavailable",
+    };
+    (void)inet_ntop(action->addr_len == 4 ? AF_INET : AF_INET6,
+                    action->addr, entry.address, sizeof(entry.address));
     if (err != MT_OK) {
         MT_ERROR(
             "routing set update failed: kind=%s address=%s domain=%s matched=%s "
             "group=%s configured_interface=%s profile=%s ttl=%u attempts=%u error=%s",
-            action->record_kind, address, action->record_domain, action->matched_name,
-            action->group_name, iface, profile, ttl, performed, mt_err_str(err));
+            entry.kind, entry.address, entry.domain, entry.matched,
+            entry.group, entry.iface, entry.profile, ttl, performed, mt_err_str(err));
         return;
     }
-    MT_DEBUG(
-        "routing set updated: kind=%s address=%s domain=%s matched=%s "
-        "group=%s configured_interface=%s profile=%s ttl=%u attempts=%u",
-        action->record_kind, address, action->record_domain, action->matched_name,
-        action->group_name, iface, profile, ttl, performed);
+    add_routing_log(d->routing_logs, &entry);
 }
 
 static int compare_routing_priority(const void *left, const void *right)
@@ -374,6 +490,7 @@ typedef struct routing_selection {
 typedef struct routing_log_context {
     mt_ruleset_t **rulesets;
     size_t count;
+    routing_log_batch_t *batch;
     /* CNAMEs and repeated records commonly share destinations. Reuse their
      * lookup within this response only; keep memory bounded for large replies. */
     routing_selection_t recent[32];
@@ -423,11 +540,15 @@ static void log_routing_address(routing_log_context_t *ctx, const uint8_t *addr,
         return;
     }
     const char *iface = mt_ruleset_active_interface(selected->ruleset, family);
-    MT_INFO("routing priority selected: kind=%s address=%s domain=%s "
-            "group=%s priority=%u source=%s interface=%s profile=%s",
-            kind, address, domain, group->name ? group->name : "",
-            (unsigned)group->priority, group->from_subscription ? "subscription" : "group",
-            iface ? iface : "unavailable", group->profile ? group->profile : "");
+    routing_log_entry_t entry = {
+        .group_id = group->id, .addr_len = addr_len, .selected = true,
+        .from_subscription = group->from_subscription, .priority = group->priority,
+        .kind = kind, .domain = domain, .matched = "",
+        .group = group->name ? group->name : "", .iface = iface ? iface : "unavailable",
+        .profile = group->profile ? group->profile : "",
+    };
+    memcpy(entry.address, address, strlen(address) + 1);
+    add_routing_log(ctx->batch, &entry);
 }
 
 /* Report the managed destination-priority decision after every matching set
@@ -474,7 +595,8 @@ static void log_routing_response(struct daemon *d, const mt_dns_msg_t *msg, int6
     }
     if (count != 0) {
         qsort(rulesets, count, sizeof(*rulesets), compare_routing_priority);
-        routing_log_context_t ctx = {.rulesets = rulesets, .count = count};
+        routing_log_context_t ctx = {.rulesets = rulesets, .count = count,
+                                     .batch = d->routing_logs};
         for (size_t i = 0; i < msg->n_answers; i++) {
             const mt_dns_rr_t *rr = &msg->answers[i];
             uint8_t len = rr->rtype == MT_DNS_TYPE_A ? 4
@@ -519,9 +641,15 @@ static void on_response(const mt_dns_msg_t *msg, const char *client_addr,
     (void)client_addr;
     (void)network;
     struct daemon *d = ud;
+    routing_log_batch_t batch;
+    batch.count = batch.text_used = 0;
+    d->routing_logs = mt_log_level() <= MT_LOG_INFO ? &batch : NULL;
     int64_t now = now_unix();
     mt_dns_pipeline_handle_message(d->pipeline, msg, now);
+    if (d->routing_logs != NULL) { flush_routing_logs(d->routing_logs); }
     log_routing_response(d, msg, now);
+    if (d->routing_logs != NULL) { flush_routing_logs(d->routing_logs); }
+    d->routing_logs = NULL;
 }
 
 /* Netlink events are coalesced. Only a real event, receive loss or failed

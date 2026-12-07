@@ -374,10 +374,12 @@
   export async function scrollToIndex(
     index: number,
     align: "start" | "center" | "nearest" = "nearest",
+    signal?: AbortSignal,
   ) {
-    if (index < 0 || index >= count) return;
+    if (index < 0 || index >= count || signal?.aborted) return;
     for (let pass = 0; pass < 4; pass++) {
       await tick();
+      if (signal?.aborted) return;
       const viewport = listViewport();
       const inset = scrollElement ? 0 : 80;
       const top = host.getBoundingClientRect().top - viewportTop() + layout.offset(index);

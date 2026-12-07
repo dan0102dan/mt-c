@@ -27,6 +27,15 @@ Repeated destinations reuse a bounded 32-entry result memo within one response;
 each record retains its own domain/kind in the log. Nothing is retained across
 responses, so TTL expiry, membership and priority changes are checked afresh.
 
+At the user's request, both successful DEBUG writes and INFO selections combine
+addresses from the same response into comma-separated `addresses` lists when
+all their logged context and group/family identity agree. Errors remain
+individual records; a failed write or lookup is never reported as successful.
+A separate diagnostic buffer holds at most 32 outcomes and 4096 bytes of copied
+metadata, flushing lossless chunks when full. This changes presentation only:
+the order of kernel writes and priority queries, retry budgets and selection
+memo above remain unchanged.
+
 The interface comes from the last successfully reconciled IPv4/IPv6 route
 state, including a profile's terminal blackhole. Uncertain route state is
 reported as unavailable. The selection describes managed destination-group
