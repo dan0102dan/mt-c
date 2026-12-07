@@ -237,6 +237,66 @@ TEST enable_propagates_create_failure(void) {
     PASS();
 }
 
+TEST address_tests_match_live_hosts_and_prefixes_without_changing_entries(void) {
+    mt_fake_ipset_nl_t *fake = mt_fake_ipset_nl_new(); ASSERT(fake);
+    mt_ipset_t *set = mt_ipset_new(mt_fake_ipset_nl_as_transport(fake), "mt_query"); ASSERT(set);
+    ASSERT_EQ(MT_OK, mt_ipset_enable(set));
+    mt_ipv4_subnet_t subnet4 = {.addr = {149,154,167,128}, .cidr = 25};
+    mt_ipv6_subnet_t subnet6 = {.addr = {0x20,1,0x0d,0xb8,0,0,0,0,0x80}, .cidr = 65};
+    mt_ipv4_subnet_t host4 = {.addr = {192,0,2,1}};
+    mt_ipv6_subnet_t host6 = {.addr = {0x20,1,0x0d,0xb9}};
+    uint32_t ttl = 60;
+    ASSERT_EQ(MT_OK, mt_ipset_add4(set, subnet4, NULL));
+    ASSERT_EQ(MT_OK, mt_ipset_add6(set, subnet6, NULL));
+    ASSERT_EQ(MT_OK, mt_ipset_add4(set, host4, &ttl));
+    ASSERT_EQ(MT_OK, mt_ipset_add6(set, host6, &ttl));
+    uint8_t ip4[] = {149,154,167,220};
+    uint8_t ip6[16] = {0x20,1,0x0d,0xb8,0,0,0,0,0x80,0,0,0,0,0,0,1};
+    bool member = false;
+    ASSERT_EQ(MT_OK, mt_ipset_test_address(set, ip4, 4, &member)); ASSERT(member);
+    ASSERT_EQ(MT_OK, mt_ipset_test_address(set, ip6, 16, &member)); ASSERT(member);
+    ip4[3] = 127; ip6[8] = 0x7f;
+    ASSERT_EQ(MT_OK, mt_ipset_test_address(set, ip4, 4, &member)); ASSERT_FALSE(member);
+    ASSERT_EQ(MT_OK, mt_ipset_test_address(set, ip6, 16, &member)); ASSERT_FALSE(member);
+    ASSERT_EQ(MT_OK, mt_ipset_test_address(set, host4.addr, 4, &member)); ASSERT(member);
+    ASSERT_EQ(MT_OK, mt_ipset_test_address(set, host6.addr, 16, &member)); ASSERT(member);
+    ASSERT_EQ((size_t)2, mt_fake_ipset_nl_entry_count(fake, "mt_query_4"));
+    ASSERT_EQ((size_t)2, mt_fake_ipset_nl_entry_count(fake, "mt_query_6"));
+    size_t count;
+    const fake_ipset_call_t *calls = mt_fake_ipset_nl_calls(fake, &count);
+    for (size_t i = count - 6; i < count; i++) { ASSERT_EQ(FAKE_IPSET_CALL_TEST, calls[i].kind); }
+    ASSERT_STR_EQ("mt_query_6", calls[count - 1].name);
+    ASSERT_EQ(16, calls[count - 1].iplen);
+    ASSERT_EQ(0, memcmp(host6.addr, calls[count - 1].ip, 16));
+    /* Subsequent reads consult kernel state, rather than cached configuration. */
+    ASSERT_EQ(MT_OK, mt_ipset_del4(set, host4));
+    ASSERT_EQ(MT_OK, mt_ipset_test_address(set, host4.addr, 4, &member)); ASSERT_FALSE(member);
+    mt_ipset_free(set);
+    PASS();
+}
+
+TEST address_tests_distinguish_missing_members_from_query_failures(void) {
+    mt_fake_ipset_nl_t *fake = mt_fake_ipset_nl_new(); ASSERT(fake);
+    mt_ipset_nl_t *nl = mt_fake_ipset_nl_as_transport(fake);
+    mt_ipset_t *set = mt_ipset_new(nl, "mt_query"); ASSERT(set);
+    const uint8_t ip[] = {149,154,167,220};
+    bool member = true;
+    ASSERT_EQ(MT_OK, mt_ipset_test_address(set, ip, 4, &member)); ASSERT_FALSE(member);
+    size_t count; mt_fake_ipset_nl_calls(fake, &count); ASSERT_EQ((size_t)0, count);
+    ASSERT_EQ(MT_ERR_INVAL, mt_ipset_test_address(set, ip, 5, &member));
+    ASSERT_EQ(MT_ERR_INVAL, mt_ipset_test_address(set, NULL, 4, &member));
+    ASSERT_EQ(MT_ERR_INVAL, mt_ipset_test_address(set, ip, 4, NULL));
+    ASSERT_EQ(MT_OK, mt_ipset_enable(set));
+    ASSERT_EQ(MT_OK, mt_ipset_test_address(set, ip, 4, &member)); ASSERT_FALSE(member);
+    member = true;
+    mt_fake_ipset_nl_fail_next(fake, FAKE_IPSET_CALL_TEST, MT_ERR_IO);
+    ASSERT_EQ(MT_ERR_IO, mt_ipset_test_address(set, ip, 4, &member)); ASSERT_FALSE(member);
+    ASSERT_EQ(MT_OK, nl->ops->destroy(nl, "mt_query_4"));
+    ASSERT_EQ(MT_ERR_NOENT, mt_ipset_test_address(set, ip, 4, &member));
+    mt_ipset_free(set);
+    PASS();
+}
+
 GREATEST_MAIN_DEFS();
 
 int main(int argc, char **argv) {
@@ -253,5 +313,7 @@ int main(int argc, char **argv) {
     RUN_TEST(list4_reflects_added_entries);
     RUN_TEST(list4_empty_while_disabled);
     RUN_TEST(enable_propagates_create_failure);
+    RUN_TEST(address_tests_match_live_hosts_and_prefixes_without_changing_entries);
+    RUN_TEST(address_tests_distinguish_missing_members_from_query_failures);
     GREATEST_MAIN_END();
 }

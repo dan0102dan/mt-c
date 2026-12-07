@@ -336,6 +336,22 @@ mt_err_t mt_ruleset_add_ipv6(mt_ruleset_t *rs, mt_ipv6_subnet_t subnet, const ui
     return mt_ipset_add6(rs->ipset, subnet, ttl);
 }
 
+mt_err_t mt_ruleset_contains_address(mt_ruleset_t *rs, const uint8_t *addr,
+                                     uint8_t addr_len, bool *out) {
+    if (!out) { return MT_ERR_INVAL; }
+    *out = false;
+    if (!rs || !addr || (addr_len != 4 && addr_len != 16)) { return MT_ERR_INVAL; }
+    if (!rs->enabled || !configured_enabled(rs)) { return MT_OK; }
+    if (addr_len == 4 ? !rs->deps.ipt4 : !rs->deps.ipt6) { return MT_OK; }
+    if (!rs->ipset) { return MT_ERR_STATE; }
+    return mt_ipset_test_address(rs->ipset, addr, addr_len, out);
+}
+
+const char *mt_ruleset_active_interface(const mt_ruleset_t *rs, int family) {
+    if (!rs || !rs->enabled || !configured_enabled(rs)) { return NULL; }
+    return mt_ipset_to_link_active_interface(rs->ipset_to_link, family);
+}
+
 /* ---- link/addr hooks ------------------------------------------------------ */
 
 mt_err_t mt_ruleset_on_link_up(mt_ruleset_t *rs) {

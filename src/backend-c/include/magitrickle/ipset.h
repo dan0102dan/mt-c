@@ -83,6 +83,11 @@ typedef struct mt_ipset_nl_ops {
      * IPSET_ERR_EXIST swallow in DelIPv4Subnet/DelIPv6Subnet). */
     mt_err_t (*del)(mt_ipset_nl_t *self, const char *name, const uint8_t *ip,
                     uint8_t iplen, uint8_t cidr);
+    /* Tests one host address against the live set, including containing
+     * prefixes. A missing member is MT_OK + false; missing set/I/O errors
+     * remain errors. This must not modify entries or their timeouts. */
+    mt_err_t (*test)(mt_ipset_nl_t *self, const char *name, const uint8_t *ip,
+                     uint8_t iplen, bool *out);
     /* Populates *out (malloc'd array, caller frees) / *out_n. */
     mt_err_t (*list4)(mt_ipset_nl_t *self, const char *name, mt_ipset_entry4_t **out,
                       size_t *out_n);
@@ -136,6 +141,9 @@ mt_err_t mt_ipset_add4(mt_ipset_t *r, mt_ipv4_subnet_t subnet, const uint32_t *t
 mt_err_t mt_ipset_add6(mt_ipset_t *r, mt_ipv6_subnet_t subnet, const uint32_t *timeout);
 mt_err_t mt_ipset_del4(mt_ipset_t *r, mt_ipv4_subnet_t subnet);
 mt_err_t mt_ipset_del6(mt_ipset_t *r, mt_ipv6_subnet_t subnet);
+/* Read-only kernel membership, not inferred from configured rules. iplen is
+ * 4 or 16. Disabled sets return false without I/O; failures propagate. */
+mt_err_t mt_ipset_test_address(mt_ipset_t *r, const uint8_t *ip, uint8_t iplen, bool *out);
 /* out/out_n are set to NULL/0 (not an error) while disabled, matching
  * Go's ListIPv4Subnets/ListIPv6Subnets returning (nil, nil). */
 mt_err_t mt_ipset_list4(mt_ipset_t *r, mt_ipset_entry4_t **out, size_t *out_n);

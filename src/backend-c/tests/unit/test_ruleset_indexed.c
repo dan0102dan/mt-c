@@ -3,6 +3,7 @@
  * exporting test-only APIs or needing a router's netfilter kernel modules. */
 #include "greatest.h"
 #include "fake_ipset_nl.h"
+#include "fake_iptables.h"
 #include "magitrickle/match.h"
 #include "magitrickle/dns_cache.h"
 
@@ -661,6 +662,34 @@ TEST allocation_failure_after_a_complete_block_does_not_touch_ipsets(void) {
     mt_group_free(g); mt_cache_destroy(cache); PASS();
 }
 
+TEST membership_diagnostics_use_only_enabled_runtime_families_and_propagate_errors(void) {
+    mt_group_t *g = mt_group_new(); ASSERT(g); g->enable = true;
+    mt_fake_ipset_nl_t *fake = mt_fake_ipset_nl_new(); ASSERT(fake);
+    mt_ipset_t *ipset = mt_ipset_new(mt_fake_ipset_nl_as_transport(fake), "diagnostic"); ASSERT(ipset);
+    ASSERT_EQ(MT_OK, mt_ipset_enable(ipset));
+    mt_ipv4_subnet_t prefix = {.addr = {149,154,167,0}, .cidr = 24};
+    ASSERT_EQ(MT_OK, mt_ipset_add4(ipset, prefix, NULL));
+    mt_fake_ipt_t *fake_ipt = mt_fake_ipt_new(MT_IPT_PROTO_IPV4); ASSERT(fake_ipt);
+    mt_ipt_t *ipt = mt_ipt_new(mt_fake_ipt_as_executable(fake_ipt)); ASSERT(ipt);
+    mt_ruleset_t rs = {.group = g, .ipset = ipset, .deps = {.ipt4 = ipt}};
+    const uint8_t ip[16] = {149,154,167,220};
+    bool member = true;
+    size_t before, after; (void)mt_fake_ipset_nl_calls(fake, &before);
+    ASSERT_EQ(MT_OK, mt_ruleset_contains_address(&rs, ip, 4, &member)); ASSERT_FALSE(member);
+    rs.enabled = true; g->enable = false;
+    ASSERT_EQ(MT_OK, mt_ruleset_contains_address(&rs, ip, 4, &member)); ASSERT_FALSE(member);
+    g->enable = true;
+    ASSERT_EQ(MT_OK, mt_ruleset_contains_address(&rs, ip, 16, &member)); ASSERT_FALSE(member);
+    (void)mt_fake_ipset_nl_calls(fake, &after); ASSERT_EQ(before, after);
+    ASSERT_EQ(MT_OK, mt_ruleset_contains_address(&rs, ip, 4, &member)); ASSERT(member);
+    mt_fake_ipset_nl_fail_next(fake, FAKE_IPSET_CALL_TEST, MT_ERR_IO);
+    ASSERT_EQ(MT_ERR_IO, mt_ruleset_contains_address(&rs, ip, 4, &member)); ASSERT_FALSE(member);
+    ASSERT(mt_ruleset_active_interface(&rs, AF_INET) == NULL);
+    ASSERT_EQ(MT_ERR_INVAL, mt_ruleset_contains_address(&rs, ip, 5, &member));
+    mt_ipt_free(ipt); mt_ipset_free(ipset); mt_group_free(g);
+    PASS();
+}
+
 GREATEST_MAIN_DEFS();
 int main(int argc, char **argv) {
     GREATEST_MAIN_BEGIN();
@@ -675,5 +704,6 @@ int main(int argc, char **argv) {
     RUN_TEST(seeded_mixed_configs_match_the_rule_major_reference);
     RUN_TEST(public_sync_keeps_desired_state_and_host_write_order);
     RUN_TEST(allocation_failure_after_a_complete_block_does_not_touch_ipsets);
+    RUN_TEST(membership_diagnostics_use_only_enabled_runtime_families_and_propagate_errors);
     GREATEST_MAIN_END();
 }

@@ -199,6 +199,32 @@ static mt_err_t fake_del(mt_ipset_nl_t *self, const char *name, const uint8_t *i
     return MT_OK;
 }
 
+static mt_err_t fake_test(mt_ipset_nl_t *self, const char *name, const uint8_t *ip,
+                          uint8_t iplen, bool *out) {
+    mt_fake_ipset_nl_t *f = (mt_fake_ipset_nl_t *)self;
+    *out = false;
+    fake_ipset_call_t call = {.kind = FAKE_IPSET_CALL_TEST, .iplen = iplen};
+    snprintf(call.name, sizeof(call.name), "%s", name);
+    memcpy(call.ip, ip, iplen);
+    log_call(f, &call);
+    mt_err_t forced;
+    if (consume_failure(f, FAKE_IPSET_CALL_TEST, &forced)) { return forced; }
+    fake_set_t *s = find_set(f, name);
+    if (!s || !s->exists) { return MT_ERR_NOENT; }
+    for (size_t i = 0; i < s->n; i++) {
+        const fake_entry_t *entry = &s->entries[i];
+        if (entry->iplen != iplen || entry->cidr > iplen * 8u) { continue; }
+        unsigned bytes = entry->cidr / 8u, bits = entry->cidr % 8u;
+        if (memcmp(entry->ip, ip, bytes)) { continue; }
+        if (bits && ((entry->ip[bytes] ^ ip[bytes]) & (uint8_t)(0xffu << (8u - bits)))) {
+            continue;
+        }
+        *out = true;
+        break;
+    }
+    return MT_OK;
+}
+
 static mt_err_t fake_list4(mt_ipset_nl_t *self, const char *name, mt_ipset_entry4_t **out,
                            size_t *out_n) {
     mt_fake_ipset_nl_t *f = (mt_fake_ipset_nl_t *)self;
@@ -322,6 +348,7 @@ static const mt_ipset_nl_ops_t k_fake_ops = {
     .destroy = fake_destroy,
     .add = fake_add,
     .del = fake_del,
+    .test = fake_test,
     .list4 = fake_list4,
     .list6 = fake_list6,
     .describe = fake_describe,
