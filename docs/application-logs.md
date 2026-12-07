@@ -43,12 +43,20 @@ horizontal scrolling. It is off by default and saved as the browser-local
 still renders only the visible range and retains its follow-latest behavior.
 This preference does not change router configuration or split original records.
 
+The displayed message omits fields whose whole value is empty, whitespace,
+`unknown`, `undefined` or `null`, including quoted forms. Meaningful values such
+as `0`, `false`, names and phrases remain visible. Quoted or escaped text is not
+split at a `key=` inside its value. This presentation rule does not alter the
+retained record, search or the original bytes in an export.
+
 **Expand logs** fills the browser page with the existing panel. The rightmost
 toolbar button restores its previous size; Escape also restores it when the
 search field or another control has not already handled that key. The search,
 received history and reading position remain in the same view. The transition
-uses translation and clipping rather than resizing every log row on every
-animation frame. Reduced-motion preferences disable the transition.
+uses synchronized translations inside fixed overflow clips, with a smooth
+start and stop over the same 240 ms. It does not animate clip paths, resize log
+rows on each frame or scale their text. Reduced-motion preferences disable the
+transition.
 
 Unlimited retention is not unlimited physical memory: a long/noisy recording
 can exhaust RAM. Allocation failures are counted and surfaced as `dropped`,

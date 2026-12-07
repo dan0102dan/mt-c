@@ -291,6 +291,30 @@ for (const viewport of [
 
       await expand.click();
       await expect(view).toHaveAttribute("data-expanded", "true");
+      await expect(view).toHaveAttribute("data-motion", "true");
+      const positionsWithinPanel = () =>
+        view.evaluate((el) => {
+          const panelBounds = el.getBoundingClientRect();
+          return [
+            el.querySelector<HTMLElement>('[role="region"]')!,
+            el.querySelector<HTMLInputElement>('input[type="search"]')!,
+          ].map((element) => {
+            const bounds = element.getBoundingClientRect();
+            return { left: bounds.left - panelBounds.left, top: bounds.top - panelBounds.top };
+          });
+        });
+      const beforeFocus = await positionsWithinPanel();
+      // Native shortcut focus must not scroll the moving reveal masks.
+      await page.keyboard.press("Control+f");
+      await expect(search).toBeFocused();
+      const afterFocus = await positionsWithinPanel();
+      for (const [index, before] of beforeFocus.entries()) {
+        expect(Math.abs(afterFocus[index].left - before.left)).toBeLessThanOrEqual(1);
+        expect(Math.abs(afterFocus[index].top - before.top)).toBeLessThanOrEqual(1);
+      }
+      expect(
+        await search.evaluate((el: HTMLInputElement) => [el.selectionStart, el.selectionEnd]),
+      ).toEqual([0, "expand-row-".length]);
       await expectPageSized(view);
       await expect(view).not.toHaveAttribute("data-motion", "true");
       await expect.poll(async () => (await visibleLogAnchor(region))?.marker).toBe(anchor!.marker);
@@ -553,7 +577,7 @@ test("capture losses do not add warnings or interrupt received logs", async ({ p
   }
 });
 
-test("log highlighting preserves values, escapes markup and exports the original bytes", async ({
+test("log highlighting omits empty fields, escapes markup and exports the original bytes", async ({
   page,
 }) => {
   const api = await backend();
@@ -564,6 +588,7 @@ test("log highlighting preserves values, escapes markup and exports the original
     "routing addresses applied: kind=AAAA addresses=2001:db8::1,2001:db8::2 " +
       "domain=www.google.com group=OpenAI, Gemini etc interface=tun-us profile= ttl=3692 attempts=1",
   ];
+  const displayed = messages[0].replace(" profile=", "");
   try {
     api.set(true);
     for (const message of messages) api.emit(message);
@@ -572,7 +597,7 @@ test("log highlighting preserves values, escapes markup and exports the original
     const panel = page.locator(".application-logs");
     const rows = panel.locator(".line:not(.session)");
     await expect(rows).toHaveCount(2);
-    await expect(rows.first()).toHaveText(`2026-11-11T00:00:00Z INF ${messages[0]}`);
+    await expect(rows.first()).toHaveText(`2026-11-11T00:00:00Z INF ${displayed}`);
     await expect(rows.first().locator(".key")).toHaveText([
       "kind=",
       "addresses=",
@@ -580,7 +605,6 @@ test("log highlighting preserves values, escapes markup and exports the original
       "matched=",
       "group=",
       "interface=",
-      "profile=",
       "ttl=",
       "attempts=",
       "note=",
@@ -609,7 +633,7 @@ test("log highlighting preserves values, escapes markup and exports the original
     await expect(rows).toHaveCount(2);
     await panel.getByRole("searchbox").fill("142.251.153.119");
     await expect(rows).toHaveCount(1);
-    await expect(rows.first()).toHaveText(`2026-11-11T00:00:00Z INF ${messages[0]}`);
+    await expect(rows.first()).toHaveText(`2026-11-11T00:00:00Z INF ${displayed}`);
     const downloading = page.waitForEvent("download");
     await page
       .locator(".settings-toolbar")
@@ -623,6 +647,87 @@ test("log highlighting preserves values, escapes markup and exports the original
     expect(content.replace(/^# Recording session [^\n]*\n/, "")).toBe(
       messages.map((message) => `2026-11-11T00:00:00Z INF ${message}\n`).join(""),
     );
+  } finally {
+    await api.close();
+  }
+});
+
+test("missing log fields disappear without removing meaningful values or raw diagnostics", async ({
+  page,
+}) => {
+  const api = await backend();
+  const records = [
+    {
+      raw:
+        'diagnostic: profile= source=unknown client=undefined gateway=null quoted_empty="" ' +
+        'quoted_unknown=\'unknown\' quoted_null="null" spaces="   " ttl=0 enabled=false ' +
+        'domain=unknown.example interface=tun-null group=unknown artist note="literal selected=unknown profile=" ' +
+        'uppercase=UNKNOWN quoted_false="false" suffix=undefined-value',
+      display:
+        "diagnostic: ttl=0 enabled=false domain=unknown.example interface=tun-null group=unknown artist " +
+        'note="literal selected=unknown profile=" uppercase=UNKNOWN quoted_false="false" suffix=undefined-value',
+      keys: [
+        "ttl=",
+        "enabled=",
+        "domain=",
+        "interface=",
+        "group=",
+        "note=",
+        "uppercase=",
+        "quoted_false=",
+        "suffix=",
+      ],
+    },
+    {
+      raw:
+        "names: message=\"unknown error\" location='null island' fallback=none missing=unknown-user " +
+        "note=undefined is literal prose disabled=false count=0 trailing=",
+      display:
+        "names: message=\"unknown error\" location='null island' fallback=none missing=unknown-user " +
+        "note=undefined is literal prose disabled=false count=0",
+      keys: ["message=", "location=", "fallback=", "missing=", "note=", "disabled=", "count="],
+    },
+    {
+      raw: "unknown response without key fields",
+      display: "unknown response without key fields",
+      keys: [],
+    },
+    {
+      raw: 'blank fields: first=unknown second= third=""',
+      display: "blank fields:",
+      keys: [],
+    },
+  ];
+  try {
+    api.set(true);
+    for (const record of records) api.emit(record.raw);
+    await setup(page, api.url);
+    await openLogs(page);
+    const panel = page.locator(".application-logs");
+    const rows = panel.locator(".line:not(.session)");
+    await expect(rows).toHaveCount(records.length);
+    for (const [index, record] of records.entries()) {
+      await expect(rows.nth(index)).toHaveText(`2026-11-11T00:00:00Z INF ${record.display}`);
+      await expect(rows.nth(index).locator(".key")).toHaveText(record.keys);
+    }
+    await panel.getByRole("button", { name: "Wrap log lines", exact: true }).click();
+    await panel.getByRole("searchbox").fill("source=unknown");
+    await expect(rows).toHaveCount(1);
+    await expect(rows).toHaveText(`2026-11-11T00:00:00Z INF ${records[0].display}`);
+    const downloading = page.waitForEvent("download");
+    await page
+      .locator(".settings-toolbar")
+      .getByRole("button", { name: "Export application logs", exact: true })
+      .click();
+    const stream = await (await downloading).createReadStream();
+    expect(stream).toBeTruthy();
+    const chunks: Buffer[] = [];
+    for await (const chunk of stream!) chunks.push(Buffer.from(chunk));
+    const content = Buffer.concat(chunks).toString("utf8");
+    expect(content.replace(/^# Recording session [^\n]*\n/, "")).toBe(
+      records.map(({ raw }) => `2026-11-11T00:00:00Z INF ${raw}\n`).join(""),
+    );
+    expect(api.writes).toBe(0);
   } finally {
     await api.close();
   }

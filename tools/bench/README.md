@@ -91,7 +91,12 @@ bun tools/bench/frontend-log-expand.mjs --serve --out /tmp/log-expand.json
 ```
 
 Use `--executable /path/to/chromium` for an installed browser, or `--cpu 4` for
-Chromium CPU throttling. The report records requestAnimationFrame intervals,
+Chromium CPU throttling. `--preview-dir /path/to/saved-dist` serves a previous
+production build for comparisons. `--widths 1280` and `--modes wrap-tail` narrow
+the same scenarios for targeted profiling. `--trace` also saves a Chrome timeline
+beside each scenario report for checking compositor failures and paint work;
+tracing adds overhead, so compare it only with another traced run. The report
+records requestAnimationFrame intervals,
 long tasks, layout counts and visible areas without rendered rows. Raw frames
 are written beside the report. The idle phase uses the same incoming log stream
 and background effects. Run on an otherwise idle host; headless rAF measurements
@@ -105,3 +110,13 @@ uncovered log area was observed; at most 107 log rows were mounted. Two isolated
 33.3–33.4 ms rAF intervals occurred during desktop tail transitions. These are
 reported rather than treated as proof of constant 60 FPS or zero presentation
 drops on physical devices. Mobile-size runs use Chromium, not Safari/iOS.
+
+The [2026-12-08 comparison](results/log-panel-motion-2026-12-08.md) records the
+transform-only reveal change against the previous production build, including
+all six scenarios, three desktop runs per version, and separate CPU×4 traces.
+The configured transition remains 240 ms. In the traced eight normal transitions,
+viewport Paint events fell from 78 to 8 without wrapping and from 86 to 8 with
+wrapping; the final panel animations reported no compositor failures. Normal
+rAF p95 remained around 16.8 ms. The report includes the isolated long tasks in
+the first final run, their absence in the two desktop repeats, and the remaining
+CPU×4 delays. It does not establish zero presentation drops on physical devices.

@@ -36,6 +36,64 @@ export function logText(value: string): string {
 
 export type LogToken = { kind: "text" | "key" | "ip"; text: string };
 
+function isMissingValue(value: string): boolean {
+  let text = value.trim();
+  const quote = text[0];
+  if ((quote === '"' || quote === "'") && text.length > 1 && text.at(-1) === quote) {
+    text = text.slice(1, -1).trim();
+  }
+  return text === "" || text === "unknown" || text === "undefined" || text === "null";
+}
+
+/** Only the rendered view omits absent values; search and export retain the source. */
+export function visibleLogFields(fields: LogEntry["fields"]): [string, string][] {
+  return Object.entries(fields).filter(([key, value]) => key !== "time" && !isMissingValue(value));
+}
+
+type MessageField = { separator: number; start: number; valueStart: number };
+
+/** Spaces can belong to a value; quoted or escaped key-like text is never a boundary. */
+function messageFields(value: string): MessageField[] {
+  const fields: MessageField[] = [];
+  const key = /[A-Za-z_][A-Za-z0-9_.-]*=/y;
+  const whitespace = /\s/;
+  let quote = "";
+  let boundary = true;
+  let separator = 0;
+  for (let index = 0; index < value.length; index++) {
+    const char = value[index];
+    if (char === "\\") {
+      index++;
+      boundary = false;
+      continue;
+    }
+    if (quote) {
+      if (char === quote) quote = "";
+      continue;
+    }
+    // Apostrophes inside names (O'Reilly) are not the start of a quoted value.
+    if ((char === '"' || char === "'") && (boundary || value[index - 1] === "=")) {
+      quote = char;
+      boundary = false;
+      continue;
+    }
+    if (whitespace.test(char)) {
+      if (!boundary) separator = index;
+      boundary = true;
+      continue;
+    }
+    if (boundary) {
+      key.lastIndex = index;
+      if (key.exec(value)) {
+        fields.push({ separator, start: index, valueStart: key.lastIndex });
+        index = key.lastIndex - 1;
+      }
+    }
+    boundary = false;
+  }
+  return fields;
+}
+
 function isAddress(value: string): boolean {
   if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(value)) {
     return value.split(".").every((part) => Number(part) <= 255);
@@ -51,7 +109,7 @@ function isAddress(value: string): boolean {
   }
 }
 
-/** Display-only tokens: keep every character and never interpret log text as HTML. */
+/** Display-only tokens: omit absent fields and never interpret log text as HTML. */
 export function logTokens(value: string, keys = true): LogToken[] {
   const tokens: LogToken[] = [];
   function append(text: string, kind: LogToken["kind"] = "text") {
@@ -73,16 +131,28 @@ export function logTokens(value: string, keys = true): LogToken[] {
     }
     append(text.slice(cursor));
   }
-  let cursor = 0;
-  if (keys) {
-    for (const match of value.matchAll(/(?:^|\s)([A-Za-z_][A-Za-z0-9_.-]*)=/g)) {
-      const start = match.index + match[0].length - match[1].length - 1;
-      appendValue(value.slice(cursor, start));
-      append(`${match[1]}=`, "key");
-      cursor = start + match[1].length + 1;
-    }
+  const fields = keys ? messageFields(value) : [];
+  if (!fields.length) {
+    appendValue(value);
+    return tokens;
   }
-  appendValue(value.slice(cursor));
+  appendValue(value.slice(0, fields[0].separator));
+  let omittedSeparator: string | undefined;
+  for (const [index, field] of fields.entries()) {
+    // A value can contain spaces; only a whole absent value may be hidden.
+    const fieldValue = value.slice(field.valueStart, fields[index + 1]?.separator ?? value.length);
+    const separator = value.slice(field.separator, field.start);
+    if (isMissingValue(fieldValue)) {
+      omittedSeparator ??= separator;
+      continue;
+    }
+    // Do not leave leading whitespace when the first field(s) were omitted.
+    // Reuse their preceding separator so their blank value does not survive as whitespace.
+    if (tokens.length || index === 0) appendValue(omittedSeparator ?? separator);
+    omittedSeparator = undefined;
+    append(value.slice(field.start, field.valueStart), "key");
+    appendValue(fieldValue);
+  }
   return tokens;
 }
 

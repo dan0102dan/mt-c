@@ -27,10 +27,22 @@ const cycles = Number(arg("--cycles", "4"));
 const records = Number(arg("--records", "10000"));
 const cpu = Number(arg("--cpu", "1"));
 const executablePath = arg("--executable", undefined);
+const previewDirectory = arg("--preview-dir", undefined);
+const tracing = process.argv.includes("--trace");
+const widths = arg("--widths", "1280,390").split(",").map(Number);
+const modes = arg("--modes", "nowrap-tail,wrap-tail,wrap-middle").split(",");
 if (
   ![cycles, records, cpu].every((value) => Number.isInteger(value) && value > 0)
 )
   throw new Error("--cycles, --records and --cpu must be positive integers");
+if (!widths.every((width) => [1280, 390].includes(width)))
+  throw new Error("--widths accepts 1280 and/or 390");
+if (
+  !modes.every((mode) =>
+    ["nowrap-tail", "wrap-tail", "wrap-middle"].includes(mode),
+  )
+)
+  throw new Error("--modes accepts nowrap-tail, wrap-tail and/or wrap-middle");
 
 let server;
 let browser;
@@ -41,6 +53,7 @@ const report = {
   liveRecordsPerSecond: 20,
   cycles,
   cpuThrottle: cpu,
+  tracing,
   note: "Headless Chromium, synthetic SSE. rAF gaps are main-thread diagnostics, not physical screen frame counts. Background effects are left at application defaults.",
   scenarios: [],
 };
@@ -85,22 +98,36 @@ function instrument() {
     if (state.active) {
       const rect = panel.getBoundingClientRect();
       const region = container.getBoundingClientRect();
-      const clip = getComputedStyle(panel).clipPath;
-      const insets = clip.startsWith("inset(")
-        ? (clip
-            .slice(6)
-            .split("round")[0]
-            .match(/-?[\d.]+px/g)
-            ?.map(parseFloat) ?? [])
-        : [];
-      const clipTop = insets[0] ?? 0;
-      const clipBottom = insets[2] ?? clipTop;
-      const top = Math.max(0, region.top, rect.top + clipTop);
-      const bottom = Math.min(
-        innerHeight,
-        region.bottom,
-        rect.bottom - clipBottom,
-      );
+      let top = Math.max(0, region.top);
+      let bottom = Math.min(innerHeight, region.bottom);
+      // Count only the exposed area for both the original clip-path animation
+      // and transform-driven wrappers with static overflow clipping.
+      for (
+        let node = container.parentElement;
+        node;
+        node = node.parentElement
+      ) {
+        const style = getComputedStyle(node);
+        const bounds = node.getBoundingClientRect();
+        if (["hidden", "clip", "auto", "scroll"].includes(style.overflowY)) {
+          top = Math.max(top, bounds.top);
+          bottom = Math.min(bottom, bounds.bottom);
+        }
+        const clip = style.clipPath;
+        if (clip.startsWith("inset(")) {
+          const insets =
+            clip
+              .slice(6)
+              .split("round")[0]
+              .match(/-?[\d.]+px/g)
+              ?.map(parseFloat) ?? [];
+          const clipTop = insets[0] ?? 0;
+          const clipBottom = insets[2] ?? clipTop;
+          top = Math.max(top, bounds.top + clipTop);
+          bottom = Math.min(bottom, bounds.bottom - clipBottom);
+        }
+        if (node === panel) break;
+      }
       const rows = container.querySelectorAll(".line");
       const first = rows[0]?.getBoundingClientRect();
       const last = rows[rows.length - 1]?.getBoundingClientRect();
@@ -177,6 +204,7 @@ try {
         "--port",
         address.port || "5173",
         "--strictPort",
+        ...(previewDirectory ? ["--outDir", previewDirectory] : []),
       ],
       {
         cwd: `${root}src/frontend`,
@@ -199,8 +227,8 @@ try {
     ...(executablePath ? { executablePath } : {}),
   });
   report.browser = browser.version();
-  for (const width of [1280, 390]) {
-    for (const mode of ["nowrap-tail", "wrap-tail", "wrap-middle"]) {
+  for (const width of widths) {
+    for (const mode of modes) {
       const api = await backend();
       const context = await browser.newContext({
         baseURL: url,
@@ -238,6 +266,17 @@ try {
         if (cpu > 1)
           await cdp.send("Emulation.setCPUThrottlingRate", { rate: cpu });
         await cdp.send("Performance.enable");
+        const traceEvents = [];
+        if (tracing) {
+          cdp.on("Tracing.dataCollected", (event) =>
+            traceEvents.push(...event.value),
+          );
+          await cdp.send("Tracing.start", {
+            categories:
+              "devtools.timeline,disabled-by-default-devtools.timeline,blink.user_timing",
+            transferMode: "ReportEvents",
+          });
+        }
         async function measure(name, action) {
           const before = (await cdp.send("Performance.getMetrics")).metrics;
           await page.evaluate(() => window.__logMotion.start());
@@ -311,6 +350,17 @@ try {
             await settle(false);
           }),
         );
+        if (tracing) {
+          const traceDone = new Promise((resolve) =>
+            cdp.once("Tracing.tracingComplete", resolve),
+          );
+          await cdp.send("Tracing.end");
+          await traceDone;
+          await writeFile(
+            `${output}.${width}.${mode}.trace.json`,
+            JSON.stringify({ traceEvents }),
+          );
+        }
         const result = {
           width,
           mode,
