@@ -55,6 +55,7 @@ static uint16_t ipset_flags(uint16_t cmd) {
     case IPSET_CMD_DESTROY:
     case IPSET_CMD_ADD:
     case IPSET_CMD_DEL:
+    case IPSET_CMD_TEST:
         return NLM_F_REQUEST | NLM_F_ACK;
     case IPSET_CMD_LIST:
         return NLM_F_REQUEST | NLM_F_ACK | NLM_F_ROOT | NLM_F_MATCH;
@@ -343,6 +344,35 @@ static mt_err_t real_del(mt_ipset_nl_t *self, const char *name, const uint8_t *i
     return mt_err_from_errno(code);
 }
 
+static mt_err_t real_test(mt_ipset_nl_t *self, const char *name, const uint8_t *ip,
+                          uint8_t iplen, bool *out) {
+    if (!out) { return MT_ERR_INVAL; }
+    *out = false;
+    if (!name || !ip || (iplen != 4 && iplen != 16) ||
+        strlen(name) >= MT_IPSET_NAME_SIZE) { return MT_ERR_INVAL; }
+    nl_real_t *r = (nl_real_t *)self;
+    uint8_t buf[MT_IPSET_REQBUF] = {0};
+    struct nlmsghdr *h = put_header(buf, IPSET_CMD_TEST, ipset_flags(IPSET_CMD_TEST), ++r->seq);
+    mnl_attr_put_strz(h, IPSET_ATTR_SETNAME, name);
+    struct nlattr *data = mnl_attr_nest_start(h, IPSET_ATTR_DATA);
+    struct nlattr *ipattr = mnl_attr_nest_start(h, IPSET_ATTR_IP);
+    uint16_t type = (uint16_t)((iplen == 4 ? IPSET_ATTR_IPADDR_IPV4 : IPSET_ATTR_IPADDR_IPV6) |
+                                NLA_F_NET_BYTEORDER);
+    mnl_attr_put(h, type, iplen, ip);
+    mnl_attr_nest_end(h, ipattr);
+    /* Omit CIDR: kernel hash:net tests all containing prefixes for a host. */
+    mnl_attr_nest_end(h, data);
+    int code = 0;
+    mt_err_t err = nl_execute(r, h, &code, NULL, NULL);
+    if (err != MT_OK) { return err; }
+    /* TEST's negative membership ACK is IPSET_ERR_EXIST. ENOENT instead
+     * means that the set itself disappeared and must remain a query error. */
+    if (code == IPSET_ERR_EXIST) { return MT_OK; }
+    if (code != 0) { return mt_err_from_errno(code); }
+    *out = true;
+    return MT_OK;
+}
+
 /* ---- LIST: parse the dump into (subnet, timeout) entries ---------------- */
 
 typedef struct list_ctx {
@@ -531,6 +561,7 @@ static const mt_ipset_nl_ops_t k_real_ops = {
     .destroy = real_destroy,
     .add = real_add,
     .del = real_del,
+    .test = real_test,
     .list4 = real_list4,
     .list6 = real_list6,
     .describe = real_describe,

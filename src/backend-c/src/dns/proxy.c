@@ -238,7 +238,7 @@ static void exchange_finish(exchange_t *ex, bool pool_upstream)
 }
 
 /* Send a UDP reply to the client with the original destination as source. */
-static void udp_reply(mt_dnsproxy_t *p, exchange_t *ex, const uint8_t *data,
+static bool udp_reply(mt_dnsproxy_t *p, exchange_t *ex, const uint8_t *data,
                       size_t len)
 {
     struct msghdr msg;
@@ -290,10 +290,11 @@ static void udp_reply(mt_dnsproxy_t *p, exchange_t *ex, const uint8_t *data,
     if (rc < 0) {
         MT_DEBUG("udp reply failed: %s", strerror(errno));
     }
+    return rc >= 0 && (size_t)rc == len;
 }
 
 /* Diagnostics are best-effort: no logging path may change a DNS packet or
- * the forwarding decision. These helpers run only at DEBUG/TRACE. */
+ * the forwarding decision. Formatting is skipped below each event's level. */
 static const char *dns_rcode_name(unsigned code)
 {
     switch (code) {
@@ -333,9 +334,10 @@ static long long dns_diagnostic_elapsed_ms(const exchange_t *ex)
     return elapsed < 0 ? -1 : (long long)elapsed;
 }
 
-static void dns_log_response(const exchange_t *ex, const mt_dns_msg_t *msg, size_t bytes)
+static void dns_log_response(const exchange_t *ex, const mt_dns_msg_t *msg,
+                             size_t bytes, bool from_hosts)
 {
-    if (mt_log_level() > MT_LOG_DEBUG) return;
+    if (mt_log_level() > (from_hosts ? MT_LOG_INFO : MT_LOG_DEBUG)) return;
     char name[4 * MT_DNS_MAX_NAME + 2] = "unknown";
     char client[INET6_ADDRSTRLEN];
     unsigned qtype = 0;
@@ -347,6 +349,17 @@ static void dns_log_response(const exchange_t *ex, const mt_dns_msg_t *msg, size
         }
     }
     unsigned rcode = msg->flags & 0x0fu;
+    if (from_hosts) {
+        MT_INFO("dns local response: source=hosts upstream_query=false domain=%s "
+                "qtype=%u id=%u rcode=%s(%u) answers=%zu client=%s transport=%s "
+                "truncated=%s delivery=%s",
+                name, qtype, msg->id, dns_rcode_name(rcode), rcode,
+                msg->n_answers, dns_client_address(ex, client, sizeof(client)),
+                ex->is_tcp ? "tcp" : "udp",
+                msg->flags & MT_DNS_FLAG_TC ? "true" : "false",
+                ex->is_tcp ? "queued" : "sent");
+        return;
+    }
     MT_DEBUG("dns upstream response: domain=%s qtype=%u id=%u "
              "rcode=%s(%u) answers=%zu client=%s upstream=%s:%u "
              "transport=%s bytes=%zu elapsed_ms=%lld",
@@ -372,7 +385,7 @@ static void deliver_response(exchange_t *ex, const uint8_t *resp,
         exchange_finish(ex, false);
         return;
     }
-    dns_log_response(ex, msg, resp_len);
+    dns_log_response(ex, msg, resp_len, false);
     if (p->cb != NULL) {
         p->cb(msg, NULL, network, p->cb_ud);
     }
@@ -733,10 +746,13 @@ static request_disp_t deliver_local_response(mt_dnsproxy_t *p, exchange_t *ex,
         free(packed);
         if (mt_loop_mod_fd(p->loop, ex->client_fd, EPOLLOUT) != MT_OK) { return REQ_DROP; }
         if (p->cb) { p->cb(delivered, NULL, "tcp", p->cb_ud); }
+        dns_log_response(ex, delivered, length, true);
         return REQ_REPLIED_ASYNC;
     }
     if (p->cb) { p->cb(delivered, NULL, "udp", p->cb_ud); }
-    udp_reply(p, ex, packed, length);
+    if (udp_reply(p, ex, packed, length)) {
+        dns_log_response(ex, delivered, length, true);
+    }
     free(packed);
     return REQ_DROP; /* UDP reply is synchronous; caller releases exchange. */
 }

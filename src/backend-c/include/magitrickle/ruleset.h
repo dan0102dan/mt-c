@@ -111,6 +111,14 @@ mt_err_t mt_ruleset_sync(mt_ruleset_t *rs, mt_cache_t *cache, int64_t now);
 mt_err_t mt_ruleset_add_ipv4(mt_ruleset_t *rs, mt_ipv4_subnet_t subnet, const uint32_t *ttl);
 mt_err_t mt_ruleset_add_ipv6(mt_ruleset_t *rs, mt_ipv6_subnet_t subnet, const uint32_t *ttl);
 
+/* Read-only diagnostics for managed destination routing. Disabled rulesets
+ * and disabled families do not match; kernel membership errors propagate.
+ * The interface is borrowed last-applied family state (possibly blackhole),
+ * or NULL when unavailable. Neither query modifies routing or refreshes TTL. */
+mt_err_t mt_ruleset_contains_address(mt_ruleset_t *rs, const uint8_t *addr,
+                                     uint8_t addr_len, bool *out);
+const char *mt_ruleset_active_interface(const mt_ruleset_t *rs, int family);
+
 /* Netlink-watcher-driven hooks -- port of LinkUpHook/AddrChangeHook. Callers
  * dispatch only to rulesets whose group interface matches the event's
  * interface name, exactly as netlink.go's handleLink/handleAddr iterate the
