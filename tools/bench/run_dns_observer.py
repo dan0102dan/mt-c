@@ -269,6 +269,20 @@ def load(port, qps, duration):
                 p95_us=percentile(latencies, 0.95), p99_us=percentile(latencies, 0.99))
 
 
+def check_observation_log(line, upstream_peer, resolver_hint=None, encryption=None):
+    """Validate raw producer metadata, including omission of unavailable hints."""
+    assert "dns upstream observed: " in line, line
+    assert f" upstream_peer={upstream_peer} " in line, line
+    assert " observed_elapsed_us=" in line, line
+    assert line.endswith(" attempts=1 rcode=0 truncated=false"), line
+    assert " selected=" not in line, line
+    for key, value in (("resolver_hint", resolver_hint), ("encryption", encryption)):
+        if value is None:
+            assert f" {key}=" not in line, line
+        else:
+            assert f" {key}={value} " in line, line
+
+
 def check(binary, directory):
     with Stub(), Stub(54321, ipv6=False):
         with Peer(binary, directory, "smoke", ["--observe"]) as peer:
@@ -281,6 +295,14 @@ def check(binary, directory):
             dual_stack = wait_stats(peer, lambda state: state["replies"] >= 8)
             assert dual_stack["replies"] == 8 and dual_stack["packets"] == 16, dual_stack
             assert dual_stack["kernel_drops"] == 0, dual_stack
+            unmapped = [line for line in peer.logs().splitlines()
+                        if "dns upstream observed: domain=observer.test " in line]
+            assert len(unmapped) == 8, unmapped
+            for upstream_peer in ("127.0.0.1:53", "[::1]:53"):
+                matching = [line for line in unmapped if f" upstream_peer={upstream_peer} " in line]
+                assert len(matching) == 4, matching
+                for line in matching:
+                    check_observation_log(line, upstream_peer)
             for sequence in range(4):
                 one_query(54321, sequence=sequence)
             time.sleep(0.05)
@@ -304,14 +326,16 @@ def check(binary, directory):
                 mapped = wait_stats(peer, lambda state: state["replies"] == 1)
                 logs = peer.logs()
                 matching = [line for line in logs.splitlines() if "domain=mapped.observer.test " in line]
-                assert matching and "resolver_hint=https://dns.test/dns-query " in matching[-1], matching
-                assert "encryption=doh " in matching[-1] and "selected=unknown" in matching[-1], matching
+                assert matching, matching
+                check_observation_log(matching[-1], "127.0.0.1:40510",
+                                      resolver_hint="https://dns.test/dns-query", encryption="doh")
                 assert "token=secret" not in logs, "provider URL leaked its query string"
             with Stub(40510, ipv6=False):
                 one_query(40510, domain="stale.observer.test")
                 stale = wait_stats(peer, lambda state: state["replies"] == 2)
                 matching = [line for line in peer.logs().splitlines() if "domain=stale.observer.test " in line]
-                assert matching and "resolver_hint=unknown " in matching[-1], matching
+                assert matching, matching
+                check_observation_log(matching[-1], "127.0.0.1:40510")
         with Peer(binary, directory, "smoke-flood", ["--observe", "--quiet", "--forward", "13553", "53"]) as peer:
             before = peer.stats()
             pressure = load(13553, 3000, 1.2)
