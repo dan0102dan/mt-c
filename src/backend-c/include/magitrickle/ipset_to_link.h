@@ -42,6 +42,10 @@ void mt_ipset_to_link_free(mt_ipset_to_link_t *l);
 mt_err_t mt_ipset_to_link_set_interfaces(mt_ipset_to_link_t *l,
                                        const char *const *names, size_t count);
 bool mt_ipset_to_link_uses_interface(const mt_ipset_to_link_t *l, const char *name);
+/* Borrowed last-applied output for AF_INET/AF_INET6. An exhausted/down
+ * route returns "blackhole"; unavailable or disabled families return NULL.
+ * Reading this state does not probe interfaces or reconcile kernel routes. */
+const char *mt_ipset_to_link_active_interface(const mt_ipset_to_link_t *l, int family);
 
 /* Routing precedence, independent of the allocated fwmark/table number.
  * Set before enable, or before prepare_iptables to stage a live change.

@@ -110,8 +110,11 @@ The full-message formatter incorporates the independent logging fix from PR #42.
   retention, resume/deduplication, multiple sessions, local Clear and exact export.
 - `test_dns_pipeline.c`: response-local routing summaries, group/family/TTL
   isolation, failed addresses and retries, bounded chunks without lost addresses,
-  owned diagnostic metadata and disabled-INFO behavior. Existing routing/cache
+  owned diagnostic metadata and disabled-DEBUG behavior. Existing routing/cache
   equivalence assertions continue to exercise the unchanged matching pipeline.
+- `test_routing_logs.c`: summaries of the selected priority groups after all
+  writes, active family-specific routes, failed membership queries, separate
+  configured-interface DEBUG records, and lossless address-list chunks.
 - `application-logs.spec.ts`: real chunked HTTP fixture for opt-in operation,
   tab switching, disconnect/offline export, resume, wrapping and page expansion.
   It also checks rapid animation reversals, retained reading position, viewport
@@ -133,22 +136,36 @@ recovery callbacks still run for every notification.
 DEBUG DNS responses identify the queried name/type, upstream server, client,
 response RCODE, transport, response size and elapsed time (milliseconds,
 negative if unavailable). A normal NXDOMAIN is not a routing warning.
-Successful routing writes from one DNS response are summarized as
-`routing addresses applied`, with a comma-separated `addresses` field. Entries
-combine only when their group ID, address family, record kind, domain, matched
-name, group name, configured interface/profile, effective TTL and actual attempt
-count agree. Different responses are never merged. Failed addresses retain
-individual `routing address update failed` records and are not included in a
-success summary. Kernel writes and retries still happen immediately in their
-existing order; only successful diagnostic output is collected until the end
-of the response.
+Successful per-set writes use DEBUG `routing set updated`, with a comma-separated
+`addresses` field. Entries combine only when their group ID, address family,
+record kind, domain, matched name, group name, configured interface/profile,
+effective TTL and actual attempt count agree. The interface field is named
+`configured_interface`: a write to one matching set does not establish which
+group wins destination routing. Failed writes retain individual
+`routing set update failed` records.
 
-The diagnostic buffer holds at most 32 successful writes and 4096 bytes of
+After every matching set has been updated, INFO `routing priority selected`
+reports the highest-priority enabled set containing each answered address.
+These records also combine matching addresses in `addresses`, while preserving
+the group ID, family, record kind, domain, group name, priority, source, active
+interface and profile. Selection uses read-only kernel membership, including
+static prefixes and addresses learned from other names; the interface reflects
+the last successfully reconciled route for that family. Failed membership
+queries retain individual `routing priority unavailable` warnings and never
+appear in a successful selection summary. These diagnostics describe managed
+destination-group precedence, not a future packet's complete firewall path.
+
+Different responses are never merged. Kernel writes and retries still happen
+immediately in their existing order. DEBUG summaries flush before the INFO
+selection phase, and remaining INFO summaries flush at the end of the response.
+
+The diagnostic buffer holds at most 32 successful outcomes and 4096 bytes of
 owned metadata. A full buffer emits a complete chunk and continues; unusually
 long metadata is logged directly and intact. Large responses may therefore
 produce several summary lines, without dropping addresses or truncating text.
-When INFO is disabled, successful writes skip address formatting and diagnostic
-copying. Routing, cache updates and failure handling are unchanged.
+When DEBUG is disabled, successful writes skip address formatting and diagnostic
+copying. When INFO is disabled, selection queries are skipped as well. Routing,
+cache updates and failure handling are unchanged.
 
 The logger prefixes records with UTC milliseconds; SSE and the browser retain
 and export the full original text.

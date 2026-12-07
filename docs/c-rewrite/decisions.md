@@ -4,6 +4,50 @@ Format: ID, status (proposed/accepted/superseded), context, decision,
 consequences. Phase 0 entries are **proposed** unless marked otherwise —
 final acceptance happens when the implementing phase starts.
 
+### Hosts response source and routing priority diagnostics (2026-12-07)
+
+**Status: accepted at the user's request.** The former INFO message
+`routing address applied` described a write to one DNS-matched ipset, not
+the group that wins destination routing. For example, it could name a
+priority-300 domain group even while a priority-400 static host rule correctly
+sent traffic through another interface.
+
+Successful per-set writes now use DEBUG `routing set updated`; their interface
+field explicitly names the configured interface. After the complete DNS
+pipeline has populated every matching set, INFO `routing priority selected`
+reports the highest-priority enabled set containing each answered address.
+It reuses D-73's numeric priority, source and ID order and performs read-only
+kernel `IPSET_CMD_TEST` queries, stopping at the first match. This includes
+static prefixes and membership from other previously resolved domains, and
+does not mirror membership or infer it from the current DNS name. A failed
+query reports unavailable selection instead of guessing a lower-priority
+winner. These extra netlink reads run only when INFO is enabled; they are
+diagnostic overhead, not a new routing decision path.
+Repeated destinations reuse a bounded 32-entry result memo within one response;
+each record retains its own domain/kind in the log. Nothing is retained across
+responses, so TTL expiry, membership and priority changes are checked afresh.
+
+At the user's request, both successful DEBUG writes and INFO selections combine
+addresses from the same response into comma-separated `addresses` lists when
+all their logged context and group/family identity agree. Errors remain
+individual records; a failed write or lookup is never reported as successful.
+A separate diagnostic buffer holds at most 32 outcomes and 4096 bytes of copied
+metadata, flushing lossless chunks when full. This changes presentation only:
+the order of kernel writes and priority queries, retry budgets and selection
+memo above remain unchanged.
+
+The interface comes from the last successfully reconciled IPv4/IPv6 route
+state, including a profile's terminal blackhole. Uncertain route state is
+reported as unavailable. The selection describes managed destination-group
+precedence, not a trace of a future packet through client-policy guards,
+local-address exemptions, connection marks or unrelated firewall rules.
+DNS still fills all matching sets, preserving fallback and reprioritization.
+
+Locally answered Hosts requests also emit one INFO `dns local response` with
+`source=hosts upstream_query=false`. UDP records successful send; TCP records
+queued output. NODATA and truncated responses keep their existing wire and
+observer behavior. Upstream response summaries remain DEBUG.
+
 ### Download interface for Hosts subscriptions (2026-12-05)
 
 **Status: accepted at the user's request.** Hosts subscriptions reuse the

@@ -34,11 +34,13 @@ static void priority_release_table(mt_rtnl_t *rtnl, uint32_t table);
 #undef mt_rtnl_release_table
 
 static unsigned route_reads;
+static mt_err_t route_read_error;
 
 static mt_err_t priority_get_default_route(mt_rtnl_t *rtnl, int family, uint32_t table,
                                            uint32_t metric, mt_rtnl_default_route_t *out) {
     (void)rtnl; (void)family; (void)table;
     route_reads++;
+    if (route_read_error != MT_OK) { return route_read_error; }
     memset(out, 0, sizeof(*out));
     if (metric == 20) { out->found = true; out->type = RTN_BLACKHOLE; }
     return MT_OK;
@@ -106,6 +108,7 @@ static void fixture_setup(void *unused) {
     (void)unused;
     memset(&fixture, 0, sizeof(fixture));
     route_reads = 0;
+    route_read_error = MT_OK;
     for (unsigned i = 0; i < 2; i++) {
         fixture.fake[i] = mt_fake_ipt_new(i == 0 ? MT_IPT_PROTO_IPV4 : MT_IPT_PROTO_IPV6);
         assert(fixture.fake[i]);
@@ -549,6 +552,53 @@ TEST live_profile_reconfiguration_preserves_rule_priority(void) {
     PASS();
 }
 
+TEST applied_interface_diagnostics_are_family_specific_and_do_no_kernel_work(void) {
+    mt_ipset_to_link_t *link = mt_ipset_to_link_new("MT_diag", "configured_primary", NULL,
+                                                    fixture.ipt[0], fixture.ipt[1], NULL, 0);
+    ASSERT(link); fixture.links[0] = link;
+    const char *names[] = {"profile_primary", "profile_backup"};
+    ASSERT_EQ(MT_OK, mt_ipset_to_link_set_interfaces(link, names, 2));
+    ASSERT(mt_ipset_to_link_active_interface(link, AF_INET) == NULL);
+    link->enabled = true;
+    link->v4 = (family_state_t){.rule_added = true, .blackhole_added = true, .route_verified = true,
+                                .iface_route_present = true, .selected = 1};
+    link->v6 = (family_state_t){.rule_added = true, .blackhole_added = true, .route_verified = true,
+                                .iface_route_present = true, .selected = 0};
+    unsigned before = route_reads;
+    ASSERT_STR_EQ("profile_backup", mt_ipset_to_link_active_interface(link, AF_INET));
+    ASSERT_STR_EQ("profile_primary", mt_ipset_to_link_active_interface(link, AF_INET6));
+    link->v6.route_verified = false;
+    ASSERT(mt_ipset_to_link_active_interface(link, AF_INET6) == NULL);
+    link->v6.route_verified = true;
+    link->v4.selected = SIZE_MAX; link->v4.iface_route_present = false;
+    ASSERT_STR_EQ("blackhole", mt_ipset_to_link_active_interface(link, AF_INET));
+    ASSERT_STR_EQ("profile_primary", mt_ipset_to_link_active_interface(link, AF_INET6));
+    link->v6.rule_added = false;
+    ASSERT(mt_ipset_to_link_active_interface(link, AF_INET6) == NULL);
+    link->v6.rule_added = true; link->ipt6 = NULL;
+    ASSERT(mt_ipset_to_link_active_interface(link, AF_INET6) == NULL);
+    ASSERT(mt_ipset_to_link_active_interface(link, AF_UNIX) == NULL);
+    ASSERT(mt_ipset_to_link_active_interface(NULL, AF_INET) == NULL);
+    link->enabled = false;
+    ASSERT(mt_ipset_to_link_active_interface(link, AF_INET) == NULL);
+    mt_ipset_to_link_t *direct = mt_ipset_to_link_new("MT_direct", "eth2.2", NULL,
+                                                      fixture.ipt[0], NULL, NULL, 0);
+    ASSERT(direct); fixture.links[1] = direct; direct->enabled = true;
+    direct->v4 = (family_state_t){.rule_added = true, .blackhole_added = true, .route_verified = true,
+                                  .iface_route_present = true, .selected = 0};
+    ASSERT_STR_EQ("eth2.2", mt_ipset_to_link_active_interface(direct, AF_INET));
+    direct->v4.selected = SIZE_MAX; direct->v4.iface_route_present = false;
+    ASSERT_STR_EQ("blackhole", mt_ipset_to_link_active_interface(direct, AF_INET));
+    ASSERT_EQ(before, route_reads);
+    route_read_error = MT_ERR_IO;
+    ASSERT_EQ(MT_ERR_IO, mt_ipset_to_link_on_link_up(direct));
+    ASSERT(mt_ipset_to_link_active_interface(direct, AF_INET) == NULL);
+    route_read_error = MT_OK;
+    ASSERT_EQ(MT_OK, mt_ipset_to_link_on_link_up(direct));
+    ASSERT_STR_EQ("blackhole", mt_ipset_to_link_active_interface(direct, AF_INET));
+    PASS();
+}
+
 #ifdef MT_ENTWARE_KN
 TEST policy_membership_is_checked_before_any_group_overwrites_the_mark(void) {
     make_links();
@@ -619,5 +669,6 @@ int main(int argc, char **argv) {
     RUN_TEST(changing_priority_alone_changes_the_route_mark_in_both_families);
     RUN_TEST(disabling_winner_exposes_lower_priority_without_new_dns);
     RUN_TEST(live_profile_reconfiguration_preserves_rule_priority);
+    RUN_TEST(applied_interface_diagnostics_are_family_specific_and_do_no_kernel_work);
     GREATEST_MAIN_END();
 }

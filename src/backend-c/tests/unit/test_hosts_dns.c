@@ -9,10 +9,12 @@ static uint8_t sent[MT_DNS_MAX_MSG];
 static size_t sent_len, observed_answers;
 static uint16_t observed_type;
 static unsigned observations;
+static bool fail_send;
 
 ssize_t __wrap_sendmsg(int fd, const struct msghdr *msg, int flags)
 {
     (void)fd; (void)flags;
+    if (fail_send) { errno = EIO; return -1; }
     if (msg->msg_iovlen != 1 || msg->msg_iov[0].iov_len > sizeof(sent)) { abort(); }
     sent_len = msg->msg_iov[0].iov_len;
     memcpy(sent, msg->msg_iov[0].iov_base, sent_len);
@@ -31,6 +33,25 @@ static void observe(const mt_dns_msg_t *message, const char *client,
 static mt_err_t resolve(const mt_dns_msg_t *request, mt_dns_msg_t **reply, void *ud)
 {
     return mt_hosts_answer(ud, request, reply);
+}
+
+static request_disp_t request_with_logs(mt_dnsproxy_t *proxy, exchange_t *ex,
+                                        char *log, size_t capacity)
+{
+    int fds[2];
+    if (pipe(fds) != 0) { abort(); }
+    mt_log_level_t previous = mt_log_level();
+    mt_log_set_level(MT_LOG_INFO);
+    mt_log_set_fd(fds[1]);
+    request_disp_t result = handle_request_common(proxy, ex);
+    mt_log_set_fd(STDOUT_FILENO);
+    mt_log_set_level(previous);
+    close(fds[1]);
+    ssize_t length = read(fds[0], log, capacity - 1);
+    close(fds[0]);
+    if (length < 0) { abort(); }
+    log[length] = '\0';
+    return result;
 }
 
 static mt_dns_msg_t query(const char *domain, uint16_t type)
@@ -192,6 +213,15 @@ static greatest_test_res transport_answer(mt_hosts_snapshot_t *snapshot,
     exchange_t *ex = calloc(1, sizeof(*ex)); ASSERT(ex);
     ex->p = &proxy; ex->is_tcp = tcp;
     ex->client_fd = ex->upstream_fd = -1;
+    if (tcp) {
+        struct sockaddr_in6 *client = (struct sockaddr_in6 *)&ex->client;
+        client->sin6_family = AF_INET6;
+        ASSERT_EQ(1, inet_pton(AF_INET6, "2001:db8::99", &client->sin6_addr));
+    } else {
+        struct sockaddr_in *client = (struct sockaddr_in *)&ex->client;
+        client->sin_family = AF_INET;
+        ASSERT_EQ(1, inet_pton(AF_INET, "192.0.2.99", &client->sin_addr));
+    }
     proxy.exchanges = ex; atomic_store(&proxy.inflight, 1);
     int pair[2] = {-1, -1};
     if (tcp) {
@@ -213,9 +243,22 @@ static greatest_test_res transport_answer(mt_hosts_snapshot_t *snapshot,
     release_query(&request);
     sent_len = observed_answers = observations = 0;
     observed_type = 0;
-    request_disp_t disposition = handle_request_common(&proxy, ex);
+    char log[2048];
+    request_disp_t disposition = request_with_logs(&proxy, ex, log, sizeof(log));
     ASSERT_EQ(tcp ? REQ_REPLIED_ASYNC : REQ_DROP, disposition);
     ASSERT_EQ(-1, ex->upstream_fd);
+    ASSERT(strstr(log, " INF dns local response: source=hosts upstream_query=false ") != NULL);
+    ASSERT(strstr(log, "domain=example.test. ") != NULL);
+    char expected[128];
+    snprintf(expected, sizeof(expected), "qtype=%u id=4660 rcode=NOERROR(0) answers=%zu ",
+             type, answer_count);
+    ASSERT(strstr(log, expected) != NULL);
+    ASSERT(strstr(log, tcp ? "client=2001:db8::99 transport=tcp "
+                          : "client=192.0.2.99 transport=udp ") != NULL);
+    ASSERT(strstr(log, truncated ? "truncated=true " : "truncated=false ") != NULL);
+    ASSERT(strstr(log, tcp ? "delivery=queued\n" : "delivery=sent\n") != NULL);
+    ASSERT(strchr(log, '\n') == log + strlen(log) - 1);
+    ASSERT(strstr(log, "dns upstream response") == NULL);
     ASSERT_EQ(1u, observations);
     ASSERT_EQ(answer_count, observed_answers);
     if (answer_count) { ASSERT_EQ(type, observed_type); }
@@ -293,16 +336,51 @@ TEST absent_and_unmatched_resolvers_keep_forwarding_but_failures_do_not_bypass(v
     mt_dns_msg_t request = query("unmatched.test", MT_DNS_TYPE_A);
     ASSERT_EQ(MT_OK, mt_dns_msg_pack(&request, &ex.req, &ex.req_len));
     release_query(&request);
-    ASSERT_EQ(REQ_FORWARD, handle_request_common(&proxy, &ex));
+    char log[2048];
+    ASSERT_EQ(REQ_FORWARD, request_with_logs(&proxy, &ex, log, sizeof(log)));
+    ASSERT_EQ('\0', log[0]);
     mt_hosts_config_t config = {0};
     mt_hosts_snapshot_t *snapshot = NULL;
     ASSERT_EQ(MT_OK, mt_hosts_snapshot_build(&config, &snapshot));
     mt_dnsproxy_set_local_resolver(&proxy, resolve, snapshot);
-    ASSERT_EQ(REQ_FORWARD, handle_request_common(&proxy, &ex));
+    ASSERT_EQ(REQ_FORWARD, request_with_logs(&proxy, &ex, log, sizeof(log)));
+    ASSERT_EQ('\0', log[0]);
     mt_dnsproxy_set_local_resolver(&proxy, failed_lookup, NULL);
-    ASSERT_EQ(REQ_DROP, handle_request_common(&proxy, &ex));
+    ASSERT_EQ(REQ_DROP, request_with_logs(&proxy, &ex, log, sizeof(log)));
+    ASSERT_EQ('\0', log[0]);
     mt_dnsproxy_set_local_resolver(&proxy, NULL, NULL);
-    ASSERT_EQ(REQ_FORWARD, handle_request_common(&proxy, &ex));
+    ASSERT_EQ(REQ_FORWARD, request_with_logs(&proxy, &ex, log, sizeof(log)));
+    ASSERT_EQ('\0', log[0]);
+    mt_hosts_snapshot_free(snapshot);
+    free(ex.req);
+    PASS();
+}
+
+TEST failed_local_udp_delivery_does_not_log_a_success(void)
+{
+    mt_hosts_rule_t rule = {.rule = "example.test", .address = "149.154.167.220", .enable = true};
+    mt_hosts_rule_t *rules[] = {&rule};
+    mt_hosts_group_t group = {.enable = true, .priority = 300, .rules = rules, .n_rules = 1};
+    mt_hosts_group_t *groups[] = {&group};
+    mt_hosts_config_t config = {.groups = groups, .n_groups = 1};
+    mt_hosts_snapshot_t *snapshot = NULL;
+    ASSERT_EQ(MT_OK, mt_hosts_snapshot_build(&config, &snapshot));
+    mt_dnsproxy_t proxy = {.cb = observe, .udp_fd = -1};
+    mt_dnsproxy_set_local_resolver(&proxy, resolve, snapshot);
+    exchange_t ex = {.p = &proxy, .upstream_fd = -1, .client_fd = -1};
+    mt_dns_msg_t request = query("example.test", MT_DNS_TYPE_A);
+    ASSERT_EQ(MT_OK, mt_dns_msg_pack(&request, &ex.req, &ex.req_len));
+    release_query(&request);
+    sent_len = observations = 0;
+    fail_send = true;
+    char log[2048];
+    request_disp_t result = request_with_logs(&proxy, &ex, log, sizeof(log));
+    fail_send = false;
+    ASSERT_EQ(REQ_DROP, result);
+    ASSERT_EQ(-1, ex.upstream_fd);
+    ASSERT_EQ(0u, sent_len);
+    ASSERT_EQ(1u, observations);
+    ASSERT_EQ('\0', log[0]);
     mt_hosts_snapshot_free(snapshot);
     free(ex.req);
     PASS();
@@ -731,6 +809,7 @@ int main(int argc, char **argv)
     RUN_TEST(local_ipv6_is_delivered_over_both_transports_and_seen_by_routing);
     RUN_TEST(large_udp_answers_truncate_and_tcp_delivers_the_complete_rrset);
     RUN_TEST(absent_and_unmatched_resolvers_keep_forwarding_but_failures_do_not_bypass);
+    RUN_TEST(failed_local_udp_delivery_does_not_log_a_success);
     RUN_TEST(oversized_single_domain_snapshot_is_rejected_atomically);
     RUN_TEST(manual_patterns_reuse_matching_semantics_with_dns_normalization);
     RUN_TEST(manual_pattern_priority_competes_with_exact_and_never_uses_family_fallback);

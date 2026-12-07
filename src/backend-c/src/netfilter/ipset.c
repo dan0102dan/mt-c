@@ -175,6 +175,17 @@ mt_err_t mt_ipset_del6(mt_ipset_t *r, mt_ipv6_subnet_t subnet) {
     return r->nl->ops->del(r->nl, r->name6, subnet.addr, 16, subnet.cidr);
 }
 
+mt_err_t mt_ipset_test_address(mt_ipset_t *r, const uint8_t *ip, uint8_t iplen, bool *out) {
+    if (!out) { return MT_ERR_INVAL; }
+    *out = false;
+    if (!r || !ip || (iplen != 4 && iplen != 16)) { return MT_ERR_INVAL; }
+    if (!r->enabled) { return MT_OK; }
+    if (!r->nl->ops->test) { return MT_ERR_STATE; }
+    /* Observe the current public set even during pending refresh recovery;
+     * diagnostics must never perform recover_staging's mutating operations. */
+    return r->nl->ops->test(r->nl, iplen == 4 ? r->name4 : r->name6, ip, iplen, out);
+}
+
 mt_err_t mt_ipset_list4(mt_ipset_t *r, mt_ipset_entry4_t **out, size_t *out_n) {
     if (!r->enabled) {
         *out = NULL;

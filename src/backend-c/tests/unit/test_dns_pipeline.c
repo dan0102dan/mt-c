@@ -377,7 +377,7 @@ TEST real_sink_retries_final_value_and_future_responses(void)
 
 static bool start_routing_capture(void)
 {
-    mt_log_set_level(MT_LOG_INFO);
+    mt_log_set_level(MT_LOG_DEBUG);
     return mt_log_history_enable(false) && mt_log_history_enable(true);
 }
 static void stop_routing_capture(void)
@@ -430,8 +430,8 @@ TEST routing_logs_list_addresses_once_per_response(void)
     ASSERT_EQ(8u, kernel.attempted); ASSERT_EQ(8u, kernel.committed);
     ASSERT_EQ(1u, routing_log_count()); ASSERT(d.routing_logs == NULL);
     char line[2048]; ASSERT(read_routing_log(1, line, sizeof(line)));
-    const char *body = strstr(line, " INF "); ASSERT(body);
-    ASSERT_STR_EQ(" INF routing addresses applied: kind=A addresses=192.0.2.1,192.0.2.2,192.0.2.3,192.0.2.4,192.0.2.5,192.0.2.6,192.0.2.7,192.0.2.8 domain=www.google.com matched=www.google.com group=group interface= profile= ttl=3692 attempts=1\n", body);
+    const char *body = strstr(line, " DBG "); ASSERT(body);
+    ASSERT_STR_EQ(" DBG routing set updated: kind=A addresses=192.0.2.1,192.0.2.2,192.0.2.3,192.0.2.4,192.0.2.5,192.0.2.6,192.0.2.7,192.0.2.8 domain=www.google.com matched=www.google.com group=group configured_interface= profile= ttl=3692 attempts=1\n", body);
     on_response(&msg, "192.0.2.11", "tcp", &d);
     ASSERT_EQ(16u, kernel.attempted); ASSERT_EQ(2u, routing_log_count());
     stop_daemon_pipeline(&d); PASS();
@@ -484,7 +484,7 @@ TEST routing_logs_report_only_successes_and_the_actual_retry_count(void)
     ASSERT_EQ(5u, kernel.attempted); ASSERT_EQ(3u, kernel.committed);
     ASSERT_EQ(3u, routing_log_count());
     char line[2048]; ASSERT(read_routing_log(1, line, sizeof(line)));
-    ASSERT(strstr(line, " ERR routing address update failed: kind=A address=192.0.2.3 "));
+    ASSERT(strstr(line, " ERR routing set update failed: kind=A address=192.0.2.3 "));
     ASSERT(strstr(line, "ttl=60 attempts=1 error="));
     ASSERT(read_routing_log(2, line, sizeof(line)));
     ASSERT(strstr(line, "addresses=192.0.2.1 domain="));
@@ -562,7 +562,7 @@ TEST routing_logs_preserve_owned_metadata_and_oversized_values(void)
     on_match(&action, &d); flush_routing_logs(&batch);
     ASSERT_EQ(2u, routing_log_count()); ASSERT_EQ(2u, kernel.committed);
     ASSERT(read_routing_log(2, line, sizeof(line)));
-    ASSERT(strstr(line, long_group)); ASSERT(strstr(line, "THE-END! interface="));
+    ASSERT(strstr(line, long_group)); ASSERT(strstr(line, "THE-END! configured_interface="));
     stop_routing_capture(); PASS();
 }
 
@@ -572,11 +572,11 @@ TEST routing_logs_respect_level_and_missing_rulesets(void)
     uint8_t ip[2][4] = {{192,0,2,1},{192,0,2,2}};
     mt_dns_rr_t records[] = {rr("a.test", 1, 60, ip[0], 4), rr("a.test", 1, 60, ip[1], 4)};
     mt_dns_msg_t msg = {.answers = records, .n_answers = 2};
-    ASSERT(start_routing_capture()); mt_log_set_level(MT_LOG_ERROR);
+    ASSERT(start_routing_capture()); mt_log_set_level(MT_LOG_INFO);
     on_response(&msg, "", "udp", &d);
     ASSERT_EQ(2u, kernel.committed); ASSERT_EQ(0u, routing_log_count());
     ASSERT(d.routing_logs == NULL);
-    mt_log_set_level(MT_LOG_INFO); kernel.absent = true;
+    mt_log_set_level(MT_LOG_DEBUG); kernel.absent = true;
     on_response(&msg, "", "udp", &d);
     ASSERT_EQ(2u, kernel.attempted); ASSERT_EQ(0u, routing_log_count());
     stop_daemon_pipeline(&d); PASS();

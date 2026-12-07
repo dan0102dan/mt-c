@@ -352,6 +352,58 @@ TEST stale_ack_and_done_cannot_complete_a_new_request(void) {
     PASS();
 }
 
+TEST address_test_requests_only_read_only_host_membership_in_both_families(void) {
+    const uint8_t lengths[] = {4, 16};
+    const uint8_t ip[16] = {0x20,1,0x0d,0xb8,0,0,0,1,0,0,0,0,0,0,0,9};
+    for (size_t i = 0; i < sizeof(lengths); i++) {
+        reset_io(); queue_ack(0);
+        mt_ipset_nl_t *nl = mt_ipset_nl_real_new(); ASSERT(nl);
+        bool member = false;
+        const char *name = lengths[i] == 4 ? "mt_live_4" : "mt_live_6";
+        ASSERT_EQ(MT_OK, nl->ops->test(nl, name, ip, lengths[i], &member)); ASSERT(member);
+        ASSERT(request_header_matches(IPSET_CMD_TEST, NLM_F_REQUEST | NLM_F_ACK));
+        attributes_t attrs; ASSERT(get_request_attrs(&attrs));
+        ASSERT(is_u8(attrs.items[IPSET_ATTR_PROTOCOL], 6));
+        ASSERT(is_string(attrs.items[IPSET_ATTR_SETNAME], name));
+        const struct nlattr *data = attrs.items[IPSET_ATTR_DATA];
+        ASSERT(data && (data->nla_type & NLA_F_NESTED));
+        attributes_t nested = {0}; ASSERT(mnl_attr_parse_nested(data, collect_attr, &nested) >= 0);
+        ASSERT(!nested.items[IPSET_ATTR_CIDR]); ASSERT(!nested.items[IPSET_ATTR_TIMEOUT]);
+        const struct nlattr *address = nested.items[IPSET_ATTR_IP];
+        ASSERT(address && (address->nla_type & NLA_F_NESTED));
+        attributes_t value = {0}; ASSERT(mnl_attr_parse_nested(address, collect_attr, &value) >= 0);
+        unsigned type = lengths[i] == 4 ? IPSET_ATTR_IPADDR_IPV4 : IPSET_ATTR_IPADDR_IPV6;
+        ASSERT(value.items[type] && (value.items[type]->nla_type & NLA_F_NET_BYTEORDER));
+        ASSERT_EQ(lengths[i], mnl_attr_get_payload_len(value.items[type]));
+        ASSERT_EQ(0, memcmp(ip, mnl_attr_get_payload(value.items[type]), lengths[i]));
+        ASSERT_EQ(1u, io.sends); ASSERT_EQ(1u, io.reads);
+        mt_ipset_nl_free(nl); ASSERT(!io.invalid_socket_call);
+    }
+    PASS();
+}
+
+TEST address_test_preserves_nonmembership_and_kernel_or_transport_errors(void) {
+    const int codes[] = {IPSET_ERR_EXIST, ENOENT, EIO, IPSET_ERR_PROTOCOL};
+    const mt_err_t errors[] = {MT_OK, MT_ERR_NOENT, MT_ERR_IO, MT_ERR_SYS};
+    const uint8_t ip[] = {149,154,167,220};
+    for (size_t i = 0; i < sizeof(codes) / sizeof(codes[0]); i++) {
+        reset_io(); queue_ack(codes[i]);
+        mt_ipset_nl_t *nl = mt_ipset_nl_real_new(); ASSERT(nl);
+        bool member = true;
+        ASSERT_EQ(errors[i], nl->ops->test(nl, "mt_live_4", ip, 4, &member));
+        ASSERT_FALSE(member);
+        mt_ipset_nl_free(nl);
+    }
+    reset_io();
+    mt_ipset_nl_t *nl = mt_ipset_nl_real_new(); ASSERT(nl);
+    bool member = true;
+    ASSERT_EQ(MT_ERR_IO, nl->ops->test(nl, "mt_live_4", ip, 4, &member)); ASSERT_FALSE(member);
+    ASSERT_EQ(MT_ERR_INVAL, nl->ops->test(nl, "mt_live_4", ip, 5, &member));
+    ASSERT_EQ(1u, io.sends); /* The invalid request never reaches the socket. */
+    mt_ipset_nl_free(nl);
+    PASS();
+}
+
 GREATEST_MAIN_DEFS();
 int main(int argc, char **argv) {
     GREATEST_MAIN_BEGIN();
@@ -364,5 +416,7 @@ int main(int argc, char **argv) {
     RUN_TEST(describe_requires_successful_uninterrupted_dump_completion);
     RUN_TEST(dump_acknowledgement_does_not_replace_completion);
     RUN_TEST(stale_ack_and_done_cannot_complete_a_new_request);
+    RUN_TEST(address_test_requests_only_read_only_host_membership_in_both_families);
+    RUN_TEST(address_test_preserves_nonmembership_and_kernel_or_transport_errors);
     GREATEST_MAIN_END();
 }

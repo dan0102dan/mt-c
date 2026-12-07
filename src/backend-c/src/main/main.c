@@ -82,6 +82,8 @@ struct bound_ports { uint16_t http, dns; };
 typedef struct routing_log_entry {
     mt_id_t group_id;
     uint8_t addr_len;
+    bool selected, from_subscription;
+    uint16_t priority;
     uint32_t ttl;
     unsigned attempts;
     const char *kind, *domain, *matched, *group, *iface, *profile;
@@ -326,6 +328,8 @@ static bool same_routing_log_context(const routing_log_entry_t *a,
                                      const routing_log_entry_t *b)
 {
     return mt_id_equal(a->group_id, b->group_id) && a->addr_len == b->addr_len &&
+           a->selected == b->selected && a->from_subscription == b->from_subscription &&
+           a->priority == b->priority &&
            a->ttl == b->ttl && a->attempts == b->attempts &&
            strcmp(a->kind, b->kind) == 0 && strcmp(a->domain, b->domain) == 0 &&
            strcmp(a->matched, b->matched) == 0 && strcmp(a->group, b->group) == 0 &&
@@ -334,9 +338,17 @@ static bool same_routing_log_context(const routing_log_entry_t *a,
 
 static void write_routing_log(const routing_log_entry_t *entry, const char *addresses)
 {
-    MT_INFO(
-        "routing addresses applied: kind=%s addresses=%s domain=%s matched=%s "
-        "group=%s interface=%s profile=%s ttl=%u attempts=%u",
+    if (entry->selected) {
+        MT_INFO("routing priority selected: kind=%s addresses=%s domain=%s "
+                "group=%s priority=%u source=%s interface=%s profile=%s",
+                entry->kind, addresses, entry->domain, entry->group,
+                (unsigned)entry->priority, entry->from_subscription ? "subscription" : "group",
+                entry->iface, entry->profile);
+        return;
+    }
+    MT_DEBUG(
+        "routing set updated: kind=%s addresses=%s domain=%s matched=%s "
+        "group=%s configured_interface=%s profile=%s ttl=%u attempts=%u",
         entry->kind, addresses, entry->domain, entry->matched,
         entry->group, entry->iface, entry->profile, entry->ttl, entry->attempts);
 }
@@ -431,8 +443,9 @@ static void on_match(const mt_match_action_t *action, void *ud)
         if (err == MT_OK) { break; }
     }
 
-    /* No address formatting or diagnostic copying on the disabled INFO path. */
-    if (err == MT_OK && mt_log_level() > MT_LOG_INFO) { return; }
+    /* A successful set write is not the final routing winner. Avoid formatting
+     * or copying its diagnostic metadata unless DEBUG is enabled. */
+    if (err == MT_OK && mt_log_level() > MT_LOG_DEBUG) { return; }
     /* Diagnostic metadata is optional; tests and recovery paths may have no
      * configuration. Never dereference a synthetic ruleset for logging. */
     const mt_group_t *group = d->cfg ? mt_ruleset_group(rs) : NULL;
@@ -449,8 +462,8 @@ static void on_match(const mt_match_action_t *action, void *ud)
                     action->addr, entry.address, sizeof(entry.address));
     if (err != MT_OK) {
         MT_ERROR(
-            "routing address update failed: kind=%s address=%s domain=%s matched=%s "
-            "group=%s interface=%s profile=%s ttl=%u attempts=%u error=%s",
+            "routing set update failed: kind=%s address=%s domain=%s matched=%s "
+            "group=%s configured_interface=%s profile=%s ttl=%u attempts=%u error=%s",
             entry.kind, entry.address, entry.domain, entry.matched,
             entry.group, entry.iface, entry.profile, ttl, performed, mt_err_str(err));
         return;
@@ -458,18 +471,183 @@ static void on_match(const mt_match_action_t *action, void *ud)
     add_routing_log(d->routing_logs, &entry);
 }
 
+static int compare_routing_priority(const void *left, const void *right)
+{
+    const mt_ruleset_t *const *a = left;
+    const mt_ruleset_t *const *b = right;
+    const mt_group_t *ga = mt_ruleset_group(*a), *gb = mt_ruleset_group(*b);
+    uint16_t pa = mt_group_routing_order(ga), pb = mt_group_routing_order(gb);
+    if (pa != pb) { return pa > pb ? -1 : 1; }
+    return memcmp(gb->id.b, ga->id.b, sizeof(ga->id.b));
+}
+
+typedef struct routing_selection {
+    uint8_t addr[16], addr_len;
+    mt_ruleset_t *ruleset; /* winning set, or the set whose lookup failed */
+    mt_err_t error;
+} routing_selection_t;
+
+typedef struct routing_log_context {
+    mt_ruleset_t **rulesets;
+    size_t count;
+    routing_log_batch_t *batch;
+    /* CNAMEs and repeated records commonly share destinations. Reuse their
+     * lookup within this response only; keep memory bounded for large replies. */
+    routing_selection_t recent[32];
+    size_t used, next;
+} routing_log_context_t;
+
+static const routing_selection_t *routing_selection(routing_log_context_t *ctx,
+                                                     const uint8_t *addr, uint8_t addr_len)
+{
+    for (size_t i = 0; i < ctx->used; i++) {
+        if (ctx->recent[i].addr_len == addr_len &&
+            memcmp(ctx->recent[i].addr, addr, addr_len) == 0) { return &ctx->recent[i]; }
+    }
+    routing_selection_t *result = &ctx->recent[ctx->next];
+    ctx->next = (ctx->next + 1) % (sizeof(ctx->recent) / sizeof(ctx->recent[0]));
+    if (ctx->used < sizeof(ctx->recent) / sizeof(ctx->recent[0])) { ctx->used++; }
+    *result = (routing_selection_t){.addr_len = addr_len};
+    memcpy(result->addr, addr, addr_len);
+    for (size_t i = 0; i < ctx->count; i++) {
+        bool contains = false;
+        mt_err_t err = mt_ruleset_contains_address(ctx->rulesets[i], addr, addr_len, &contains);
+        if (err != MT_OK || contains) {
+            result->ruleset = ctx->rulesets[i];
+            result->error = err;
+            break;
+        }
+    }
+    return result;
+}
+
+static void log_routing_address(routing_log_context_t *ctx, const uint8_t *addr,
+                                 uint8_t addr_len, const char *domain, const char *kind)
+{
+    int family = addr_len == 4 ? AF_INET : AF_INET6;
+    char address[INET6_ADDRSTRLEN];
+    if (inet_ntop(family, addr, address, sizeof(address)) == NULL) { return; }
+    const routing_selection_t *selected = routing_selection(ctx, addr, addr_len);
+    if (selected->ruleset == NULL) { return; }
+    const mt_group_t *group = mt_ruleset_group(selected->ruleset);
+    if (selected->error != MT_OK) {
+        /* A failed higher-priority lookup does not establish that a
+         * lower-priority set wins. Diagnostics must never guess. */
+        MT_WARN("routing priority unavailable: kind=%s address=%s domain=%s "
+                "group=%s priority=%u error=%s", kind, address, domain,
+                group->name ? group->name : "", (unsigned)group->priority,
+                mt_err_str(selected->error));
+        return;
+    }
+    const char *iface = mt_ruleset_active_interface(selected->ruleset, family);
+    routing_log_entry_t entry = {
+        .group_id = group->id, .addr_len = addr_len, .selected = true,
+        .from_subscription = group->from_subscription, .priority = group->priority,
+        .kind = kind, .domain = domain, .matched = "",
+        .group = group->name ? group->name : "", .iface = iface ? iface : "unavailable",
+        .profile = group->profile ? group->profile : "",
+    };
+    memcpy(entry.address, address, strlen(address) + 1);
+    add_routing_log(ctx->batch, &entry);
+}
+
+/* Report the managed destination-priority decision after every matching set
+ * has been populated. A shared address may already belong to a higher-priority
+ * set through another DNS name or a static subnet, so use kernel membership,
+ * not just the matches in this response. This is not a per-packet trace of
+ * policy bypasses, local destinations or unrelated firewall rules. */
+static void log_routing_response(struct daemon *d, const mt_dns_msg_t *msg, int64_t now)
+{
+    if (mt_log_level() > MT_LOG_INFO || d->app == NULL || (msg->flags & 0x000fu) != 0) {
+        return;
+    }
+    bool has_addresses = false;
+    for (size_t i = 0; i < msg->n_answers; i++) {
+        uint16_t type = msg->answers[i].rtype;
+        if (type == MT_DNS_TYPE_A || type == MT_DNS_TYPE_AAAA || type == MT_DNS_TYPE_CNAME) {
+            has_addresses = true;
+            break;
+        }
+    }
+    if (!has_addresses) { return; }
+
+    size_t users = mt_app_user_group_count(d->app);
+    size_t subs = mt_app_subscription_ruleset_count(d->app);
+    if (users > SIZE_MAX - subs || users + subs > SIZE_MAX / sizeof(mt_ruleset_t *)) {
+        MT_WARN("routing priority unavailable: %s", mt_err_str(MT_ERR_LIMIT));
+        return;
+    }
+    size_t capacity = users + subs;
+    if (capacity == 0) { return; }
+    mt_ruleset_t **rulesets = malloc(capacity * sizeof(*rulesets));
+    if (rulesets == NULL) {
+        MT_WARN("routing priority unavailable: %s", mt_err_str(MT_ERR_NOMEM));
+        return;
+    }
+    size_t count = 0;
+    for (size_t i = 0; i < capacity; i++) {
+        mt_ruleset_t *rs = i < users ? mt_app_user_group_at(d->app, i)
+                                     : mt_app_subscription_ruleset_at(d->app, i - users);
+        const mt_group_t *group = rs ? mt_ruleset_group(rs) : NULL;
+        if (group && group->enable && mt_ruleset_runtime_enabled(rs)) {
+            rulesets[count++] = rs;
+        }
+    }
+    if (count != 0) {
+        qsort(rulesets, count, sizeof(*rulesets), compare_routing_priority);
+        routing_log_context_t ctx = {.rulesets = rulesets, .count = count,
+                                     .batch = d->routing_logs};
+        for (size_t i = 0; i < msg->n_answers; i++) {
+            const mt_dns_rr_t *rr = &msg->answers[i];
+            uint8_t len = rr->rtype == MT_DNS_TYPE_A ? 4
+                          : rr->rtype == MT_DNS_TYPE_AAAA ? 16 : 0;
+            if ((len != 0 && rr->rdata_len != len) ||
+                (len == 0 && rr->rtype != MT_DNS_TYPE_CNAME)) { continue; }
+            char domain[1100];
+            if (mt_dns_name_to_string(rr->name, rr->name_len, domain, sizeof(domain)) != MT_OK) {
+                continue;
+            }
+            size_t n = strlen(domain);
+            if (n != 0 && domain[n - 1] == '.') { domain[n - 1] = '\0'; }
+            if (len != 0) {
+                log_routing_address(&ctx, rr->rdata, len, domain,
+                                    len == 4 ? "A" : "AAAA");
+            } else {
+                char target[1100];
+                if (mt_dns_name_to_string(rr->rdata, rr->rdata_len, target, sizeof(target)) != MT_OK) {
+                    continue;
+                }
+                mt_cache_addr_t *addresses = NULL;
+                size_t n_addresses = 0;
+                if (mt_cache_get_addresses(d->cache, domain, now, &addresses, &n_addresses) != MT_OK) {
+                    continue;
+                }
+                for (size_t j = 0; j < n_addresses; j++) {
+                    log_routing_address(&ctx, addresses[j].addr,
+                                        addresses[j].addr_len, domain, "CNAME");
+                }
+                free(addresses);
+            }
+        }
+    }
+    free(rulesets);
+}
+
 static void on_response(const mt_dns_msg_t *msg, const char *client_addr,
                         const char *network, void *ud)
 {
-    /* Response diagnostics live in the DNS transport, where the client,
-     * upstream and elapsed time are known. No duplicated summary here. */
+    /* DNS-source diagnostics live in the transport; routing diagnostics need
+     * all DNS writes applied before checking destination-set precedence. */
     (void)client_addr;
     (void)network;
     struct daemon *d = ud;
     routing_log_batch_t batch;
     batch.count = batch.text_used = 0;
     d->routing_logs = mt_log_level() <= MT_LOG_INFO ? &batch : NULL;
-    mt_dns_pipeline_handle_message(d->pipeline, msg, now_unix());
+    int64_t now = now_unix();
+    mt_dns_pipeline_handle_message(d->pipeline, msg, now);
+    if (d->routing_logs != NULL) { flush_routing_logs(d->routing_logs); }
+    log_routing_response(d, msg, now);
     if (d->routing_logs != NULL) { flush_routing_logs(d->routing_logs); }
     d->routing_logs = NULL;
 }
