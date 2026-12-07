@@ -1,6 +1,8 @@
 /* Compare response batching with the historical per-record stream, and
  * exercise the actual daemon sink's failure budget. No kernel privileges. */
 #include "greatest.h"
+#include <unistd.h>
+#include "magitrickle/log_history.h"
 
 int mt_pipeline_test_main(int argc, char **argv);
 #define main mt_pipeline_test_main
@@ -328,7 +330,12 @@ TEST duplicate_run_preserves_the_full_attempt_budget_across_chunks(void)
 }
 
 /* The retry assertions invoke main.c:on_match, not a parallel fake sink. */
-static struct { unsigned attempted, committed, fail; uint32_t ttl; uint8_t family; bool absent; } kernel;
+static struct {
+    unsigned attempted, committed, fail, fail_call;
+    uint32_t ttl;
+    uint8_t family;
+    bool absent;
+} kernel;
 mt_ruleset_t *__wrap_mt_app_find_group_by_id(mt_app_t *app, mt_id_t id);
 mt_ruleset_t *__wrap_mt_app_find_subscription_ruleset_by_id(mt_app_t *app, mt_id_t id);
 mt_err_t __wrap_mt_ruleset_add_ipv4(mt_ruleset_t *rs, mt_ipv4_subnet_t s, const uint32_t *ttl);
@@ -341,6 +348,7 @@ static mt_err_t kernel_add(uint8_t family, const uint32_t *ttl)
 {
     kernel.attempted++; kernel.family = family; kernel.ttl = *ttl;
     if (kernel.fail) { kernel.fail--; return MT_ERR_IO; }
+    if (kernel.attempted == kernel.fail_call) { return MT_ERR_IO; }
     kernel.committed++; return MT_OK;
 }
 mt_err_t __wrap_mt_ruleset_add_ipv4(mt_ruleset_t *rs, mt_ipv4_subnet_t s, const uint32_t *ttl)
@@ -367,6 +375,213 @@ TEST real_sink_retries_final_value_and_future_responses(void)
     PASS();
 }
 
+static bool start_routing_capture(void)
+{
+    mt_log_set_level(MT_LOG_INFO);
+    return mt_log_history_enable(false) && mt_log_history_enable(true);
+}
+static void stop_routing_capture(void)
+{
+    (void)mt_log_history_enable(false);
+    mt_log_set_level(MT_LOG_ERROR);
+}
+static uint64_t routing_log_count(void)
+{
+    mt_log_history_state_t state;
+    mt_log_history_state(&state);
+    return state.count;
+}
+static bool read_routing_log(uint64_t id, char *out, size_t size)
+{
+    mt_log_history_state_t state;
+    mt_log_history_state(&state);
+    mt_log_history_piece_t piece;
+    if (!mt_log_history_read(state.session, id, 0, out, size - 1, &piece) ||
+        piece.length != piece.copied) { return false; }
+    out[piece.copied] = '\0';
+    return true;
+}
+static void start_daemon_pipeline(struct daemon *d, size_t groups)
+{
+    memset(&kernel, 0, sizeof(kernel));
+    d->cache = mt_cache_create(0);
+    d->pipeline = mt_dns_pipeline_create(d->cache, 0, on_match, d);
+    if (!d->cache || !d->pipeline) { abort(); }
+    mt_dns_pipeline_set_snapshot(d->pipeline, snapshot(groups, "*"));
+}
+static void stop_daemon_pipeline(struct daemon *d)
+{
+    mt_dns_pipeline_destroy(d->pipeline);
+    mt_cache_destroy(d->cache);
+    stop_routing_capture();
+}
+
+TEST routing_logs_list_addresses_once_per_response(void)
+{
+    struct daemon d = {0}; start_daemon_pipeline(&d, 1);
+    uint8_t ip[8][4]; mt_dns_rr_t records[8];
+    for (size_t i = 0; i < 8; i++) {
+        ip[i][0] = 192; ip[i][1] = 0; ip[i][2] = 2; ip[i][3] = (uint8_t)(i + 1);
+        records[i] = rr("www.google.com", 1, 3692, ip[i], 4);
+    }
+    mt_dns_msg_t msg = {.answers = records, .n_answers = 8};
+    ASSERT(start_routing_capture());
+    on_response(&msg, "192.0.2.10", "udp", &d);
+    ASSERT_EQ(8u, kernel.attempted); ASSERT_EQ(8u, kernel.committed);
+    ASSERT_EQ(1u, routing_log_count()); ASSERT(d.routing_logs == NULL);
+    char line[2048]; ASSERT(read_routing_log(1, line, sizeof(line)));
+    const char *body = strstr(line, " INF "); ASSERT(body);
+    ASSERT_STR_EQ(" INF routing addresses applied: kind=A addresses=192.0.2.1,192.0.2.2,192.0.2.3,192.0.2.4,192.0.2.5,192.0.2.6,192.0.2.7,192.0.2.8 domain=www.google.com matched=www.google.com group=group interface= profile= ttl=3692 attempts=1\n", body);
+    on_response(&msg, "192.0.2.11", "tcp", &d);
+    ASSERT_EQ(16u, kernel.attempted); ASSERT_EQ(2u, routing_log_count());
+    stop_daemon_pipeline(&d); PASS();
+}
+
+TEST routing_logs_keep_groups_domains_families_and_ttls_separate(void)
+{
+    struct daemon d = {0}; start_daemon_pipeline(&d, 2);
+    uint8_t ip[4][4] = {{192,0,2,1},{192,0,2,2},{192,0,2,3},{192,0,2,4}};
+    uint8_t v6[16] = {0x20,0x01,0x0d,0xb8,0,0,0,0,0,0,0,0,0,0,0,1};
+    mt_dns_rr_t records[] = {
+        rr("a.test", 1, 60, ip[0], 4), rr("a.test", 1, 60, ip[1], 4),
+        rr("a.test", 1, 59, ip[2], 4), rr("a.test", 28, 60, v6, 16),
+        rr("b.test", 1, 60, ip[3], 4),
+    };
+    mt_dns_msg_t msg = {.answers = records, .n_answers = 5};
+    ASSERT(start_routing_capture()); on_response(&msg, "", "udp", &d);
+    ASSERT_EQ(10u, kernel.attempted); ASSERT_EQ(10u, kernel.committed);
+    /* Both groups deliberately have the same name; IDs still isolate them. */
+    ASSERT_EQ(8u, routing_log_count());
+    for (uint64_t id = 1; id <= 8; id++) {
+        char line[2048]; ASSERT(read_routing_log(id, line, sizeof(line)));
+        if (id <= 2) {
+            ASSERT(strstr(line, "kind=A addresses=192.0.2.1,192.0.2.2 domain=a.test"));
+            ASSERT(strstr(line, "ttl=60 attempts=1"));
+        } else if (id <= 4) {
+            ASSERT(strstr(line, "kind=A addresses=192.0.2.3 domain=a.test"));
+            ASSERT(strstr(line, "ttl=59 attempts=1"));
+        } else if (id <= 6) {
+            ASSERT(strstr(line, "kind=AAAA addresses=2001:db8::1 domain=a.test"));
+        } else {
+            ASSERT(strstr(line, "kind=A addresses=192.0.2.4 domain=b.test"));
+        }
+    }
+    stop_daemon_pipeline(&d); PASS();
+}
+
+TEST routing_logs_report_only_successes_and_the_actual_retry_count(void)
+{
+    struct daemon d = {0}; start_daemon_pipeline(&d, 1);
+    uint8_t ip[4][4] = {{192,0,2,1},{192,0,2,2},{192,0,2,3},{192,0,2,4}};
+    mt_dns_rr_t records[] = {
+        rr("a.test", 1, 60, ip[0], 4), rr("a.test", 1, 60, ip[0], 4),
+        rr("a.test", 1, 60, ip[1], 4), rr("a.test", 1, 60, ip[2], 4),
+        rr("a.test", 1, 60, ip[3], 4),
+    };
+    mt_dns_msg_t msg = {.answers = records, .n_answers = 5};
+    kernel.fail = 1; kernel.fail_call = 4;
+    ASSERT(start_routing_capture()); on_response(&msg, "", "udp", &d);
+    ASSERT_EQ(5u, kernel.attempted); ASSERT_EQ(3u, kernel.committed);
+    ASSERT_EQ(3u, routing_log_count());
+    char line[2048]; ASSERT(read_routing_log(1, line, sizeof(line)));
+    ASSERT(strstr(line, " ERR routing address update failed: kind=A address=192.0.2.3 "));
+    ASSERT(strstr(line, "ttl=60 attempts=1 error="));
+    ASSERT(read_routing_log(2, line, sizeof(line)));
+    ASSERT(strstr(line, "addresses=192.0.2.1 domain="));
+    ASSERT(strstr(line, "ttl=60 attempts=2"));
+    ASSERT(read_routing_log(3, line, sizeof(line)));
+    ASSERT(strstr(line, "addresses=192.0.2.2,192.0.2.4 domain="));
+    ASSERT(strstr(line, "ttl=60 attempts=1"));
+    stop_daemon_pipeline(&d); PASS();
+}
+
+TEST routing_logs_group_cached_addresses_from_a_single_cname_answer(void)
+{
+    struct daemon d = {0}; start_daemon_pipeline(&d, 1);
+    uint8_t ip[2][4] = {{192,0,2,1},{192,0,2,2}};
+    uint8_t v6[16] = {0x20,0x01,0x0d,0xb8,0,0,0,0,0,0,0,0,0,0,0,1};
+    int64_t now = now_unix();
+    mt_cache_add_address(d.cache, "target.test", ip[0], 4, 90, now);
+    mt_cache_add_address(d.cache, "target.test", ip[1], 4, 90, now);
+    mt_cache_add_address(d.cache, "target.test", v6, 16, 90, now);
+    uint8_t target[256]; size_t len = make_name(target, "target.test");
+    mt_dns_rr_t record = rr("alias.test", 5, 60, target, len);
+    mt_dns_msg_t msg = {.answers = &record, .n_answers = 1};
+    ASSERT(start_routing_capture()); on_response(&msg, "", "udp", &d);
+    ASSERT_EQ(3u, kernel.attempted); ASSERT_EQ(3u, kernel.committed);
+    ASSERT_EQ(2u, routing_log_count());
+    char line[2048]; ASSERT(read_routing_log(1, line, sizeof(line)));
+    ASSERT(strstr(line, "kind=CNAME addresses=192.0.2.1,192.0.2.2 domain=alias.test"));
+    ASSERT(read_routing_log(2, line, sizeof(line)));
+    ASSERT(strstr(line, "kind=CNAME addresses=2001:db8::1 domain=alias.test"));
+    stop_daemon_pipeline(&d); PASS();
+}
+
+TEST routing_log_chunks_preserve_all_ipv6_addresses(void)
+{
+    struct daemon d = {0}; start_daemon_pipeline(&d, 1);
+    uint8_t ip[65][16]; mt_dns_rr_t records[65];
+    for (size_t i = 0; i < 65; i++) {
+        memset(ip[i], 0xff, sizeof(ip[i])); ip[i][15] = (uint8_t)i;
+        records[i] = rr("a.test", 28, 60, ip[i], 16);
+    }
+    mt_dns_msg_t msg = {.answers = records, .n_answers = 65};
+    ASSERT(start_routing_capture()); on_response(&msg, "", "udp", &d);
+    ASSERT_EQ(65u, kernel.attempted); ASSERT_EQ(65u, kernel.committed);
+    ASSERT_EQ(3u, routing_log_count());
+    for (size_t i = 0; i < 65; i++) {
+        char line[4096], address[INET6_ADDRSTRLEN + 1];
+        ASSERT(read_routing_log((uint64_t)(i / 32 + 1), line, sizeof(line)));
+        ASSERT(inet_ntop(AF_INET6, ip[i], address, INET6_ADDRSTRLEN));
+        size_t len = strlen(address);
+        address[len] = (i % 32 == 31 || i == 64) ? ' ' : ',';
+        address[len + 1] = '\0';
+        ASSERT(strstr(line, address));
+    }
+    stop_daemon_pipeline(&d); PASS();
+}
+
+TEST routing_logs_preserve_owned_metadata_and_oversized_values(void)
+{
+    routing_log_batch_t batch = {.count = 0, .text_used = 0};
+    struct daemon d = {.routing_logs = &batch};
+    uint8_t ip[4] = {192,0,2,1};
+    char domain[] = "original.test", matched[] = "*.test", group[] = "original group";
+    mt_match_action_t action = {.addr = ip, .addr_len = 4, .ttl_seconds = 60,
+        .record_domain = domain, .matched_name = matched, .record_kind = "A", .group_name = group};
+    memset(&kernel, 0, sizeof(kernel)); ASSERT(start_routing_capture());
+    on_match(&action, &d);
+    memset(domain, 'x', sizeof(domain) - 1); memset(matched, 'x', sizeof(matched) - 1);
+    memset(group, 'x', sizeof(group) - 1);
+    flush_routing_logs(&batch);
+    char line[8192]; ASSERT(read_routing_log(1, line, sizeof(line)));
+    ASSERT(strstr(line, "domain=original.test matched=*.test group=original group "));
+    char long_group[5000]; memset(long_group, 'g', sizeof(long_group));
+    memcpy(long_group + sizeof(long_group) - 9, "THE-END!", 9);
+    action.group_name = long_group;
+    on_match(&action, &d); flush_routing_logs(&batch);
+    ASSERT_EQ(2u, routing_log_count()); ASSERT_EQ(2u, kernel.committed);
+    ASSERT(read_routing_log(2, line, sizeof(line)));
+    ASSERT(strstr(line, long_group)); ASSERT(strstr(line, "THE-END! interface="));
+    stop_routing_capture(); PASS();
+}
+
+TEST routing_logs_respect_level_and_missing_rulesets(void)
+{
+    struct daemon d = {0}; start_daemon_pipeline(&d, 1);
+    uint8_t ip[2][4] = {{192,0,2,1},{192,0,2,2}};
+    mt_dns_rr_t records[] = {rr("a.test", 1, 60, ip[0], 4), rr("a.test", 1, 60, ip[1], 4)};
+    mt_dns_msg_t msg = {.answers = records, .n_answers = 2};
+    ASSERT(start_routing_capture()); mt_log_set_level(MT_LOG_ERROR);
+    on_response(&msg, "", "udp", &d);
+    ASSERT_EQ(2u, kernel.committed); ASSERT_EQ(0u, routing_log_count());
+    ASSERT(d.routing_logs == NULL);
+    mt_log_set_level(MT_LOG_INFO); kernel.absent = true;
+    on_response(&msg, "", "udp", &d);
+    ASSERT_EQ(2u, kernel.attempted); ASSERT_EQ(0u, routing_log_count());
+    stop_daemon_pipeline(&d); PASS();
+}
+
 GREATEST_MAIN_DEFS();
 int main(int argc, char **argv)
 {
@@ -379,5 +594,12 @@ int main(int argc, char **argv)
     RUN_TEST(coalesced_writes_follow_the_order_of_their_last_occurrence);
     RUN_TEST(duplicate_run_preserves_the_full_attempt_budget_across_chunks);
     RUN_TEST(real_sink_retries_final_value_and_future_responses);
+    RUN_TEST(routing_logs_list_addresses_once_per_response);
+    RUN_TEST(routing_logs_keep_groups_domains_families_and_ttls_separate);
+    RUN_TEST(routing_logs_report_only_successes_and_the_actual_retry_count);
+    RUN_TEST(routing_logs_group_cached_addresses_from_a_single_cname_answer);
+    RUN_TEST(routing_log_chunks_preserve_all_ipv6_addresses);
+    RUN_TEST(routing_logs_preserve_owned_metadata_and_oversized_values);
+    RUN_TEST(routing_logs_respect_level_and_missing_rulesets);
     GREATEST_MAIN_END();
 }

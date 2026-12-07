@@ -33,6 +33,16 @@ by filters, directly from browser memory. The raw bytes (newlines, NUL and
 non-UTF-8 bytes included) are preserved; display-only escaping is not exported.
 No backend request is needed, so saving works after the process has died.
 
+The viewer colors `key=value` keys blue and IPv4/IPv6 addresses orange, using
+the existing palette. Ordinary values keep the normal text color. Highlighting
+does not change the message text, filters or exported bytes.
+
+**Wrap log lines** switches long records to multiple visual lines instead of
+horizontal scrolling. It is off by default and saved as the browser-local
+`log_wrap` preference. Wrapped rows are measured for virtualization; the viewer
+still renders only the visible range and retains its follow-latest behavior.
+This preference does not change router configuration or split original records.
+
 Unlimited retention is not unlimited physical memory: a long/noisy recording
 can exhaust RAM. Allocation failures are counted and surfaced as `dropped`,
 not concealed as successful delivery. Stop recording when diagnostics are done.
@@ -91,6 +101,10 @@ The full-message formatter incorporates the independent logging fix from PR #42.
   complete replay, 140,000-byte messages, live data, resume and recording sessions.
 - `application-log-history.test.ts`: fragment integrity/order, independent
   retention, resume/deduplication, multiple sessions, local Clear and exact export.
+- `test_dns_pipeline.c`: response-local routing summaries, group/family/TTL
+  isolation, failed addresses and retries, bounded chunks without lost addresses,
+  owned diagnostic metadata and disabled-INFO behavior. Existing routing/cache
+  equivalence assertions continue to exercise the unchanged matching pipeline.
 - `application-logs.spec.ts`: real chunked HTTP fixture for opt-in operation,
   tab switching, disconnect/offline export and resume. This is not a substitute
   for router hardware testing or killing a deployed daemon.
@@ -110,7 +124,22 @@ recovery callbacks still run for every notification.
 DEBUG DNS responses identify the queried name/type, upstream server, client,
 response RCODE, transport, response size and elapsed time (milliseconds,
 negative if unavailable). A normal NXDOMAIN is not a routing warning.
-Applied routing-address messages identify the address, domain, match, group,
-configured interface/profile, effective TTL and actual attempt count.
+Successful routing writes from one DNS response are summarized as
+`routing addresses applied`, with a comma-separated `addresses` field. Entries
+combine only when their group ID, address family, record kind, domain, matched
+name, group name, configured interface/profile, effective TTL and actual attempt
+count agree. Different responses are never merged. Failed addresses retain
+individual `routing address update failed` records and are not included in a
+success summary. Kernel writes and retries still happen immediately in their
+existing order; only successful diagnostic output is collected until the end
+of the response.
+
+The diagnostic buffer holds at most 32 successful writes and 4096 bytes of
+owned metadata. A full buffer emits a complete chunk and continues; unusually
+long metadata is logged directly and intact. Large responses may therefore
+produce several summary lines, without dropping addresses or truncating text.
+When INFO is disabled, successful writes skip address formatting and diagnostic
+copying. Routing, cache updates and failure handling are unchanged.
+
 The logger prefixes records with UTC milliseconds; SSE and the browser retain
 and export the full original text.

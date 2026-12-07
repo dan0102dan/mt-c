@@ -74,6 +74,26 @@
 
 struct bound_ports { uint16_t http, dns; };
 
+/* Diagnostic batches are local to one synchronous DNS response. Keep their
+ * storage bounded independently of answer/group counts, without changing the
+ * matching pipeline or delaying a kernel write. All text is owned until flush. */
+#define ROUTING_LOG_CAP 32
+#define ROUTING_LOG_TEXT_CAP 4096
+typedef struct routing_log_entry {
+    mt_id_t group_id;
+    uint8_t addr_len;
+    uint32_t ttl;
+    unsigned attempts;
+    const char *kind, *domain, *matched, *group, *iface, *profile;
+    char address[INET6_ADDRSTRLEN];
+} routing_log_entry_t;
+
+typedef struct routing_log_batch {
+    routing_log_entry_t entries[ROUTING_LOG_CAP];
+    char text[ROUTING_LOG_TEXT_CAP];
+    size_t count, text_used;
+} routing_log_batch_t;
+
 struct daemon {
 #ifdef MT_ENTWARE_KN
     mt_kn_policy_service_t *policy_service;
@@ -93,6 +113,7 @@ struct daemon {
     mt_dns_clients_t *dns_clients;
     mt_cache_t *cache;
     mt_dns_pipeline_t *pipeline;
+    routing_log_batch_t *routing_logs; /* borrowed only during on_response */
     mt_ipt_t *ipt4;
     mt_ipt_t *ipt6;
     mt_rtnl_t *rtnl;
@@ -301,6 +322,84 @@ static void on_subscription_auto_update_timer(mt_loop_t *loop, void *ud)
     if (err != MT_OK && err != MT_ERR_LIMIT) { MT_ERROR("failed to schedule hosts subscription sync: %s", mt_err_str(err)); }
 }
 
+static bool same_routing_log_context(const routing_log_entry_t *a,
+                                     const routing_log_entry_t *b)
+{
+    return mt_id_equal(a->group_id, b->group_id) && a->addr_len == b->addr_len &&
+           a->ttl == b->ttl && a->attempts == b->attempts &&
+           strcmp(a->kind, b->kind) == 0 && strcmp(a->domain, b->domain) == 0 &&
+           strcmp(a->matched, b->matched) == 0 && strcmp(a->group, b->group) == 0 &&
+           strcmp(a->iface, b->iface) == 0 && strcmp(a->profile, b->profile) == 0;
+}
+
+static void write_routing_log(const routing_log_entry_t *entry, const char *addresses)
+{
+    MT_INFO(
+        "routing addresses applied: kind=%s addresses=%s domain=%s matched=%s "
+        "group=%s interface=%s profile=%s ttl=%u attempts=%u",
+        entry->kind, addresses, entry->domain, entry->matched,
+        entry->group, entry->iface, entry->profile, entry->ttl, entry->attempts);
+}
+
+static void flush_routing_logs(routing_log_batch_t *batch)
+{
+    bool emitted[ROUTING_LOG_CAP] = {false};
+    for (size_t i = 0; i < batch->count; i++) {
+        if (emitted[i]) { continue; }
+        char addresses[ROUTING_LOG_CAP * INET6_ADDRSTRLEN];
+        size_t used = 0;
+        for (size_t j = i; j < batch->count; j++) {
+            if (emitted[j] || !same_routing_log_context(&batch->entries[i], &batch->entries[j])) {
+                continue;
+            }
+            const char *address = batch->entries[j].address;
+            size_t len = strlen(address);
+            if (used) { addresses[used++] = ','; }
+            memcpy(addresses + used, address, len);
+            used += len;
+            emitted[j] = true;
+        }
+        addresses[used] = '\0';
+        write_routing_log(&batch->entries[i], addresses);
+    }
+    batch->count = batch->text_used = 0;
+}
+
+static const char *copy_routing_log_text(routing_log_batch_t *batch, const char *text)
+{
+    size_t len = strlen(text) + 1;
+    char *out = batch->text + batch->text_used;
+    memcpy(out, text, len);
+    batch->text_used += len;
+    return out;
+}
+
+static void add_routing_log(routing_log_batch_t *batch, const routing_log_entry_t *entry)
+{
+    if (batch == NULL) {
+        write_routing_log(entry, entry->address);
+        return;
+    }
+    size_t needed = strlen(entry->kind) + strlen(entry->domain) + strlen(entry->matched) +
+                    strlen(entry->group) + strlen(entry->iface) + strlen(entry->profile) + 6;
+    if (batch->count == ROUTING_LOG_CAP || needed > sizeof(batch->text) - batch->text_used) {
+        flush_routing_logs(batch);
+    }
+    if (needed > sizeof(batch->text)) {
+        /* Preserve unusually long metadata in full instead of truncating it. */
+        write_routing_log(entry, entry->address);
+        return;
+    }
+    routing_log_entry_t *saved = &batch->entries[batch->count++];
+    *saved = *entry;
+    saved->kind = copy_routing_log_text(batch, entry->kind);
+    saved->domain = copy_routing_log_text(batch, entry->domain);
+    saved->matched = copy_routing_log_text(batch, entry->matched);
+    saved->group = copy_routing_log_text(batch, entry->group);
+    saved->iface = copy_routing_log_text(batch, entry->iface);
+    saved->profile = copy_routing_log_text(batch, entry->profile);
+}
+
 /* Match sink: dispatches into the matched group's ipset -- port of dns.go's
  * processARecord/processAAAARecord/processCNameRecord AddIPv4Subnet/
  * AddIPv6Subnet calls. */
@@ -312,14 +411,6 @@ static void on_match(const mt_match_action_t *action, void *ud)
         return;
     }
 
-    /* Diagnostic metadata is optional; tests and recovery paths may have no
-     * configuration. Never dereference a synthetic ruleset for logging. */
-    const mt_group_t *group = d->cfg ? mt_ruleset_group(rs) : NULL;
-    char address[INET6_ADDRSTRLEN] = "unavailable";
-    (void)inet_ntop(action->addr_len == 4 ? AF_INET : AF_INET6,
-                    action->addr, address, sizeof(address));
-    const char *iface = group && group->iface ? group->iface : "";
-    const char *profile = group && group->profile ? group->profile : "";
     uint32_t ttl = action->ttl_seconds;
     mt_err_t err = MT_OK;
     unsigned attempts = action->attempts == 0 ? 1u : action->attempts;
@@ -340,19 +431,31 @@ static void on_match(const mt_match_action_t *action, void *ud)
         if (err == MT_OK) { break; }
     }
 
+    /* No address formatting or diagnostic copying on the disabled INFO path. */
+    if (err == MT_OK && mt_log_level() > MT_LOG_INFO) { return; }
+    /* Diagnostic metadata is optional; tests and recovery paths may have no
+     * configuration. Never dereference a synthetic ruleset for logging. */
+    const mt_group_t *group = d->cfg ? mt_ruleset_group(rs) : NULL;
+    routing_log_entry_t entry = {
+        .group_id = action->group_id, .addr_len = action->addr_len,
+        .ttl = ttl, .attempts = performed,
+        .kind = action->record_kind, .domain = action->record_domain,
+        .matched = action->matched_name, .group = action->group_name,
+        .iface = group && group->iface ? group->iface : "",
+        .profile = group && group->profile ? group->profile : "",
+        .address = "unavailable",
+    };
+    (void)inet_ntop(action->addr_len == 4 ? AF_INET : AF_INET6,
+                    action->addr, entry.address, sizeof(entry.address));
     if (err != MT_OK) {
         MT_ERROR(
             "routing address update failed: kind=%s address=%s domain=%s matched=%s "
             "group=%s interface=%s profile=%s ttl=%u attempts=%u error=%s",
-            action->record_kind, address, action->record_domain, action->matched_name,
-            action->group_name, iface, profile, ttl, performed, mt_err_str(err));
+            entry.kind, entry.address, entry.domain, entry.matched,
+            entry.group, entry.iface, entry.profile, ttl, performed, mt_err_str(err));
         return;
     }
-    MT_INFO(
-        "routing address applied: kind=%s address=%s domain=%s matched=%s "
-        "group=%s interface=%s profile=%s ttl=%u attempts=%u",
-        action->record_kind, address, action->record_domain, action->matched_name,
-        action->group_name, iface, profile, ttl, performed);
+    add_routing_log(d->routing_logs, &entry);
 }
 
 static void on_response(const mt_dns_msg_t *msg, const char *client_addr,
@@ -363,7 +466,12 @@ static void on_response(const mt_dns_msg_t *msg, const char *client_addr,
     (void)client_addr;
     (void)network;
     struct daemon *d = ud;
+    routing_log_batch_t batch;
+    batch.count = batch.text_used = 0;
+    d->routing_logs = mt_log_level() <= MT_LOG_INFO ? &batch : NULL;
     mt_dns_pipeline_handle_message(d->pipeline, msg, now_unix());
+    if (d->routing_logs != NULL) { flush_routing_logs(d->routing_logs); }
+    d->routing_logs = NULL;
 }
 
 /* Netlink events are coalesced. Only a real event, receive loss or failed

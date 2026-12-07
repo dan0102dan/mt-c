@@ -7,9 +7,11 @@
   import PanelSurface from "../../components/ui/PanelSurface.svelte";
   import SearchField from "../../components/ui/SearchField.svelte";
   import Tooltip from "../../components/ui/Tooltip.svelte";
+  import VirtualList from "../../components/ui/VirtualList.svelte";
+  import { persistedState } from "../../utils/persisted-state.svelte";
 
-  import { Clear, ScrollToBottom } from "../../components/ui/icons";
-  import { LOG_LEVELS, logLevel, logText, logWindow, matchesLog, type LogEntry } from "./log-view";
+  import { Clear, ScrollToBottom, WrapText } from "../../components/ui/icons";
+  import { LOG_LEVELS, logLevel, logText, logTokens, matchesLog, type LogEntry } from "./log-view";
 
   type Props = {
     entries: readonly LogEntry[];
@@ -18,6 +20,7 @@
     labels: {
       filter: string;
       clear: string;
+      wrap: string;
       scrollToBottom: string;
       results: string;
       empty: string;
@@ -28,18 +31,18 @@
   let { entries, revision = 0, onclear, labels }: Props = $props();
   const LINE_HEIGHT = 16;
   const SCROLL_TO_BOTTOM_DELTA = 40;
+  const wrapPreference = persistedState("log_wrap", false);
+  const wrap = $derived(wrapPreference.current === true);
   let filter = $state("");
   let container = $state<HTMLDivElement>();
   let container_height = $state(0);
-  let scroll_top = $state(0);
   let follow_tail = $state(true);
+  let measurements = $state(0);
 
   let items_filtered = $derived.by(() => {
     void revision; // Plain ingest array is published once per batch, not per record.
     return entries.filter((item) => matchesLog(item, filter));
   });
-  let window = $derived(logWindow(items_filtered.length, scroll_top, container_height));
-  let visible_items = $derived(items_filtered.slice(window.start, window.end));
   let hasEntries = $derived.by(() => {
     void revision;
     return entries.length > 0;
@@ -47,9 +50,9 @@
 
   function scrollTopChanges() {
     if (!container) return;
-    scroll_top = container.scrollTop;
     follow_tail =
-      container.scrollHeight - container.clientHeight - scroll_top < SCROLL_TO_BOTTOM_DELTA;
+      container.scrollHeight - container.clientHeight - container.scrollTop <
+      SCROLL_TO_BOTTOM_DELTA;
   }
 
   function scrollToBottom() {
@@ -57,12 +60,10 @@
     follow_tail = true;
     container.focus({ preventScroll: true });
     container.scrollTop = container.scrollHeight;
-    scroll_top = container.scrollTop;
   }
 
   function resetScroll() {
     follow_tail = false;
-    scroll_top = 0;
     if (container) container.scrollTop = 0;
   }
 
@@ -70,14 +71,15 @@
     void items_filtered.at(-1)?.id;
     void items_filtered.length;
     void container_height;
+    void measurements;
+    void wrap;
     const target = container;
     const follow = untrack(() => follow_tail);
     let cancelled = false;
     if (target && follow) {
       void tick().then(() => {
-        if (!cancelled) {
+        if (!cancelled && untrack(() => follow_tail)) {
           target.scrollTop = target.scrollHeight;
-          scroll_top = target.scrollTop;
         }
       });
     }
@@ -94,6 +96,12 @@
   }
 </script>
 
+{#snippet highlighted(value: string, keys = true)}
+  {#each logTokens(value, keys) as token}
+    {#if token.kind === "text"}{token.text}{:else}<span class={token.kind}>{token.text}</span>{/if}
+  {/each}
+{/snippet}
+
 <PanelSurface class="logs-panel">
   {#snippet header()}
     <div class="logs-controls">
@@ -104,6 +112,16 @@
         oninput={resetScroll}
       />
       <div class="logs-controls-actions">
+        <Tooltip value={labels.wrap}>
+          <Button
+            type="button"
+            onclick={() => (wrapPreference.current = !wrap)}
+            aria-label={labels.wrap}
+            aria-pressed={wrap}
+          >
+            <WrapText size={22} />
+          </Button>
+        </Tooltip>
         <Tooltip value={labels.clear}>
           <Button
             type="button"
@@ -128,37 +146,46 @@
     bind:clientHeight={container_height}
     onscroll={scrollTopChanges}
     class="container"
+    class:wrap
     role="region"
     aria-label={labels.results}
     tabindex="-1"
   >
-    <div class="spacer" style:height={`${items_filtered.length * LINE_HEIGHT + 10}px`}></div>
     {#if hasEntries && filter.trim() && !items_filtered.length}
       <div class="empty">{labels.empty}</div>
     {/if}
-    {#each visible_items as item, index (item.id)}
-      <div
-        class="line"
-        class:session={item.kind === "session"}
-        style:top={`${(window.start + index) * LINE_HEIGHT + 5}px`}
+    {#key wrap}
+      <VirtualList
+        count={items_filtered.length}
+        getKey={(index) => items_filtered[index].id}
+        estimateSize={wrap ? LINE_HEIGHT * 3 : LINE_HEIGHT}
+        scrollElement={container}
+        revision={items_filtered}
+        onmeasure={() => measurements++}
       >
-        <span class="time">{logText(item.fields.time)}</span>
-        {#if item.kind === "session"}
-          {labels.session ?? item.message}
-        {:else}
-          <span class={Object.hasOwn(LOG_LEVELS, item.level) ? item.level : "unknown"}
-            >{logLevel(item.level)[1]}</span
-          >
-          {logText(item.message)}
-          {#each Object.entries(item.fields) as [key, value]}
-            {#if key !== "time"}
-              <span class="key">{logText(key)}=</span><span class="value">{logText(value)}</span
-              >{" "}
+        {#snippet children(index)}
+          {@const item = items_filtered[index]}
+          <div class="line" class:session={item.kind === "session"}>
+            <span class="time">{logText(item.fields.time)}</span>
+            {#if item.kind === "session"}
+              {labels.session ?? item.message}
+            {:else}
+              <span class={Object.hasOwn(LOG_LEVELS, item.level) ? item.level : "unknown"}
+                >{logLevel(item.level)[1]}</span
+              >
+              {@render highlighted(item.message)}
+              {#each Object.entries(item.fields) as [key, value]}
+                {#if key !== "time"}
+                  {" "}<span class="key">{logText(key)}=</span><span class="value"
+                    >{@render highlighted(value, false)}</span
+                  >
+                {/if}
+              {/each}
             {/if}
-          {/each}
-        {/if}
-      </div>
-    {/each}
+          </div>
+        {/snippet}
+      </VirtualList>
+    {/key}
   </div>
 </PanelSurface>
 
@@ -169,12 +196,9 @@
     min-height: 12rem;
     overflow: auto;
     overflow-anchor: none;
-    padding: 0 0.5rem;
+    padding: 5px 0.5rem;
     border-radius: 0 0 var(--radius-panel) var(--radius-panel);
     background-color: var(--bg-dark-extra);
-  }
-  .spacer {
-    position: relative;
   }
   .logs-controls {
     display: flex;
@@ -191,13 +215,19 @@
   .logs-controls :global(.logs-search) {
     flex: 1;
   }
+  .logs-controls-actions :global(button[aria-pressed="true"]) {
+    color: var(--blue);
+  }
   .line {
-    position: absolute;
-    height: 16px;
+    min-height: 16px;
     line-height: 16px;
     font-family: var(--font-mono);
     font-size: 0.8rem;
-    white-space: nowrap;
+    white-space: pre;
+  }
+  .wrap .line {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
   .time,
   .empty,
@@ -210,7 +240,13 @@
     top: 0.5rem;
   }
   .key {
-    color: var(--violet);
+    color: var(--blue);
+  }
+  .ip {
+    color: var(--orange);
+  }
+  .value {
+    color: var(--text);
   }
   .trace {
     color: #00aaff;

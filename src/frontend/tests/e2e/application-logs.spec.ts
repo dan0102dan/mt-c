@@ -3,6 +3,8 @@ import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { expect, test, type Page } from "@playwright/test";
 
+import { openMobileNavigation } from "./fixtures/navigation";
+
 const frame = (event: string, data: unknown) =>
   `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
 async function backend() {
@@ -148,6 +150,7 @@ async function setup(page: Page, url: string) {
   await page.goto("/");
 }
 async function openLogs(page: Page) {
+  await openMobileNavigation(page);
   await page.getByRole("tab", { name: "Settings", exact: true }).click();
   await page.getByRole("tab", { name: "Logs", exact: true }).click();
 }
@@ -317,6 +320,12 @@ for (const locale of ["en", "ru"]) {
       const panel = page.locator(".application-logs");
       const rows = panel.locator(".line:not(.session)");
       await expect(rows).toHaveCount(8);
+      await expect(
+        panel.getByRole("button", {
+          name: locale === "ru" ? "Переносить строки" : "Wrap log lines",
+          exact: true,
+        }),
+      ).toHaveAttribute("aria-pressed", "false");
       await expect(panel.getByRole("combobox")).toHaveCount(0);
       await expect(panel.locator(".settings-description, .status")).toHaveCount(0);
       await expect(panel.getByRole("status")).toHaveCount(0);
@@ -391,3 +400,166 @@ test("capture losses do not add warnings or interrupt received logs", async ({ p
     await api.close();
   }
 });
+
+test("log highlighting preserves values, escapes markup and exports the original bytes", async ({
+  page,
+}) => {
+  const api = await backend();
+  const messages = [
+    "routing addresses applied: kind=A addresses=142.251.150.119,142.251.153.119 " +
+      "domain=www.google.com matched=www.google.com group=OpenAI, Gemini etc " +
+      "interface=tun-us profile= ttl=3692 attempts=1 note=<svg/onload=window.__logInjection=true>",
+    "routing addresses applied: kind=AAAA addresses=2001:db8::1,2001:db8::2 " +
+      "domain=www.google.com group=OpenAI, Gemini etc interface=tun-us profile= ttl=3692 attempts=1",
+  ];
+  try {
+    api.set(true);
+    for (const message of messages) api.emit(message);
+    await setup(page, api.url);
+    await openLogs(page);
+    const panel = page.locator(".application-logs");
+    const rows = panel.locator(".line:not(.session)");
+    await expect(rows).toHaveCount(2);
+    await expect(rows.first()).toHaveText(`2026-11-11T00:00:00Z INF ${messages[0]}`);
+    await expect(rows.first().locator(".key")).toHaveText([
+      "kind=",
+      "addresses=",
+      "domain=",
+      "matched=",
+      "group=",
+      "interface=",
+      "profile=",
+      "ttl=",
+      "attempts=",
+      "note=",
+    ]);
+    await expect(rows.first().locator(".ip")).toHaveText(["142.251.150.119", "142.251.153.119"]);
+    await expect(rows.last().locator(".ip")).toHaveText(["2001:db8::1", "2001:db8::2"]);
+    await expect(rows.locator("svg, img, script")).toHaveCount(0);
+    expect(await page.evaluate(() => Reflect.get(window, "__logInjection"))).toBeUndefined();
+    const keyColor = await rows
+      .first()
+      .locator(".key")
+      .first()
+      .evaluate((el) => getComputedStyle(el).color);
+    const ipColor = await rows
+      .first()
+      .locator(".ip")
+      .first()
+      .evaluate((el) => getComputedStyle(el).color);
+    const textColor = await rows.first().evaluate((el) => getComputedStyle(el).color);
+    expect(keyColor).not.toBe(textColor);
+    expect(ipColor).not.toBe(textColor);
+    expect(ipColor).not.toBe(keyColor);
+
+    await panel.getByRole("button", { name: "Wrap log lines", exact: true }).click();
+    await panel.getByRole("searchbox").fill("profile= ttl=3692");
+    await expect(rows).toHaveCount(2);
+    await panel.getByRole("searchbox").fill("142.251.153.119");
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first()).toHaveText(`2026-11-11T00:00:00Z INF ${messages[0]}`);
+    const downloading = page.waitForEvent("download");
+    await page
+      .locator(".settings-toolbar")
+      .getByRole("button", { name: "Export application logs", exact: true })
+      .click();
+    const stream = await (await downloading).createReadStream();
+    expect(stream).toBeTruthy();
+    const chunks: Buffer[] = [];
+    for await (const chunk of stream!) chunks.push(Buffer.from(chunk));
+    const content = Buffer.concat(chunks).toString("utf8");
+    expect(content.replace(/^# Recording session [^\n]*\n/, "")).toBe(
+      messages.map((message) => `2026-11-11T00:00:00Z INF ${message}\n`).join(""),
+    );
+  } finally {
+    await api.close();
+  }
+});
+
+for (const viewport of [
+  { width: 1280, height: 900 },
+  { width: 390, height: 844 },
+]) {
+  test(`log wrapping keeps rows readable and remembers the choice at ${viewport.width}px`, async ({
+    page,
+  }) => {
+    const api = await backend();
+    try {
+      await page.setViewportSize(viewport);
+      api.set(true);
+      for (let i = 0; i < 120; i++) {
+        api.emit(
+          `wrap-${String(i).padStart(3, "0")} addresses=142.251.150.119,142.251.153.119 ` +
+            `group=OpenAI, Gemini etc detail=${"unbroken".repeat(70)}`,
+        );
+      }
+      await setup(page, api.url);
+      await openLogs(page);
+      const panel = page.locator(".application-logs");
+      const region = panel.getByRole("region", { name: "Application log entries", exact: true });
+      const rows = panel.locator(".line:not(.session)");
+      const wrap = panel.getByRole("button", { name: "Wrap log lines", exact: true });
+      const latest = rows.filter({ hasText: "wrap-119" });
+      await expect(latest).toBeInViewport();
+      await expect(wrap).toHaveAttribute("aria-pressed", "false");
+      await expect
+        .poll(() => region.evaluate((el) => el.scrollWidth - el.clientWidth))
+        .toBeGreaterThan(0);
+      await wrap.focus();
+      await wrap.press("Space");
+      await expect(wrap).toHaveAttribute("aria-pressed", "true");
+      await expect(latest).toBeInViewport();
+      await expect
+        .poll(() => region.evaluate((el) => el.scrollWidth - el.clientWidth))
+        .toBeLessThanOrEqual(1);
+      await expect.poll(() => rows.count()).toBeLessThan(120);
+      await expect
+        .poll(() => page.evaluate(() => document.documentElement.scrollWidth - innerWidth))
+        .toBeLessThanOrEqual(1);
+
+      await region.evaluate((el) => {
+        el.scrollTop = 0;
+      });
+      const first = rows.filter({ hasText: "wrap-000" });
+      const second = rows.filter({ hasText: "wrap-001" });
+      await expect(first).toBeInViewport();
+      await expect(second).toBeAttached();
+      await expect.poll(async () => (await first.boundingBox())?.height ?? 0).toBeGreaterThan(16);
+      await expect
+        .poll(async () => {
+          const before = await first.boundingBox();
+          const after = await second.boundingBox();
+          return before && after ? after.y - before.y - before.height : -Infinity;
+        })
+        .toBeGreaterThanOrEqual(-1);
+      const heightBeforeAppend = await region.evaluate((el) => el.scrollHeight);
+      api.emit("arrived-while-reading-history addresses=192.0.2.1");
+      await expect
+        .poll(() => region.evaluate((el) => el.scrollHeight))
+        .toBeGreaterThan(heightBeforeAppend);
+      await expect(first).toBeInViewport();
+      await expect.poll(() => region.evaluate((el) => el.scrollTop)).toBeLessThanOrEqual(1);
+      await expect(rows.filter({ hasText: "arrived-while-reading-history" })).toHaveCount(0);
+      await panel.getByRole("button", { name: "Scroll to latest log", exact: true }).click();
+      await expect(rows.filter({ hasText: "arrived-while-reading-history" })).toBeInViewport();
+      api.emit("newest-after-wrap addresses=2001:db8::1,2001:db8::2");
+      await expect(rows.filter({ hasText: "newest-after-wrap" })).toBeInViewport();
+
+      await page.reload();
+      await openLogs(page);
+      await expect(wrap).toHaveAttribute("aria-pressed", "true");
+      await expect(rows.filter({ hasText: "newest-after-wrap" })).toBeInViewport();
+      await expect
+        .poll(() => region.evaluate((el) => el.scrollWidth - el.clientWidth))
+        .toBeLessThanOrEqual(1);
+      await wrap.click();
+      await expect(wrap).toHaveAttribute("aria-pressed", "false");
+      await expect
+        .poll(() => region.evaluate((el) => el.scrollWidth - el.clientWidth))
+        .toBeGreaterThan(0);
+      expect(api.writes).toBe(0);
+    } finally {
+      await api.close();
+    }
+  });
+}

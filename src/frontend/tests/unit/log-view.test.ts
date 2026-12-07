@@ -4,7 +4,7 @@ import {
   formatLogs,
   logLevel,
   logText,
-  logWindow,
+  logTokens,
   matchesLog,
   type LogEntry,
 } from "../../src/modules/logs/log-view.ts";
@@ -70,14 +70,57 @@ test("export does not mutate retained data", () => {
   formatLogs([row]);
   equal(JSON.stringify(row), before);
 });
-test("empty virtual window is valid", () => {
-  equal(logWindow(0, 9000, 600), { start: 0, end: 0 });
+test("routing fields and comma-separated addresses retain exact display text", () => {
+  const message =
+    "routing addresses applied: kind=A addresses=142.251.150.119,142.251.153.119 domain=www.google.com group=OpenAI, Gemini etc interface=tun-us profile= ttl=3692 attempts=1";
+  const tokens = logTokens(message);
+  equal(tokens.map((token) => token.text).join(""), message);
+  equal(
+    tokens.filter((token) => token.kind === "key").map((token) => token.text),
+    ["kind=", "addresses=", "domain=", "group=", "interface=", "profile=", "ttl=", "attempts="],
+  );
+  equal(
+    tokens.filter((token) => token.kind === "ip").map((token) => token.text),
+    ["142.251.150.119", "142.251.153.119"],
+  );
 });
-test("virtual window is bounded for a long journal", () => {
-  const range = logWindow(10000, 16000, 320);
-  equal(range, { start: 980, end: 1040 });
+test("IPv6, IPv4 endpoints and subnets are recognized without coloring ports or prefixes", () => {
+  const message =
+    "addresses=2001:db8::1,::1,::ffff:192.0.2.1 gateway=fe80::1%eth0 upstream=[2001:db8::2]:53 client=192.0.2.1:5300 subnet=198.51.100.0/24";
+  const tokens = logTokens(message);
+  equal(tokens.map((token) => token.text).join(""), message);
+  equal(
+    tokens.filter((token) => token.kind === "ip").map((token) => token.text),
+    [
+      "2001:db8::1",
+      "::1",
+      "::ffff:192.0.2.1",
+      "fe80::1%eth0",
+      "2001:db8::2",
+      "192.0.2.1",
+      "198.51.100.0",
+    ],
+  );
 });
-test("filtering at a stale scroll offset cannot leave a blank window", () => {
-  const range = logWindow(3, 160000, 320);
-  equal(range, { start: 0, end: 3 });
+test("invalid addresses, MAC addresses, timestamps and address-like domain names stay plain", () => {
+  const message =
+    "invalid=999.1.2.3 domain=192.0.2.1.example invalid6=2001:::1 mac=aa:bb:cc:dd:ee:ff time=06:27:56 endpoint=999.1.2.3:53";
+  const tokens = logTokens(message);
+  equal(tokens.map((token) => token.text).join(""), message);
+  equal(
+    tokens.filter((token) => token.kind === "ip"),
+    [],
+  );
+});
+test("highlighting preserves spaces, literal markup and display-only escaping", () => {
+  const message =
+    'group="OpenAI,  Gemini" profile= note=<svg/onload=alert(1)> path=C:\\temp\nend\u0000';
+  equal(
+    logTokens(message)
+      .map((token) => token.text)
+      .join(""),
+    logText(message),
+  );
+  equal(logTokens("value=a=b", false), [{ kind: "text", text: "value=a=b" }]);
+  equal(logTokens(""), []);
 });

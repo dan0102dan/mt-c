@@ -1,7 +1,7 @@
 import { test } from "bun:test";
 
 import { LogHistory, parseLogCapture } from "../../src/modules/logs/history";
-import { logExportParts, logWindow } from "../../src/modules/logs/log-view";
+import { logExportParts } from "../../src/modules/logs/log-view";
 
 const a = "a".repeat(32);
 const b = "b".repeat(32);
@@ -77,8 +77,6 @@ test("there is no 10,000-row client eviction limit", () => {
   for (let id = 1; id <= 11000; id++) for (const f of frames(id, line(`row ${id}`))) receive(f);
   assert(history.count === 11000 && history.entries[1].message === "row 1");
   assert(history.entries.at(-1)?.message === "row 11000");
-  const window = logWindow(history.entries.length, 10000, 320);
-  assert(window.end - window.start <= 60);
 });
 test("disconnect only discards an incomplete record; resume deduplicates", () => {
   const history = new LogHistory();

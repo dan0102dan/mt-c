@@ -86,6 +86,7 @@
     labels={{
       filter: t("Search application logs..."),
       clear: t("Clear local logs"),
+      wrap: t("Wrap log lines"),
       scrollToBottom: t("Scroll to latest log"),
       results: t("Application log entries"),
       empty: t("No matching application logs"),
