@@ -402,11 +402,26 @@ test("log expansion reverses during motion and keeps following live records afte
     await expect(rows.filter({ hasText: "live-during-opening" })).toBeInViewport();
     await expect.poll(() => rows.count()).toBeLessThan(300);
     api.emit("latest-after-resize addresses=192.0.2.5");
-    await expect(rows.filter({ hasText: "latest-after-resize" })).toBeInViewport();
+    const latest = rows.filter({ hasText: "latest-after-resize" });
+    await expect(latest).toBeInViewport();
+    // Checking just the final position misses the tail being clipped and
+    // jumping back into view when the compact layout takes over.
+    const stayedVisible = await latest.evaluateHandle((row) => {
+      let visible = true;
+      const observer = new IntersectionObserver((entries) => {
+        if (entries.some((entry) => !entry.isIntersecting)) visible = false;
+      });
+      observer.observe(row);
+      return () => {
+        observer.disconnect();
+        return visible;
+      };
+    });
     await panel.getByRole("button", { name: "Collapse logs", exact: true }).click();
     await expect(view).toHaveAttribute("data-expanded", "false");
     await expect(view).not.toHaveAttribute("data-motion", "true");
-    await expect(rows.filter({ hasText: "latest-after-resize" })).toBeInViewport();
+    expect(await stayedVisible.evaluate((finish) => finish())).toBe(true);
+    await expect(latest).toBeInViewport();
     const collapsed = await view.boundingBox();
     expect(collapsed!.y).toBeGreaterThan(0);
     expect(collapsed!.height).toBeLessThan(720);

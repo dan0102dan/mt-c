@@ -252,6 +252,25 @@
         options,
       ),
     ];
+    // The bottom clip moves up as the panel shrinks. Follow it only as far
+    // as the compact list will scroll, so short logs stay aligned at the top.
+    if (follow_tail && container) {
+      const rows = container.querySelector<HTMLElement>("[data-virtual-list]");
+      const style = getComputedStyle(container);
+      const padding = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
+      const overflow = (rows?.offsetHeight ?? 0) + padding - container.clientHeight;
+      const shift = Math.min(remainingHeight, remainingHeight + overflow);
+      if (shift > 0)
+        companionMotions.push(
+          container.animate(
+            [
+              { transform: `translate3d(0, ${-shift}px, 0)` },
+              { transform: "translate3d(0, 0, 0)" },
+            ],
+            options,
+          ),
+        );
+    }
     const search = searchReveal.querySelector<HTMLElement>(".logs-search");
     if (search)
       companionMotions.push(
@@ -485,56 +504,58 @@
             </div>
           {/snippet}
 
-          <div
-            bind:this={container}
-            bind:clientHeight={container_height}
-            onscroll={scrollTopChanges}
-            onwheel={cancelAnchorRestore}
-            ontouchstart={cancelAnchorRestore}
-            onpointerdown={cancelAnchorRestore}
-            class="container"
-            class:wrap
-            class:following={follow_tail}
-            role="region"
-            aria-label={labels.results}
-            tabindex="-1"
-          >
-            {#if hasEntries && filter.trim() && !items_filtered.length}
-              <div class="empty">{labels.empty}</div>
-            {/if}
-            {#key wrap}
-              <VirtualList
-                bind:this={list}
-                count={items_filtered.length}
-                getKey={(index) => items_filtered[index].id}
-                estimateSize={wrap ? LINE_HEIGHT * 3 : LINE_HEIGHT}
-                scrollElement={container}
-                revision={items_filtered}
-                onmeasure={() => measurements++}
-              >
-                {#snippet children(index)}
-                  {@const item = items_filtered[index]}
-                  <div class="line" class:session={item.kind === "session"}>
-                    <span class="time">{logText(item.fields.time)}</span>
-                    {#if item.kind === "session"}
-                      {labels.session ?? item.message}
-                    {:else}
-                      <span class={Object.hasOwn(LOG_LEVELS, item.level) ? item.level : "unknown"}
-                        >{logLevel(item.level)[1]}</span
-                      >
-                      {@render highlighted(item.message)}
-                      {#each Object.entries(item.fields) as [key, value]}
-                        {#if key !== "time"}
-                          {" "}<span class="key">{logText(key)}=</span><span class="value"
-                            >{@render highlighted(value, false)}</span
-                          >
-                        {/if}
-                      {/each}
-                    {/if}
-                  </div>
-                {/snippet}
-              </VirtualList>
-            {/key}
+          <div class="logs-list-clip">
+            <div
+              bind:this={container}
+              bind:clientHeight={container_height}
+              onscroll={scrollTopChanges}
+              onwheel={cancelAnchorRestore}
+              ontouchstart={cancelAnchorRestore}
+              onpointerdown={cancelAnchorRestore}
+              class="container"
+              class:wrap
+              class:following={follow_tail}
+              role="region"
+              aria-label={labels.results}
+              tabindex="-1"
+            >
+              {#if hasEntries && filter.trim() && !items_filtered.length}
+                <div class="empty">{labels.empty}</div>
+              {/if}
+              {#key wrap}
+                <VirtualList
+                  bind:this={list}
+                  count={items_filtered.length}
+                  getKey={(index) => items_filtered[index].id}
+                  estimateSize={wrap ? LINE_HEIGHT * 3 : LINE_HEIGHT}
+                  scrollElement={container}
+                  revision={items_filtered}
+                  onmeasure={() => measurements++}
+                >
+                  {#snippet children(index)}
+                    {@const item = items_filtered[index]}
+                    <div class="line" class:session={item.kind === "session"}>
+                      <span class="time">{logText(item.fields.time)}</span>
+                      {#if item.kind === "session"}
+                        {labels.session ?? item.message}
+                      {:else}
+                        <span class={Object.hasOwn(LOG_LEVELS, item.level) ? item.level : "unknown"}
+                          >{logLevel(item.level)[1]}</span
+                        >
+                        {@render highlighted(item.message)}
+                        {#each Object.entries(item.fields) as [key, value]}
+                          {#if key !== "time"}
+                            {" "}<span class="key">{logText(key)}=</span><span class="value"
+                              >{@render highlighted(value, false)}</span
+                            >
+                          {/if}
+                        {/each}
+                      {/if}
+                    </div>
+                  {/snippet}
+                </VirtualList>
+              {/key}
+            </div>
           </div>
         </PanelSurface>
       </div>
@@ -586,8 +607,14 @@
     height: 100%;
     border-radius: 0;
   }
+  .floating .logs-list-clip {
+    overflow: clip;
+    min-width: 0;
+    min-height: 0;
+  }
   .floating .container {
-    height: auto;
+    box-sizing: border-box;
+    height: 100%;
     min-height: 0;
     border-radius: 0;
     overscroll-behavior: contain;
