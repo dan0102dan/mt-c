@@ -431,7 +431,7 @@ TEST routing_logs_list_addresses_once_per_response(void)
     ASSERT_EQ(1u, routing_log_count()); ASSERT(d.routing_logs == NULL);
     char line[2048]; ASSERT(read_routing_log(1, line, sizeof(line)));
     const char *body = strstr(line, " DBG "); ASSERT(body);
-    ASSERT_STR_EQ(" DBG routing set updated: kind=A addresses=192.0.2.1,192.0.2.2,192.0.2.3,192.0.2.4,192.0.2.5,192.0.2.6,192.0.2.7,192.0.2.8 domain=www.google.com matched=www.google.com group=group configured_interface= profile= ttl=3692 attempts=1\n", body);
+    ASSERT_STR_EQ(" DBG routing set updated: kind=A addresses=192.0.2.1,192.0.2.2,192.0.2.3,192.0.2.4,192.0.2.5,192.0.2.6,192.0.2.7,192.0.2.8 domain=www.google.com matched=www.google.com group=group ttl=3692 attempts=1\n", body);
     on_response(&msg, "192.0.2.11", "tcp", &d);
     ASSERT_EQ(16u, kernel.attempted); ASSERT_EQ(2u, routing_log_count());
     stop_daemon_pipeline(&d); PASS();
@@ -486,12 +486,15 @@ TEST routing_logs_report_only_successes_and_the_actual_retry_count(void)
     char line[2048]; ASSERT(read_routing_log(1, line, sizeof(line)));
     ASSERT(strstr(line, " ERR routing set update failed: kind=A address=192.0.2.3 "));
     ASSERT(strstr(line, "ttl=60 attempts=1 error="));
+    ASSERT(!strstr(line, " configured_interface=")); ASSERT(!strstr(line, " profile="));
     ASSERT(read_routing_log(2, line, sizeof(line)));
     ASSERT(strstr(line, "addresses=192.0.2.1 domain="));
     ASSERT(strstr(line, "ttl=60 attempts=2"));
+    ASSERT(!strstr(line, " configured_interface=")); ASSERT(!strstr(line, " profile="));
     ASSERT(read_routing_log(3, line, sizeof(line)));
     ASSERT(strstr(line, "addresses=192.0.2.2,192.0.2.4 domain="));
     ASSERT(strstr(line, "ttl=60 attempts=1"));
+    ASSERT(!strstr(line, " configured_interface=")); ASSERT(!strstr(line, " profile="));
     stop_daemon_pipeline(&d); PASS();
 }
 
@@ -547,7 +550,7 @@ TEST routing_logs_preserve_owned_metadata_and_oversized_values(void)
     struct daemon d = {.routing_logs = &batch};
     uint8_t ip[4] = {192,0,2,1};
     char domain[] = "original.test", matched[] = "*.test", group[] = "original group";
-    mt_match_action_t action = {.addr = ip, .addr_len = 4, .ttl_seconds = 60,
+    mt_match_action_t action = {.addr = ip, .addr_len = 4, .ttl_seconds = 0,
         .record_domain = domain, .matched_name = matched, .record_kind = "A", .group_name = group};
     memset(&kernel, 0, sizeof(kernel)); ASSERT(start_routing_capture());
     on_match(&action, &d);
@@ -556,13 +559,14 @@ TEST routing_logs_preserve_owned_metadata_and_oversized_values(void)
     flush_routing_logs(&batch);
     char line[8192]; ASSERT(read_routing_log(1, line, sizeof(line)));
     ASSERT(strstr(line, "domain=original.test matched=*.test group=original group "));
+    ASSERT(strstr(line, "group=original group ttl=0 attempts=1\n"));
     char long_group[5000]; memset(long_group, 'g', sizeof(long_group));
     memcpy(long_group + sizeof(long_group) - 9, "THE-END!", 9);
     action.group_name = long_group;
     on_match(&action, &d); flush_routing_logs(&batch);
     ASSERT_EQ(2u, routing_log_count()); ASSERT_EQ(2u, kernel.committed);
     ASSERT(read_routing_log(2, line, sizeof(line)));
-    ASSERT(strstr(line, long_group)); ASSERT(strstr(line, "THE-END! configured_interface="));
+    ASSERT(strstr(line, long_group)); ASSERT(strstr(line, "THE-END! ttl=0 attempts=1\n"));
     stop_routing_capture(); PASS();
 }
 

@@ -1,0 +1,4636 @@
+{
+  "schemaVersion": 2,
+  "date": "2026-12-08",
+  "status": "historical",
+  "measuredCommit": "e9a770cb78bd9bf3105df0582d326b7f2773d336",
+  "comparison": "baseline versus measured candidate e9a770c",
+  "reportScope": "All measurements, source and asset hashes, harness hashes, and validation counts describe the measured commit. They are not measurements of the subsequent backend field-omission follow-up.",
+  "provenance": {
+    "baselineCommit": "8fb3f8b528773c46ccb0705ca3702320fb774342",
+    "candidate": {
+      "kind": "Historical source snapshot at measuredCommit; based on baselineCommit",
+      "branch": "fix/log-panel-motion-and-fields",
+      "description": "Transform-only reveal, ease-in-out, overflow:clip masks, browser pending start, and display-only omission of absent fields.",
+      "sourceFilesSha256": {
+        "src/frontend/src/modules/logs/LogsPanel.svelte": "3133b31f0eeb278f042f8e8f8efddfa9342aba560d3c5c8af6e360da54b26330",
+        "src/frontend/src/modules/logs/log-view.ts": "a73ac31d274bb48b68c38355da761675336baf17dca6b7f772fc8c2a1f61dc3f",
+        "src/frontend/tests/e2e/fixtures/application-logs.ts": "6baabf79e9be7e358d6fb39e49a3370d5186c8c624b8189c9f4b328a18398908"
+      }
+    },
+    "buildEnvironment": "Bun 1.4.5; default frontend production build; no additional environment flags.",
+    "buildAssetsSha256": {
+      "baseline": {
+        "index.html": "ab2874bf12c1d71ccdcd531e61d5277634bff80b6cb03a242add3bc80796f7a7",
+        "assets/index-DBQYhEOb.js": "8555a04d02e9b1b225237a08fdc5916292360471a92ab9c6c9806d7c6272291b",
+        "assets/index-fQNuioBv.css": "24f9a181d50b8003c77c6486fd626e7c7688e003ab328245184012cdb2bfbb83"
+      },
+      "candidate": {
+        "index.html": "5f7bae8c81322f699a8fc142450cc7c1549f02ac7e158fdf03d6ad7d1f68c339",
+        "assets/index-xovhIRfn.js": "d06ec457ddf8dfc9bb1eca6c63e0198d5149615409a703e354c5c08862e2f7fc",
+        "assets/index-Cg_muy8h.css": "11d6e64ee9f2140bf11098e233ff618da5adcc16a33aa5163531c37288a1521b"
+      }
+    },
+    "harness": {
+      "path": "tools/bench/frontend-log-expand.mjs",
+      "initialBaselineNormalSha256": "4dc034b765ec320e720879beca0862799ae6698b8824f4a7f6636e946f3340b4",
+      "finalSha256": "60a471396f3dd5c9837c8953df75f7df7634b91dfd4c25c0b8e973a32552b2b4",
+      "note": "The geometry/coverage probe is identical in all retained runs. The final harness adds an optional --trace switch and tracing metadata. CPU4 traces used the equivalent tracing-enabled scratch copy before that switch was added. These hashes identify the historical measured harness. The subsequent fixture removes the empty profile= token; that updated harness has not been used for a new measurement series."
+    },
+    "inputReports": [
+      {
+        "name": "smooth-before-common.json",
+        "sha256": "787973d6c4ccd6ff9d9f0c717a3da86aa4f70d709d7588c01035b56c87e2729d"
+      },
+      {
+        "name": "smooth-final-common.json",
+        "sha256": "27a4672570304501d64eeb1cecc16e33821bad27f411bc7239771870d3b067b4"
+      },
+      {
+        "name": "smooth-before-repeat-2.json",
+        "sha256": "537b78a338d69e9a969b4a8f458937a2acd99e94d89019643884a9a40de5f549"
+      },
+      {
+        "name": "smooth-final-repeat-2.json",
+        "sha256": "004a8237e5e0688857ea553b4ecc8a47da803e224e6ce4a2629ccb58eff6d9ad"
+      },
+      {
+        "name": "smooth-before-repeat-3.json",
+        "sha256": "0e5e6cae067649d705de78cda697dc518b7a8e1305c2e3d73af820b68e31a6fb"
+      },
+      {
+        "name": "smooth-final-repeat-3.json",
+        "sha256": "4d44192aec4cf74f6fff986eb4060db93a5cfa98b9cb7c8bf488778219b9d97d"
+      },
+      {
+        "name": "smooth-before-cpu4-trace.json",
+        "sha256": "5202645f84a43815ee90329b6f8aa54755408be7cd894c9dface83322c70a00a"
+      },
+      {
+        "name": "smooth-final-cpu4-trace.json",
+        "sha256": "6035dda2b723e645b4f38f2d044a1f0c3e05537bf219d115482e256686fa4799"
+      }
+    ],
+    "host": {
+      "system": "Linux",
+      "architecture": "x86_64"
+    }
+  },
+  "followUp": {
+    "description": "Absent optional fields are omitted at backend emission, and the duplicate UI field filter is removed. The animation implementation is unchanged.",
+    "performanceRemeasured": false,
+    "validationScope": "The validation section retains the measured commit's historical 17 unit tests and 15 E2E scenarios. Follow-up functional validation is reported separately and does not update these performance results."
+  },
+  "conditions": {
+    "production": true,
+    "headless": true,
+    "browser": "148.0.7778.96",
+    "viewports": [
+      {
+        "width": 1280,
+        "height": 900
+      },
+      {
+        "width": 390,
+        "height": 844
+      }
+    ],
+    "modes": [
+      "nowrap-tail",
+      "wrap-tail",
+      "wrap-middle"
+    ],
+    "initialRecords": 10000,
+    "liveRecordsPerSecond": 20,
+    "expandCollapseCycles": 4,
+    "rapidReversalToggleCount": 6,
+    "rapidReversalDelayMs": 55,
+    "idleTargetDurationMs": 800,
+    "cpuThrottle": 1,
+    "animationDurationMs": {
+      "baseline": 240,
+      "candidate": 240
+    },
+    "backgroundEffects": "Application defaults",
+    "transport": "Synthetic SSE fixture; no router contacted",
+    "completeRunsPerVersion": 1,
+    "additionalDesktopRunsPerVersion": 2,
+    "repeatedModes": [
+      "nowrap-tail",
+      "wrap-tail"
+    ],
+    "runOrder": "Baseline full; final full; baseline desktop2; final desktop2; baseline desktop3; final desktop3. CPU4 traces are separate.",
+    "cpu4TracingCategories": [
+      "devtools.timeline",
+      "disabled-by-default-devtools.timeline",
+      "blink.user_timing"
+    ]
+  },
+  "metricNotes": {
+    "durationMs": "Observed wall duration of a whole measured phase, including automation/settling; not the configured animation duration.",
+    "frameIntervals": "requestAnimationFrame callback intervals in milliseconds; gaps are strict >25ms and >50ms thresholds.",
+    "LayoutDurationScriptDurationTaskDuration": "Chrome DevTools Protocol cumulative duration deltas, in seconds.",
+    "aggregate": "Sums across all six scenarios; maxima stay maxima. No pooled p95 is inferred from per-phase p95 values.",
+    "uncoveredFrames": "Sampled frames with a detected visible log-area gap over 1px after the probe's padding/edge tolerance; not a physical display presentation metric."
+  },
+  "limitations": [
+    "Headless rAF callback cadence is not physical monitor presentation or a guarantee of constant FPS.",
+    "All six scenarios have one full normal run per version; only the two desktop tail modes have three runs each.",
+    "The first final normal run has long tasks of 113, 67 and 63 ms; the two final desktop repeats have none. Baseline desktop repeat2 has one 55 ms idle long task. None of these samples is excluded.",
+    "The common harness reads geometry/styles each frame; instrumentation can itself add main-thread work.",
+    "Phase durations and delivered live-record counts differ. Sums and medians of phase totals are not normalized work per second.",
+    "Mobile-sized Chromium is not Safari/iOS or a test on the user device.",
+    "Motion and field-display changes are measured together, not isolated independently.",
+    "CPU4 tracing adds throttling and trace overhead; it is separate from normal totals. Long tasks remain under CPU4."
+  ],
+  "normal": {
+    "full": {
+      "baseline": {
+        "browser": "148.0.7778.96",
+        "production": true,
+        "initialRecords": 10000,
+        "liveRecordsPerSecond": 20,
+        "cycles": 4,
+        "cpuThrottle": 1,
+        "note": "Headless Chromium, synthetic SSE. rAF gaps are main-thread diagnostics, not physical screen frame counts. Background effects are left at application defaults.",
+        "scenarios": [
+          {
+            "width": 1280,
+            "mode": "nowrap-tail",
+            "liveRecords": 93,
+            "errors": [],
+            "phases": [
+              {
+                "name": "idle",
+                "durationMs": 835.6000000000931,
+                "frames": 51,
+                "animatedFrames": 0,
+                "p95FrameMs": 16.700000000000273,
+                "maxFrameMs": 16.800000000000182,
+                "gapsOver25Ms": 0,
+                "gapsOver50Ms": 0,
+                "longTasks": [],
+                "maxRowsInDOM": 62,
+                "uncoveredFrames": 0,
+                "maxUncoveredPixels": 0,
+                "LayoutCount": 8,
+                "RecalcStyleCount": 59,
+                "LayoutDuration": 0.002446,
+                "ScriptDuration": 0.04584,
+                "TaskDuration": 0.186442
+              },
+              {
+                "name": "expand-collapse",
+                "durationMs": 2959.1999999997206,
+                "frames": 175,
+                "animatedFrames": 148,
+                "p95FrameMs": 16.800000000000182,
+                "maxFrameMs": 33.29999999999973,
+                "gapsOver25Ms": 3,
+                "gapsOver50Ms": 0,
+                "longTasks": [],
+                "maxRowsInDOM": 107,
+                "uncoveredFrames": 0,
+                "maxUncoveredPixels": 0,
+                "LayoutCount": 100,
+                "RecalcStyleCount": 296,
+                "LayoutDuration": 0.052623,
+                "ScriptDuration": 0.363647,
+                "TaskDuration": 1.278147
+              },
+              {
+                "name": "rapid-reverse",
+                "durationMs": 572,
+                "frames": 35,
+                "animatedFrames": 31,
+                "p95FrameMs": 16.700000000000728,
+                "maxFrameMs": 16.800000000000182,
+                "gapsOver25Ms": 0,
+                "gapsOver50Ms": 0,
+                "longTasks": [],
+                "maxRowsInDOM": 107,
+                "uncoveredFrames": 0,
+                "maxUncoveredPixels": 0,
+                "LayoutCount": 33,
+                "RecalcStyleCount": 72,
+                "LayoutDuration": 0.020822,
+                "ScriptDuration": 0.07783200000000001,
+                "TaskDuration": 0.27798299999999987
+              }
+            ]
+          },
+          {
+            "width": 1280,
+            "mode": "wrap-tail",
+            "liveRecords": 91,
+            "errors": [],
+            "phases": [
+              {
+                "name": "idle",
+                "durationMs": 824.5,
+                "frames": 50,
+                "animatedFrames": 0,
+                "p95FrameMs": 16.700000000000045,
+                "maxFrameMs": 16.799999999999955,
+                "gapsOver25Ms": 0,
+                "gapsOver50Ms": 0,
+                "longTasks": [],
+                "maxRowsInDOM": 22,
+                "uncoveredFrames": 0,
+                "maxUncoveredPixels": 0,
+                "LayoutCount": 8,
+                "RecalcStyleCount": 58,
+                "LayoutDuration": 0.0024,
+                "ScriptDuration": 0.03566,
+                "TaskDuration": 0.180799
+              },
+              {
+                "name": "expand-collapse",
+                "durationMs": 2880.5,
+                "frames": 173,
+                "animatedFrames": 147,
+                "p95FrameMs": 16.700000000000728,
+                "maxFrameMs": 16.800000000000182,
+                "gapsOver25Ms": 0,
+                "gapsOver50Ms": 0,
+                "longTasks": [],
+                "maxRowsInDOM": 54,
+                "uncoveredFrames": 0,
+                "maxUncoveredPixels": 0,
+                "LayoutCount": 109,
+                "RecalcStyleCount": 306,
+                "LayoutDuration": 0.034972,
+                "ScriptDuration": 0.28743700000000005,
+                "TaskDuration": 1.107896
+              },
+              {
+                "name": "rapid-reverse",
+                "durationMs": 567.6999999997206,
+                "frames": 32,
+                "animatedFrames": 28,
+                "p95FrameMs": 16.800000000000182,
+                "maxFrameMs": 33.30000000000018,
+                "gapsOver25Ms": 1,
+                "gapsOver50Ms": 0,
+                "longTasks": [],
+                "maxRowsInDOM": 55,
+                "uncoveredFrames": 0,
+                "maxUncoveredPixels": 0,
+                "LayoutCount": 31,
+                "RecalcStyleCount": 66,
+                "LayoutDuration": 0.013003,
+                "ScriptDuration": 0.06953399999999998,
+                "TaskDuration": 0.2506919999999999
+              }
+            ]
+          },
+          {
+            "width": 1280,
+            "mode": "wrap-middle",
+            "liveRecords": 91,
+            "errors": [],
+            "phases": [
+              {
+                "name": "idle",
+                "durationMs": 820.7999999998137,
+                "frames": 50,
+                "animatedFrames": 0,
+                "p95FrameMs": 16.800000000000182,
+                "maxFrameMs": 16.800000000000182,
+                "gapsOver25Ms": 0,
+                "gapsOver50Ms": 0,
+                "longTasks": [],
+                "maxRowsInDOM": 33,
+                "uncoveredFrames": 0,
+                "maxUncoveredPixels": 0,
+                "LayoutCount": 10,
+                "RecalcStyleCount": 50,
+                "LayoutDuration": 0.001585,
+                "ScriptDuration": 0.031233,
+                "TaskDuration": 0.185779
+              },
+              {
+                "name": "expand-collapse",
+                "durationMs": 2909.2999999998137,
+                "frames": 173,
+                "animatedFrames": 146,
+                "p95FrameMs": 16.800000000000182,
+                "maxFrameMs": 33.40000000000009,
+                "gapsOver25Ms": 2,
+                "gapsOver50Ms": 0,
+                "longTasks": [],
+                "maxRowsInDOM": 69,
+                "uncoveredFrames": 0,
+                "maxUncoveredPixels": 0,
+                "LayoutCount": 113,
+                "RecalcStyleCount": 288,
+                "LayoutDuration": 0.042532,
+                "ScriptDuration": 0.314288,
+                "TaskDuration": 1.165284
+              },
+              {
+                "name": "rapid-reverse",
+                "durationMs": 524.8000000002794,
+                "frames": 32,
+                "animatedFrames": 28,
+                "p95FrameMs": 16.700000000000728,
+                "maxFrameMs": 16.700000000000728,
+                "gapsOver25Ms": 0,
+                "gapsOver50Ms": 0,
+                "longTasks": [],
+                "maxRowsInDOM": 69,
+                "uncoveredFrames": 0,
+                "maxUncoveredPixels": 0,
+                "LayoutCount": 33,
+                "RecalcStyleCount": 67,
+                "LayoutDuration": 0.014574999999999998,
+                "ScriptDuration": 0.069106,
+                "TaskDuration": 0.23785900000000004
+              }
+            ]
+          },
+          {
+            "width": 390,
+            "mode": "nowrap-tail",
+            "liveRecords": 91,
+            "errors": [],
+            "phases": [
+              {
+                "name": "idle",
+                "durationMs": 823.1000000000931,
+                "frames": 50,
+                "animatedFrames": 0,
+                "p95FrameMs": 16.700000000000045,
+                "maxFrameMs": 16.799999999999955,
+                "gapsOver25Ms": 0,
+                "gapsOver50Ms": 0,
+                "longTasks": [],
+                "maxRowsInDOM": 58,
+                "uncoveredFrames": 0,
+                "maxUncoveredPixels": 0,
+                "LayoutCount": 9,
+                "RecalcStyleCount": 59,
+                "LayoutDuration": 0.002708,
+                "ScriptDuration": 0.041881999999999996,
+                "TaskDuration": 0.125463
+              },
+              {
+                "name": "expand-collapse",
+                "durationMs": 2877.4000000003725,
+                "frames": 173,
+                "animatedFrames": 147,
+                "p95FrameMs": 16.700000000000273,
+                "maxFrameMs": 16.800000000000182,
+                "gapsOver25Ms": 0,
+                "gapsOver50Ms": 0,
+                "longTasks": [],
+                "maxRowsInDOM": 89,
+                "uncoveredFrames": 0,
+                "maxUncoveredPixels": 0,
+                "LayoutCount": 99,
+                "RecalcStyleCount": 291,
+                "LayoutDuration": 0.034119,
+                "ScriptDuration": 0.227023,
+                "TaskDuration": 0.80757
+              },
+              {
+                "name": "rapid-reverse",
+                "durationMs": 562.1000000000931,
+                "frames": 32,
+                "animatedFrames": 29,
+                "p95FrameMs": 33.29999999999927,
+                "maxFrameMs": 33.30000000000018,
+                "gapsOver25Ms": 2,
+                "gapsOver50Ms": 0,
+                "longTasks": [],
+                "maxRowsInDOM": 94,
+                "uncoveredFrames": 0,
+                "maxUncoveredPixels": 0,
+                "LayoutCount": 26,
+                "RecalcStyleCount": 59,
+                "LayoutDuration": 0.029110999999999998,
+                "ScriptDuration": 0.08216099999999998,
+                "TaskDuration": 0.28295000000000003
+              }
+            ]
+          },
+          {
+            "width": 390,
+            "mode": "wrap-tail",
+            "liveRecords": 92,
+            "errors": [],
+            "phases": [
+              {
+                "name": "idle",
+                "durationMs": 822.5,
+                "frames": 50,
+                "animatedFrames": 0,
+                "p95FrameMs": 16.799999999999955,
+                "maxFrameMs": 16.799999999999955,
+                "gapsOver25Ms": 0,
+                "gapsOver50Ms": 0,
+                "longTasks": [],
+                "maxRowsInDOM": 10,
+                "uncoveredFrames": 0,
+                "maxUncoveredPixels": 0,
+                "LayoutCount": 8,
+                "RecalcStyleCount": 58,
+                "LayoutDuration": 0.002377,
+                "ScriptDuration": 0.034531,
+                "TaskDuration": 0.145521
+              },
+              {
+                "name": "expand-collapse",
+                "durationMs": 2912.600000000093,
+                "frames": 173,
+                "animatedFrames": 147,
+                "p95FrameMs": 16.799999999999727,
+                "maxFrameMs": 50.09999999999991,
+                "gapsOver25Ms": 1,
+                "gapsOver50Ms": 1,
+                "longTasks": [],
+                "maxRowsInDOM": 31,
+                "uncoveredFrames": 0,
+                "maxUncoveredPixels": 0,
+                "LayoutCount": 119,
+                "RecalcStyleCount": 315,
+                "LayoutDuration": 0.031212,
+                "ScriptDuration": 0.23674099999999998,
+                "TaskDuration": 0.759325
+              },
+              {
+                "name": "rapid-reverse",
+                "durationMs": 603.7000000001863,
+                "frames": 35,
+                "animatedFrames": 31,
+                "p95FrameMs": 33.30000000000018,
+                "maxFrameMs": 33.400000000000546,
+                "gapsOver25Ms": 2,
+                "gapsOver50Ms": 0,
+                "longTasks": [],
+                "maxRowsInDOM": 31,
+                "uncoveredFrames": 0,
+                "maxUncoveredPixels": 0,
+                "LayoutCount": 27,
+                "RecalcStyleCount": 63,
+                "LayoutDuration": 0.008280999999999997,
+                "ScriptDuration": 0.06028100000000003,
+                "TaskDuration": 0.24315700000000007
+              }
+            ]
+          },
+          {
+            "width": 390,
+            "mode": "wrap-middle",
+            "liveRecords": 92,
+            "errors": [],
+            "phases": [
+              {
+                "name": "idle",
+                "durationMs": 827.2999999998137,
+                "frames": 50,
+                "animatedFrames": 0,
+                "p95FrameMs": 16.800000000000182,
+                "maxFrameMs": 16.800000000000182,
+                "gapsOver25Ms": 0,
+                "gapsOver50Ms": 0,
+                "longTasks": [],
+                "maxRowsInDOM": 14,
+                "uncoveredFrames": 0,
+                "maxUncoveredPixels": 0,
+                "LayoutCount": 9,
+                "RecalcStyleCount": 50,
+                "LayoutDuration": 0.001273,
+                "ScriptDuration": 0.019676,
+                "TaskDuration": 0.09707400000000001
+              },
+              {
+                "name": "expand-collapse",
+                "durationMs": 2932.399999999907,
+                "frames": 174,
+                "animatedFrames": 148,
+                "p95FrameMs": 16.799999999999727,
+                "maxFrameMs": 33.40000000000009,
+                "gapsOver25Ms": 2,
+                "gapsOver50Ms": 0,
+                "longTasks": [],
+                "maxRowsInDOM": 41,
+                "uncoveredFrames": 0,
+                "maxUncoveredPixels": 0,
+                "LayoutCount": 118,
+                "RecalcStyleCount": 295,
+                "LayoutDuration": 0.039765999999999996,
+                "ScriptDuration": 0.251533,
+                "TaskDuration": 0.847558
+              },
+              {
+                "name": "rapid-reverse",
+                "durationMs": 549.1000000000931,
+                "frames": 33,
+                "animatedFrames": 30,
+                "p95FrameMs": 16.800000000000182,
+                "maxFrameMs": 16.800000000000182,
+                "gapsOver25Ms": 0,
+                "gapsOver50Ms": 0,
+                "longTasks": [],
+                "maxRowsInDOM": 41,
+                "uncoveredFrames": 0,
+                "maxUncoveredPixels": 0,
+                "LayoutCount": 26,
+                "RecalcStyleCount": 60,
+                "LayoutDuration": 0.008187,
+                "ScriptDuration": 0.048601000000000005,
+                "TaskDuration": 0.1564859999999999
+              }
+            ]
+          }
+        ]
+      },
+      "candidate": {
+        "browser": "148.0.7778.96",
+        "production": true,
+        "initialRecords": 10000,
+        "liveRecordsPerSecond": 20,
+        "cycles": 4,
+        "cpuThrottle": 1,
+        "tracing": false,
+        "note": "Headless Chromium, synthetic SSE. rAF gaps are main-thread diagnostics, not physical screen frame counts. Background effects are left at application defaults.",
+        "scenarios": [
+          {
+            "width": 1280,
+            "mode": "nowrap-tail",
+            "liveRecords": 96,
+            "errors": [],
+            "phases": [
+              {
+                "name": "idle",
+                "durationMs": 837.5,
+                "frames": 51,
+                "animatedFrames": 0,
+                "p95FrameMs": 16.799999999999955,
+                "maxFrameMs": 16.799999999999955,
+                "gapsOver25Ms": 0,
+                "gapsOver50Ms": 0,
+                "longTasks": [],
+                "maxRowsInDOM": 62,
+                "uncoveredFrames": 0,
+                "maxUncoveredPixels": 0,
+                "LayoutCount": 8,
+                "RecalcStyleCount": 59,
+                "LayoutDuration": 0.002306,
+                "ScriptDuration": 0.040912,
+                "TaskDuration": 0.16786099999999998
+              },
+              {
+                "name": "expand-collapse",
+                "durationMs": 3108.8000000002794,
+                "frames": 174,
+                "animatedFrames": 147,
+                "p95FrameMs": 16.799999999999727,
+                "maxFrameMs": 116.69999999999982,
+                "gapsOver25Ms": 5,
+                "gapsOver50Ms": 3,
+                "longTasks": [
+                  {
+                    "startTime": 3004.7999999998137,
+                    "duration": 113
+                  },
+                  {
+                    "startTime": 5094.100000000093,
+                    "duration": 67
+                  }
+                ],
+                "maxRowsInDOM": 107,
+                "uncoveredFrames": 0,
+                "maxUncoveredPixels": 0,
+                "LayoutCount": 104,
+                "RecalcStyleCount": 296,
+                "LayoutDuration": 0.074674,
+                "ScriptDuration": 0.49168300000000004,
+                "TaskDuration": 1.430919
+              },
+              {
+                "name": "rapid-reverse",
+                "durationMs": 567.2999999998137,
+                "frames": 34,
+                "animatedFrames": 31,
+                "p95FrameMs": 16.800000000000182,
+                "maxFrameMs": 16.800000000000182,
+                "gapsOver25Ms": 0,
+                "gapsOver50Ms": 0,
+                "longTasks": [],
+                "maxRowsInDOM": 101,
+                "uncoveredFrames": 0,
+                "maxUncoveredPixels": 0,
+                "LayoutCount": 20,
+                "RecalcStyleCount": 55,
+                "LayoutDuration": 0.008623999999999993,
+                "ScriptDuration": 0.052777000000000074,
+                "TaskDuration": 0.19161300000000003
+              }
+            ]
+          },
+          {
+            "width": 1280,
+            "mode": "wrap-tail",
+            "liveRecords": 92,
+            "errors": [],
+            "phases": [
+              {
+                "name": "idle",
+                "durationMs": 835,
+                "frames": 48,
+                "animatedFrames": 0,
+                "p95FrameMs": 16.799999999999955,
+                "maxFrameMs": 33.299999999999955,
+                "gapsOver25Ms": 2,
+                "gapsOver50Ms": 0,
+                "longTasks": [],
+                "maxRowsInDOM": 22,
+                "uncoveredFrames": 0,
+                "maxUncoveredPixels": 0,
+                "LayoutCount": 9,
+                "RecalcStyleCount": 57,
+                "LayoutDuration": 0.00295,
+                "ScriptDuration": 0.042619000000000004,
+                "TaskDuration": 0.26035600000000003
+              },
+              {
+                "name": "expand-collapse",
+                "durationMs": 2894.7999999998137,
+                "frames": 172,
+                "animatedFrames": 146,
+                "p95FrameMs": 16.700000000000273,
+                "maxFrameMs": 50.09999999999991,
+                "gapsOver25Ms": 1,
+                "gapsOver50Ms": 1,
+                "longTasks": [
+                  {
+                    "startTime": 3305.600000000093,
+                    "duration": 63
+                  }
+                ],
+                "maxRowsInDOM": 54,
+                "uncoveredFrames": 0,
+                "maxUncoveredPixels": 0,
+                "LayoutCount": 115,
+                "RecalcStyleCount": 307,
+                "LayoutDuration": 0.038935,
+                "ScriptDuration": 0.274403,
+                "TaskDuration": 1.032048
+              },
+              {
+                "name": "rapid-reverse",
+                "durationMs": 578.5,
+                "frames": 33,
+                "animatedFrames": 29,
+                "p95FrameMs": 16.700000000000728,
+                "maxFrameMs": 16.800000000000182,
+                "gapsOver25Ms": 0,
+                "gapsOver50Ms": 0,
+                "longTasks": [],
+                "maxRowsInDOM": 55,
+                "uncoveredFrames": 0,
+                "maxUncoveredPixels": 0,
+                "LayoutCount": 30,
+                "RecalcStyleCount": 66,
+                "LayoutDuration": 0.013975000000000001,
+                "ScriptDuration": 0.07846700000000001,
+                "TaskDuration": 0.25556599999999996
+              }
+            ]
+          },
+          {
+            "width": 1280,
+            "mode": "wrap-middle",
+            "liveRecords": 91,
+            "errors": [],
+            "phases": [
+              {
+                "name": "idle",
+                "durationMs": 828.8000000002794,
+                "frames": 50,
+                "animatedFrames": 0,
+                "p95FrameMs": 16.800000000000182,
+                "maxFrameMs": 16.800000000000182,
+                "gapsOver25Ms": 0,
+                "gapsOver50Ms": 0,
+                "longTasks": [],
+                "maxRowsInDOM": 33,
+                "uncoveredFrames": 0,
+                "maxUncoveredPixels": 0,
+                "LayoutCount": 9,
+                "RecalcStyleCount": 50,
+                "LayoutDuration": 0.001518,
+                "ScriptDuration": 0.029816000000000002,
+                "TaskDuration": 0.201599
+              },
+              {
+                "name": "expand-collapse",
+                "durationMs": 2875.0999999996275,
+                "frames": 173,
+                "animatedFrames": 147,
+                "p95FrameMs": 16.700000000000728,
+                "maxFrameMs": 16.800000000000182,
+                "gapsOver25Ms": 0,
+                "gapsOver50Ms": 0,
+                "longTasks": [],
+                "maxRowsInDOM": 69,
+                "uncoveredFrames": 0,
+                "maxUncoveredPixels": 0,
+                "LayoutCount": 117,
+                "RecalcStyleCount": 288,
+                "LayoutDuration": 0.045035,
+                "ScriptDuration": 0.252839,
+                "TaskDuration": 1.041811
+              },
+              {
+                "name": "rapid-reverse",
+                "durationMs": 541,
+                "frames": 33,
+                "animatedFrames": 29,
+                "p95FrameMs": 16.700000000000728,
+                "maxFrameMs": 16.700000000000728,
+                "gapsOver25Ms": 0,
+                "gapsOver50Ms": 0,
+                "longTasks": [],
+                "maxRowsInDOM": 69,
+                "uncoveredFrames": 0,
+                "maxUncoveredPixels": 0,
+                "LayoutCount": 23,
+                "RecalcStyleCount": 58,
+                "LayoutDuration": 0.011535000000000004,
+                "ScriptDuration": 0.04950399999999999,
+                "TaskDuration": 0.19787199999999983
+              }
+            ]
+          },
+          {
+            "width": 390,
+            "mode": "nowrap-tail",
+            "liveRecords": 91,
+            "errors": [],
+            "phases": [
+              {
+                "name": "idle",
+                "durationMs": 824.5,
+                "frames": 50,
+                "animatedFrames": 0,
+                "p95FrameMs": 16.700000000000045,
+                "maxFrameMs": 16.800000000000182,
+                "gapsOver25Ms": 0,
+                "gapsOver50Ms": 0,
+                "longTasks": [],
+                "maxRowsInDOM": 58,
+                "uncoveredFrames": 0,
+                "maxUncoveredPixels": 0,
+                "LayoutCount": 8,
+                "RecalcStyleCount": 58,
+                "LayoutDuration": 0.002341,
+                "ScriptDuration": 0.040877,
+                "TaskDuration": 0.131793
+              },
+              {
+                "name": "expand-collapse",
+                "durationMs": 2894.2000000001863,
+                "frames": 173,
+                "animatedFrames": 147,
+                "p95FrameMs": 16.700000000000728,
+                "maxFrameMs": 33.40000000000009,
+                "gapsOver25Ms": 1,
+                "gapsOver50Ms": 0,
+                "longTasks": [],
+                "maxRowsInDOM": 94,
+                "uncoveredFrames": 0,
+                "maxUncoveredPixels": 0,
+                "LayoutCount": 104,
+                "RecalcStyleCount": 291,
+                "LayoutDuration": 0.041831999999999994,
+                "ScriptDuration": 0.27054,
+                "TaskDuration": 0.858482
+              },
+              {
+                "name": "rapid-reverse",
+                "durationMs": 541.5,
+                "frames": 33,
+                "animatedFrames": 29,
+                "p95FrameMs": 16.800000000000182,
+                "maxFrameMs": 16.800000000000182,
+                "gapsOver25Ms": 0,
+                "gapsOver50Ms": 0,
+                "longTasks": [],
+                "maxRowsInDOM": 89,
+                "uncoveredFrames": 0,
+                "maxUncoveredPixels": 0,
+                "LayoutCount": 20,
+                "RecalcStyleCount": 56,
+                "LayoutDuration": 0.009169000000000004,
+                "ScriptDuration": 0.047302999999999984,
+                "TaskDuration": 0.16930999999999996
+              }
+            ]
+          },
+          {
+            "width": 390,
+            "mode": "wrap-tail",
+            "liveRecords": 90,
+            "errors": [],
+            "phases": [
+              {
+                "name": "idle",
+                "durationMs": 830.2000000001863,
+                "frames": 50,
+                "animatedFrames": 0,
+                "p95FrameMs": 16.700000000000045,
+                "maxFrameMs": 16.799999999999955,
+                "gapsOver25Ms": 0,
+                "gapsOver50Ms": 0,
+                "longTasks": [],
+                "maxRowsInDOM": 10,
+                "uncoveredFrames": 0,
+                "maxUncoveredPixels": 0,
+                "LayoutCount": 8,
+                "RecalcStyleCount": 58,
+                "LayoutDuration": 0.002086,
+                "ScriptDuration": 0.02804,
+                "TaskDuration": 0.133827
+              },
+              {
+                "name": "expand-collapse",
+                "durationMs": 2844.899999999907,
+                "frames": 171,
+                "animatedFrames": 145,
+                "p95FrameMs": 16.799999999999727,
+                "maxFrameMs": 16.800000000000182,
+                "gapsOver25Ms": 0,
+                "gapsOver50Ms": 0,
+                "longTasks": [],
+                "maxRowsInDOM": 31,
+                "uncoveredFrames": 0,
+                "maxUncoveredPixels": 0,
+                "LayoutCount": 123,
+                "RecalcStyleCount": 316,
+                "LayoutDuration": 0.029724999999999998,
+                "ScriptDuration": 0.20816199999999999,
+                "TaskDuration": 0.66673
+              },
+              {
+                "name": "rapid-reverse",
+                "durationMs": 522,
+                "frames": 31,
+                "animatedFrames": 27,
+                "p95FrameMs": 16.800000000000182,
+                "maxFrameMs": 33.29999999999927,
+                "gapsOver25Ms": 1,
+                "gapsOver50Ms": 0,
+                "longTasks": [],
+                "maxRowsInDOM": 30,
+                "uncoveredFrames": 0,
+                "maxUncoveredPixels": 0,
+                "LayoutCount": 34,
+                "RecalcStyleCount": 67,
+                "LayoutDuration": 0.013211,
+                "ScriptDuration": 0.07031300000000001,
+                "TaskDuration": 0.20611100000000004
+              }
+            ]
+          },
+          {
+            "width": 390,
+            "mode": "wrap-middle",
+            "liveRecords": 91,
+            "errors": [],
+            "phases": [
+              {
+                "name": "idle",
+                "durationMs": 824.6999999997206,
+                "frames": 49,
+                "animatedFrames": 0,
+                "p95FrameMs": 16.799999999999955,
+                "maxFrameMs": 33.299999999999955,
+                "gapsOver25Ms": 1,
+                "gapsOver50Ms": 0,
+                "longTasks": [],
+                "maxRowsInDOM": 14,
+                "uncoveredFrames": 0,
+                "maxUncoveredPixels": 0,
+                "LayoutCount": 9,
+                "RecalcStyleCount": 49,
+                "LayoutDuration": 0.001282,
+                "ScriptDuration": 0.038341,
+                "TaskDuration": 0.115304
+              },
+              {
+                "name": "expand-collapse",
+                "durationMs": 2895.600000000093,
+                "frames": 173,
+                "animatedFrames": 147,
+                "p95FrameMs": 16.700000000000728,
+                "maxFrameMs": 33.30000000000018,
+                "gapsOver25Ms": 1,
+                "gapsOver50Ms": 0,
+                "longTasks": [],
+                "maxRowsInDOM": 41,
+                "uncoveredFrames": 0,
+                "maxUncoveredPixels": 0,
+                "LayoutCount": 124,
+                "RecalcStyleCount": 294,
+                "LayoutDuration": 0.035977,
+                "ScriptDuration": 0.23648199999999997,
+                "TaskDuration": 0.72681
+              },
+              {
+                "name": "rapid-reverse",
+                "durationMs": 545.2999999998137,
+                "frames": 33,
+                "animatedFrames": 30,
+                "p95FrameMs": 16.700000000000728,
+                "maxFrameMs": 16.800000000000182,
+                "gapsOver25Ms": 0,
+                "gapsOver50Ms": 0,
+                "longTasks": [],
+                "maxRowsInDOM": 41,
+                "uncoveredFrames": 0,
+                "maxUncoveredPixels": 0,
+                "LayoutCount": 24,
+                "RecalcStyleCount": 56,
+                "LayoutDuration": 0.007845999999999999,
+                "ScriptDuration": 0.051404000000000005,
+                "TaskDuration": 0.13860399999999995
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "desktopRepeats": [
+      {
+        "sequence": 2,
+        "baseline": {
+          "browser": "148.0.7778.96",
+          "production": true,
+          "initialRecords": 10000,
+          "liveRecordsPerSecond": 20,
+          "cycles": 4,
+          "cpuThrottle": 1,
+          "tracing": false,
+          "note": "Headless Chromium, synthetic SSE. rAF gaps are main-thread diagnostics, not physical screen frame counts. Background effects are left at application defaults.",
+          "scenarios": [
+            {
+              "width": 1280,
+              "mode": "nowrap-tail",
+              "liveRecords": 94,
+              "errors": [],
+              "phases": [
+                {
+                  "name": "idle",
+                  "durationMs": 823.3999999999069,
+                  "frames": 48,
+                  "animatedFrames": 0,
+                  "p95FrameMs": 16.799999999999727,
+                  "maxFrameMs": 33.40000000000009,
+                  "gapsOver25Ms": 2,
+                  "gapsOver50Ms": 0,
+                  "longTasks": [
+                    {
+                      "startTime": 1929.1000000000931,
+                      "duration": 55
+                    }
+                  ],
+                  "maxRowsInDOM": 62,
+                  "uncoveredFrames": 0,
+                  "maxUncoveredPixels": 0,
+                  "LayoutCount": 8,
+                  "RecalcStyleCount": 56,
+                  "LayoutDuration": 0.002585,
+                  "ScriptDuration": 0.093999,
+                  "TaskDuration": 0.265546
+                },
+                {
+                  "name": "expand-collapse",
+                  "durationMs": 3041.5,
+                  "frames": 176,
+                  "animatedFrames": 149,
+                  "p95FrameMs": 16.800000000000182,
+                  "maxFrameMs": 50.100000000000364,
+                  "gapsOver25Ms": 6,
+                  "gapsOver50Ms": 1,
+                  "longTasks": [],
+                  "maxRowsInDOM": 107,
+                  "uncoveredFrames": 0,
+                  "maxUncoveredPixels": 0,
+                  "LayoutCount": 101,
+                  "RecalcStyleCount": 297,
+                  "LayoutDuration": 0.059952,
+                  "ScriptDuration": 0.35466,
+                  "TaskDuration": 1.297675
+                },
+                {
+                  "name": "rapid-reverse",
+                  "durationMs": 526.5,
+                  "frames": 30,
+                  "animatedFrames": 27,
+                  "p95FrameMs": 16.700000000000728,
+                  "maxFrameMs": 16.800000000000182,
+                  "gapsOver25Ms": 0,
+                  "gapsOver50Ms": 0,
+                  "longTasks": [],
+                  "maxRowsInDOM": 103,
+                  "uncoveredFrames": 0,
+                  "maxUncoveredPixels": 0,
+                  "LayoutCount": 19,
+                  "RecalcStyleCount": 50,
+                  "LayoutDuration": 0.008193000000000006,
+                  "ScriptDuration": 0.051261,
+                  "TaskDuration": 0.1943300000000001
+                }
+              ]
+            },
+            {
+              "width": 1280,
+              "mode": "wrap-tail",
+              "liveRecords": 91,
+              "errors": [],
+              "phases": [
+                {
+                  "name": "idle",
+                  "durationMs": 838.8999999999069,
+                  "frames": 51,
+                  "animatedFrames": 0,
+                  "p95FrameMs": 16.799999999999955,
+                  "maxFrameMs": 16.800000000000182,
+                  "gapsOver25Ms": 0,
+                  "gapsOver50Ms": 0,
+                  "longTasks": [],
+                  "maxRowsInDOM": 22,
+                  "uncoveredFrames": 0,
+                  "maxUncoveredPixels": 0,
+                  "LayoutCount": 8,
+                  "RecalcStyleCount": 59,
+                  "LayoutDuration": 0.002474,
+                  "ScriptDuration": 0.033998,
+                  "TaskDuration": 0.170719
+                },
+                {
+                  "name": "expand-collapse",
+                  "durationMs": 2876.2999999998137,
+                  "frames": 173,
+                  "animatedFrames": 147,
+                  "p95FrameMs": 16.700000000000728,
+                  "maxFrameMs": 16.800000000000182,
+                  "gapsOver25Ms": 0,
+                  "gapsOver50Ms": 0,
+                  "longTasks": [],
+                  "maxRowsInDOM": 54,
+                  "uncoveredFrames": 0,
+                  "maxUncoveredPixels": 0,
+                  "LayoutCount": 110,
+                  "RecalcStyleCount": 307,
+                  "LayoutDuration": 0.037032,
+                  "ScriptDuration": 0.26509099999999997,
+                  "TaskDuration": 1.044415
+                },
+                {
+                  "name": "rapid-reverse",
+                  "durationMs": 538.2000000001863,
+                  "frames": 32,
+                  "animatedFrames": 28,
+                  "p95FrameMs": 16.800000000000182,
+                  "maxFrameMs": 33.20000000000073,
+                  "gapsOver25Ms": 1,
+                  "gapsOver50Ms": 0,
+                  "longTasks": [],
+                  "maxRowsInDOM": 54,
+                  "uncoveredFrames": 0,
+                  "maxUncoveredPixels": 0,
+                  "LayoutCount": 33,
+                  "RecalcStyleCount": 68,
+                  "LayoutDuration": 0.022678999999999998,
+                  "ScriptDuration": 0.110906,
+                  "TaskDuration": 0.339102
+                }
+              ]
+            }
+          ]
+        },
+        "candidate": {
+          "browser": "148.0.7778.96",
+          "production": true,
+          "initialRecords": 10000,
+          "liveRecordsPerSecond": 20,
+          "cycles": 4,
+          "cpuThrottle": 1,
+          "tracing": false,
+          "note": "Headless Chromium, synthetic SSE. rAF gaps are main-thread diagnostics, not physical screen frame counts. Background effects are left at application defaults.",
+          "scenarios": [
+            {
+              "width": 1280,
+              "mode": "nowrap-tail",
+              "liveRecords": 93,
+              "errors": [],
+              "phases": [
+                {
+                  "name": "idle",
+                  "durationMs": 822.7999999998137,
+                  "frames": 50,
+                  "animatedFrames": 0,
+                  "p95FrameMs": 16.700000000000045,
+                  "maxFrameMs": 16.799999999999955,
+                  "gapsOver25Ms": 0,
+                  "gapsOver50Ms": 0,
+                  "longTasks": [],
+                  "maxRowsInDOM": 62,
+                  "uncoveredFrames": 0,
+                  "maxUncoveredPixels": 0,
+                  "LayoutCount": 8,
+                  "RecalcStyleCount": 58,
+                  "LayoutDuration": 0.002315,
+                  "ScriptDuration": 0.047460999999999996,
+                  "TaskDuration": 0.239575
+                },
+                {
+                  "name": "expand-collapse",
+                  "durationMs": 2975.1999999997206,
+                  "frames": 175,
+                  "animatedFrames": 148,
+                  "p95FrameMs": 16.799999999999727,
+                  "maxFrameMs": 33.5,
+                  "gapsOver25Ms": 4,
+                  "gapsOver50Ms": 0,
+                  "longTasks": [],
+                  "maxRowsInDOM": 107,
+                  "uncoveredFrames": 0,
+                  "maxUncoveredPixels": 0,
+                  "LayoutCount": 104,
+                  "RecalcStyleCount": 291,
+                  "LayoutDuration": 0.056955000000000006,
+                  "ScriptDuration": 0.324083,
+                  "TaskDuration": 1.166036
+                },
+                {
+                  "name": "rapid-reverse",
+                  "durationMs": 566.5,
+                  "frames": 32,
+                  "animatedFrames": 29,
+                  "p95FrameMs": 16.800000000000182,
+                  "maxFrameMs": 49.899999999999636,
+                  "gapsOver25Ms": 1,
+                  "gapsOver50Ms": 0,
+                  "longTasks": [],
+                  "maxRowsInDOM": 107,
+                  "uncoveredFrames": 0,
+                  "maxUncoveredPixels": 0,
+                  "LayoutCount": 19,
+                  "RecalcStyleCount": 52,
+                  "LayoutDuration": 0.01658699999999999,
+                  "ScriptDuration": 0.06630199999999997,
+                  "TaskDuration": 0.28927599999999987
+                }
+              ]
+            },
+            {
+              "width": 1280,
+              "mode": "wrap-tail",
+              "liveRecords": 92,
+              "errors": [],
+              "phases": [
+                {
+                  "name": "idle",
+                  "durationMs": 838.3000000002794,
+                  "frames": 51,
+                  "animatedFrames": 0,
+                  "p95FrameMs": 16.799999999999955,
+                  "maxFrameMs": 16.799999999999955,
+                  "gapsOver25Ms": 0,
+                  "gapsOver50Ms": 0,
+                  "longTasks": [],
+                  "maxRowsInDOM": 22,
+                  "uncoveredFrames": 0,
+                  "maxUncoveredPixels": 0,
+                  "LayoutCount": 8,
+                  "RecalcStyleCount": 59,
+                  "LayoutDuration": 0.00251,
+                  "ScriptDuration": 0.043022,
+                  "TaskDuration": 0.188002
+                },
+                {
+                  "name": "expand-collapse",
+                  "durationMs": 2891.6999999997206,
+                  "frames": 174,
+                  "animatedFrames": 147,
+                  "p95FrameMs": 16.799999999999727,
+                  "maxFrameMs": 16.800000000000182,
+                  "gapsOver25Ms": 0,
+                  "gapsOver50Ms": 0,
+                  "longTasks": [],
+                  "maxRowsInDOM": 55,
+                  "uncoveredFrames": 0,
+                  "maxUncoveredPixels": 0,
+                  "LayoutCount": 111,
+                  "RecalcStyleCount": 301,
+                  "LayoutDuration": 0.040103,
+                  "ScriptDuration": 0.259626,
+                  "TaskDuration": 1.015023
+                },
+                {
+                  "name": "rapid-reverse",
+                  "durationMs": 568.6999999997206,
+                  "frames": 34,
+                  "animatedFrames": 30,
+                  "p95FrameMs": 16.800000000000182,
+                  "maxFrameMs": 33.400000000000546,
+                  "gapsOver25Ms": 1,
+                  "gapsOver50Ms": 0,
+                  "longTasks": [],
+                  "maxRowsInDOM": 54,
+                  "uncoveredFrames": 0,
+                  "maxUncoveredPixels": 0,
+                  "LayoutCount": 23,
+                  "RecalcStyleCount": 59,
+                  "LayoutDuration": 0.008421000000000005,
+                  "ScriptDuration": 0.07448899999999997,
+                  "TaskDuration": 0.22577599999999998
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "sequence": 3,
+        "baseline": {
+          "browser": "148.0.7778.96",
+          "production": true,
+          "initialRecords": 10000,
+          "liveRecordsPerSecond": 20,
+          "cycles": 4,
+          "cpuThrottle": 1,
+          "tracing": false,
+          "note": "Headless Chromium, synthetic SSE. rAF gaps are main-thread diagnostics, not physical screen frame counts. Background effects are left at application defaults.",
+          "scenarios": [
+            {
+              "width": 1280,
+              "mode": "nowrap-tail",
+              "liveRecords": 92,
+              "errors": [],
+              "phases": [
+                {
+                  "name": "idle",
+                  "durationMs": 837.2000000001863,
+                  "frames": 51,
+                  "animatedFrames": 0,
+                  "p95FrameMs": 16.700000000000045,
+                  "maxFrameMs": 16.799999999999955,
+                  "gapsOver25Ms": 0,
+                  "gapsOver50Ms": 0,
+                  "longTasks": [],
+                  "maxRowsInDOM": 62,
+                  "uncoveredFrames": 0,
+                  "maxUncoveredPixels": 0,
+                  "LayoutCount": 9,
+                  "RecalcStyleCount": 60,
+                  "LayoutDuration": 0.002452,
+                  "ScriptDuration": 0.056337,
+                  "TaskDuration": 0.21690399999999999
+                },
+                {
+                  "name": "expand-collapse",
+                  "durationMs": 2990.399999999907,
+                  "frames": 175,
+                  "animatedFrames": 147,
+                  "p95FrameMs": 16.800000000000182,
+                  "maxFrameMs": 33.40000000000009,
+                  "gapsOver25Ms": 5,
+                  "gapsOver50Ms": 0,
+                  "longTasks": [],
+                  "maxRowsInDOM": 103,
+                  "uncoveredFrames": 0,
+                  "maxUncoveredPixels": 0,
+                  "LayoutCount": 100,
+                  "RecalcStyleCount": 292,
+                  "LayoutDuration": 0.054765999999999995,
+                  "ScriptDuration": 0.373286,
+                  "TaskDuration": 1.3098109999999998
+                },
+                {
+                  "name": "rapid-reverse",
+                  "durationMs": 502.59999999962747,
+                  "frames": 30,
+                  "animatedFrames": 28,
+                  "p95FrameMs": 16.800000000000182,
+                  "maxFrameMs": 16.800000000000182,
+                  "gapsOver25Ms": 0,
+                  "gapsOver50Ms": 0,
+                  "longTasks": [],
+                  "maxRowsInDOM": 107,
+                  "uncoveredFrames": 0,
+                  "maxUncoveredPixels": 0,
+                  "LayoutCount": 26,
+                  "RecalcStyleCount": 59,
+                  "LayoutDuration": 0.014724000000000008,
+                  "ScriptDuration": 0.064689,
+                  "TaskDuration": 0.21779499999999996
+                }
+              ]
+            },
+            {
+              "width": 1280,
+              "mode": "wrap-tail",
+              "liveRecords": 92,
+              "errors": [],
+              "phases": [
+                {
+                  "name": "idle",
+                  "durationMs": 829.5,
+                  "frames": 48,
+                  "animatedFrames": 0,
+                  "p95FrameMs": 16.700000000000045,
+                  "maxFrameMs": 50,
+                  "gapsOver25Ms": 1,
+                  "gapsOver50Ms": 0,
+                  "longTasks": [],
+                  "maxRowsInDOM": 22,
+                  "uncoveredFrames": 0,
+                  "maxUncoveredPixels": 0,
+                  "LayoutCount": 9,
+                  "RecalcStyleCount": 57,
+                  "LayoutDuration": 0.002677,
+                  "ScriptDuration": 0.048988000000000004,
+                  "TaskDuration": 0.20909000000000003
+                },
+                {
+                  "name": "expand-collapse",
+                  "durationMs": 2925,
+                  "frames": 175,
+                  "animatedFrames": 148,
+                  "p95FrameMs": 16.799999999999727,
+                  "maxFrameMs": 33.30000000000018,
+                  "gapsOver25Ms": 1,
+                  "gapsOver50Ms": 0,
+                  "longTasks": [],
+                  "maxRowsInDOM": 54,
+                  "uncoveredFrames": 0,
+                  "maxUncoveredPixels": 0,
+                  "LayoutCount": 110,
+                  "RecalcStyleCount": 309,
+                  "LayoutDuration": 0.034547,
+                  "ScriptDuration": 0.27188500000000004,
+                  "TaskDuration": 1.051047
+                },
+                {
+                  "name": "rapid-reverse",
+                  "durationMs": 535.6999999997206,
+                  "frames": 32,
+                  "animatedFrames": 29,
+                  "p95FrameMs": 16.700000000000728,
+                  "maxFrameMs": 16.700000000000728,
+                  "gapsOver25Ms": 0,
+                  "gapsOver50Ms": 0,
+                  "longTasks": [],
+                  "maxRowsInDOM": 54,
+                  "uncoveredFrames": 0,
+                  "maxUncoveredPixels": 0,
+                  "LayoutCount": 23,
+                  "RecalcStyleCount": 56,
+                  "LayoutDuration": 0.009463,
+                  "ScriptDuration": 0.06469699999999995,
+                  "TaskDuration": 0.2146380000000001
+                }
+              ]
+            }
+          ]
+        },
+        "candidate": {
+          "browser": "148.0.7778.96",
+          "production": true,
+          "initialRecords": 10000,
+          "liveRecordsPerSecond": 20,
+          "cycles": 4,
+          "cpuThrottle": 1,
+          "tracing": false,
+          "note": "Headless Chromium, synthetic SSE. rAF gaps are main-thread diagnostics, not physical screen frame counts. Background effects are left at application defaults.",
+          "scenarios": [
+            {
+              "width": 1280,
+              "mode": "nowrap-tail",
+              "liveRecords": 93,
+              "errors": [],
+              "phases": [
+                {
+                  "name": "idle",
+                  "durationMs": 824.6000000000931,
+                  "frames": 50,
+                  "animatedFrames": 0,
+                  "p95FrameMs": 16.700000000000045,
+                  "maxFrameMs": 16.799999999999955,
+                  "gapsOver25Ms": 0,
+                  "gapsOver50Ms": 0,
+                  "longTasks": [],
+                  "maxRowsInDOM": 62,
+                  "uncoveredFrames": 0,
+                  "maxUncoveredPixels": 0,
+                  "LayoutCount": 9,
+                  "RecalcStyleCount": 59,
+                  "LayoutDuration": 0.00283,
+                  "ScriptDuration": 0.048256,
+                  "TaskDuration": 0.21952500000000003
+                },
+                {
+                  "name": "expand-collapse",
+                  "durationMs": 2996.3000000002794,
+                  "frames": 177,
+                  "animatedFrames": 150,
+                  "p95FrameMs": 16.799999999999727,
+                  "maxFrameMs": 50,
+                  "gapsOver25Ms": 2,
+                  "gapsOver50Ms": 0,
+                  "longTasks": [],
+                  "maxRowsInDOM": 107,
+                  "uncoveredFrames": 0,
+                  "maxUncoveredPixels": 0,
+                  "LayoutCount": 105,
+                  "RecalcStyleCount": 299,
+                  "LayoutDuration": 0.059057,
+                  "ScriptDuration": 0.341333,
+                  "TaskDuration": 1.1960220000000001
+                },
+                {
+                  "name": "rapid-reverse",
+                  "durationMs": 562.6000000000931,
+                  "frames": 34,
+                  "animatedFrames": 31,
+                  "p95FrameMs": 16.800000000000182,
+                  "maxFrameMs": 16.800000000000182,
+                  "gapsOver25Ms": 0,
+                  "gapsOver50Ms": 0,
+                  "longTasks": [],
+                  "maxRowsInDOM": 107,
+                  "uncoveredFrames": 0,
+                  "maxUncoveredPixels": 0,
+                  "LayoutCount": 20,
+                  "RecalcStyleCount": 54,
+                  "LayoutDuration": 0.009106000000000003,
+                  "ScriptDuration": 0.06046299999999999,
+                  "TaskDuration": 0.20684400000000003
+                }
+              ]
+            },
+            {
+              "width": 1280,
+              "mode": "wrap-tail",
+              "liveRecords": 91,
+              "errors": [],
+              "phases": [
+                {
+                  "name": "idle",
+                  "durationMs": 823.3999999999069,
+                  "frames": 50,
+                  "animatedFrames": 0,
+                  "p95FrameMs": 16.800000000000182,
+                  "maxFrameMs": 16.800000000000182,
+                  "gapsOver25Ms": 0,
+                  "gapsOver50Ms": 0,
+                  "longTasks": [],
+                  "maxRowsInDOM": 22,
+                  "uncoveredFrames": 0,
+                  "maxUncoveredPixels": 0,
+                  "LayoutCount": 9,
+                  "RecalcStyleCount": 59,
+                  "LayoutDuration": 0.002419,
+                  "ScriptDuration": 0.035455,
+                  "TaskDuration": 0.17304
+                },
+                {
+                  "name": "expand-collapse",
+                  "durationMs": 2886.2999999998137,
+                  "frames": 174,
+                  "animatedFrames": 147,
+                  "p95FrameMs": 16.700000000000728,
+                  "maxFrameMs": 16.800000000000182,
+                  "gapsOver25Ms": 0,
+                  "gapsOver50Ms": 0,
+                  "longTasks": [],
+                  "maxRowsInDOM": 54,
+                  "uncoveredFrames": 0,
+                  "maxUncoveredPixels": 0,
+                  "LayoutCount": 114,
+                  "RecalcStyleCount": 305,
+                  "LayoutDuration": 0.046148,
+                  "ScriptDuration": 0.288323,
+                  "TaskDuration": 1.092603
+                },
+                {
+                  "name": "rapid-reverse",
+                  "durationMs": 570.8000000002794,
+                  "frames": 35,
+                  "animatedFrames": 31,
+                  "p95FrameMs": 16.800000000000182,
+                  "maxFrameMs": 16.800000000000182,
+                  "gapsOver25Ms": 0,
+                  "gapsOver50Ms": 0,
+                  "longTasks": [],
+                  "maxRowsInDOM": 53,
+                  "uncoveredFrames": 0,
+                  "maxUncoveredPixels": 0,
+                  "LayoutCount": 41,
+                  "RecalcStyleCount": 81,
+                  "LayoutDuration": 0.020918000000000006,
+                  "ScriptDuration": 0.08765699999999998,
+                  "TaskDuration": 0.28864899999999993
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ],
+    "fullRunAggregate": {
+      "baseline": {
+        "allPhases": {
+          "durationMs": 25804.600000000093,
+          "frames": 1541,
+          "animatedFrames": 1060,
+          "gapsOver25Ms": 13,
+          "gapsOver50Ms": 1,
+          "LayoutCount": 886,
+          "RecalcStyleCount": 2512,
+          "LayoutDuration": 0.341992,
+          "ScriptDuration": 2.297006,
+          "TaskDuration": 8.335984999999999,
+          "uncoveredFrames": 0,
+          "maxFrameMs": 50.09999999999991,
+          "maxRowsInDOM": 107,
+          "maxUncoveredPixels": 0,
+          "longTasks": 0
+        },
+        "byPhase": {
+          "idle": {
+            "durationMs": 4953.799999999814,
+            "frames": 301,
+            "animatedFrames": 0,
+            "gapsOver25Ms": 0,
+            "gapsOver50Ms": 0,
+            "LayoutCount": 52,
+            "RecalcStyleCount": 334,
+            "LayoutDuration": 0.012789,
+            "ScriptDuration": 0.20882199999999998,
+            "TaskDuration": 0.921078,
+            "uncoveredFrames": 0,
+            "maxFrameMs": 16.800000000000182,
+            "maxRowsInDOM": 62,
+            "maxUncoveredPixels": 0,
+            "longTasks": 0
+          },
+          "expand-collapse": {
+            "durationMs": 17471.399999999907,
+            "frames": 1041,
+            "animatedFrames": 883,
+            "gapsOver25Ms": 8,
+            "gapsOver50Ms": 1,
+            "LayoutCount": 658,
+            "RecalcStyleCount": 1791,
+            "LayoutDuration": 0.235224,
+            "ScriptDuration": 1.680669,
+            "TaskDuration": 5.96578,
+            "uncoveredFrames": 0,
+            "maxFrameMs": 50.09999999999991,
+            "maxRowsInDOM": 107,
+            "maxUncoveredPixels": 0,
+            "longTasks": 0
+          },
+          "rapid-reverse": {
+            "durationMs": 3379.4000000003725,
+            "frames": 199,
+            "animatedFrames": 177,
+            "gapsOver25Ms": 5,
+            "gapsOver50Ms": 0,
+            "LayoutCount": 176,
+            "RecalcStyleCount": 387,
+            "LayoutDuration": 0.093979,
+            "ScriptDuration": 0.407515,
+            "TaskDuration": 1.4491269999999998,
+            "uncoveredFrames": 0,
+            "maxFrameMs": 33.400000000000546,
+            "maxRowsInDOM": 107,
+            "maxUncoveredPixels": 0,
+            "longTasks": 0
+          }
+        }
+      },
+      "candidate": {
+        "allPhases": {
+          "durationMs": 25789.69999999972,
+          "frames": 1531,
+          "animatedFrames": 1054,
+          "gapsOver25Ms": 12,
+          "gapsOver50Ms": 4,
+          "LayoutCount": 889,
+          "RecalcStyleCount": 2481,
+          "LayoutDuration": 0.343021,
+          "ScriptDuration": 2.304482,
+          "TaskDuration": 7.926616,
+          "uncoveredFrames": 0,
+          "maxFrameMs": 116.69999999999982,
+          "maxRowsInDOM": 107,
+          "maxUncoveredPixels": 0,
+          "longTasks": 3
+        },
+        "byPhase": {
+          "idle": {
+            "durationMs": 4980.700000000186,
+            "frames": 298,
+            "animatedFrames": 0,
+            "gapsOver25Ms": 3,
+            "gapsOver50Ms": 0,
+            "LayoutCount": 51,
+            "RecalcStyleCount": 331,
+            "LayoutDuration": 0.012483000000000001,
+            "ScriptDuration": 0.220605,
+            "TaskDuration": 1.01074,
+            "uncoveredFrames": 0,
+            "maxFrameMs": 33.299999999999955,
+            "maxRowsInDOM": 62,
+            "maxUncoveredPixels": 0,
+            "longTasks": 0
+          },
+          "expand-collapse": {
+            "durationMs": 17513.399999999907,
+            "frames": 1036,
+            "animatedFrames": 879,
+            "gapsOver25Ms": 8,
+            "gapsOver50Ms": 4,
+            "LayoutCount": 687,
+            "RecalcStyleCount": 1792,
+            "LayoutDuration": 0.26617799999999997,
+            "ScriptDuration": 1.734109,
+            "TaskDuration": 5.7568,
+            "uncoveredFrames": 0,
+            "maxFrameMs": 116.69999999999982,
+            "maxRowsInDOM": 107,
+            "maxUncoveredPixels": 0,
+            "longTasks": 3
+          },
+          "rapid-reverse": {
+            "durationMs": 3295.5999999996275,
+            "frames": 197,
+            "animatedFrames": 175,
+            "gapsOver25Ms": 1,
+            "gapsOver50Ms": 0,
+            "LayoutCount": 151,
+            "RecalcStyleCount": 358,
+            "LayoutDuration": 0.06436,
+            "ScriptDuration": 0.3497680000000001,
+            "TaskDuration": 1.1590759999999998,
+            "uncoveredFrames": 0,
+            "maxFrameMs": 33.29999999999927,
+            "maxRowsInDOM": 101,
+            "maxUncoveredPixels": 0,
+            "longTasks": 0
+          }
+        }
+      }
+    },
+    "desktopThreeRunStatistics": {
+      "baseline": {
+        "nowrap-tail": {
+          "idle": {
+            "p95FrameMs": {
+              "median": 16.700000000000273,
+              "min": 16.700000000000045,
+              "max": 16.799999999999727,
+              "samples": [
+                16.700000000000273,
+                16.799999999999727,
+                16.700000000000045
+              ]
+            },
+            "maxFrameMs": {
+              "median": 16.800000000000182,
+              "min": 16.799999999999955,
+              "max": 33.40000000000009,
+              "samples": [
+                16.800000000000182,
+                33.40000000000009,
+                16.799999999999955
+              ]
+            },
+            "gapsOver25Ms": {
+              "median": 0,
+              "min": 0,
+              "max": 2,
+              "samples": [
+                0,
+                2,
+                0
+              ]
+            },
+            "gapsOver50Ms": {
+              "median": 0,
+              "min": 0,
+              "max": 0,
+              "samples": [
+                0,
+                0,
+                0
+              ]
+            },
+            "TaskDuration": {
+              "median": 0.21690399999999999,
+              "min": 0.186442,
+              "max": 0.265546,
+              "samples": [
+                0.186442,
+                0.265546,
+                0.21690399999999999
+              ]
+            },
+            "LayoutDuration": {
+              "median": 0.002452,
+              "min": 0.002446,
+              "max": 0.002585,
+              "samples": [
+                0.002446,
+                0.002585,
+                0.002452
+              ]
+            },
+            "ScriptDuration": {
+              "median": 0.056337,
+              "min": 0.04584,
+              "max": 0.093999,
+              "samples": [
+                0.04584,
+                0.093999,
+                0.056337
+              ]
+            },
+            "LayoutCount": {
+              "median": 8,
+              "min": 8,
+              "max": 9,
+              "samples": [
+                8,
+                8,
+                9
+              ]
+            },
+            "durationMs": {
+              "median": 835.6000000000931,
+              "min": 823.3999999999069,
+              "max": 837.2000000001863,
+              "samples": [
+                835.6000000000931,
+                823.3999999999069,
+                837.2000000001863
+              ]
+            },
+            "longTasks": {
+              "median": 0,
+              "min": 0,
+              "max": 1,
+              "samples": [
+                0,
+                1,
+                0
+              ]
+            }
+          },
+          "expand-collapse": {
+            "p95FrameMs": {
+              "median": 16.800000000000182,
+              "min": 16.800000000000182,
+              "max": 16.800000000000182,
+              "samples": [
+                16.800000000000182,
+                16.800000000000182,
+                16.800000000000182
+              ]
+            },
+            "maxFrameMs": {
+              "median": 33.40000000000009,
+              "min": 33.29999999999973,
+              "max": 50.100000000000364,
+              "samples": [
+                33.29999999999973,
+                50.100000000000364,
+                33.40000000000009
+              ]
+            },
+            "gapsOver25Ms": {
+              "median": 5,
+              "min": 3,
+              "max": 6,
+              "samples": [
+                3,
+                6,
+                5
+              ]
+            },
+            "gapsOver50Ms": {
+              "median": 0,
+              "min": 0,
+              "max": 1,
+              "samples": [
+                0,
+                1,
+                0
+              ]
+            },
+            "TaskDuration": {
+              "median": 1.297675,
+              "min": 1.278147,
+              "max": 1.3098109999999998,
+              "samples": [
+                1.278147,
+                1.297675,
+                1.3098109999999998
+              ]
+            },
+            "LayoutDuration": {
+              "median": 0.054765999999999995,
+              "min": 0.052623,
+              "max": 0.059952,
+              "samples": [
+                0.052623,
+                0.059952,
+                0.054765999999999995
+              ]
+            },
+            "ScriptDuration": {
+              "median": 0.363647,
+              "min": 0.35466,
+              "max": 0.373286,
+              "samples": [
+                0.363647,
+                0.35466,
+                0.373286
+              ]
+            },
+            "LayoutCount": {
+              "median": 100,
+              "min": 100,
+              "max": 101,
+              "samples": [
+                100,
+                101,
+                100
+              ]
+            },
+            "durationMs": {
+              "median": 2990.399999999907,
+              "min": 2959.1999999997206,
+              "max": 3041.5,
+              "samples": [
+                2959.1999999997206,
+                3041.5,
+                2990.399999999907
+              ]
+            },
+            "longTasks": {
+              "median": 0,
+              "min": 0,
+              "max": 0,
+              "samples": [
+                0,
+                0,
+                0
+              ]
+            }
+          },
+          "rapid-reverse": {
+            "p95FrameMs": {
+              "median": 16.700000000000728,
+              "min": 16.700000000000728,
+              "max": 16.800000000000182,
+              "samples": [
+                16.700000000000728,
+                16.700000000000728,
+                16.800000000000182
+              ]
+            },
+            "maxFrameMs": {
+              "median": 16.800000000000182,
+              "min": 16.800000000000182,
+              "max": 16.800000000000182,
+              "samples": [
+                16.800000000000182,
+                16.800000000000182,
+                16.800000000000182
+              ]
+            },
+            "gapsOver25Ms": {
+              "median": 0,
+              "min": 0,
+              "max": 0,
+              "samples": [
+                0,
+                0,
+                0
+              ]
+            },
+            "gapsOver50Ms": {
+              "median": 0,
+              "min": 0,
+              "max": 0,
+              "samples": [
+                0,
+                0,
+                0
+              ]
+            },
+            "TaskDuration": {
+              "median": 0.21779499999999996,
+              "min": 0.1943300000000001,
+              "max": 0.27798299999999987,
+              "samples": [
+                0.27798299999999987,
+                0.1943300000000001,
+                0.21779499999999996
+              ]
+            },
+            "LayoutDuration": {
+              "median": 0.014724000000000008,
+              "min": 0.008193000000000006,
+              "max": 0.020822,
+              "samples": [
+                0.020822,
+                0.008193000000000006,
+                0.014724000000000008
+              ]
+            },
+            "ScriptDuration": {
+              "median": 0.064689,
+              "min": 0.051261,
+              "max": 0.07783200000000001,
+              "samples": [
+                0.07783200000000001,
+                0.051261,
+                0.064689
+              ]
+            },
+            "LayoutCount": {
+              "median": 26,
+              "min": 19,
+              "max": 33,
+              "samples": [
+                33,
+                19,
+                26
+              ]
+            },
+            "durationMs": {
+              "median": 526.5,
+              "min": 502.59999999962747,
+              "max": 572,
+              "samples": [
+                572,
+                526.5,
+                502.59999999962747
+              ]
+            },
+            "longTasks": {
+              "median": 0,
+              "min": 0,
+              "max": 0,
+              "samples": [
+                0,
+                0,
+                0
+              ]
+            }
+          }
+        },
+        "wrap-tail": {
+          "idle": {
+            "p95FrameMs": {
+              "median": 16.700000000000045,
+              "min": 16.700000000000045,
+              "max": 16.799999999999955,
+              "samples": [
+                16.700000000000045,
+                16.799999999999955,
+                16.700000000000045
+              ]
+            },
+            "maxFrameMs": {
+              "median": 16.800000000000182,
+              "min": 16.799999999999955,
+              "max": 50,
+              "samples": [
+                16.799999999999955,
+                16.800000000000182,
+                50
+              ]
+            },
+            "gapsOver25Ms": {
+              "median": 0,
+              "min": 0,
+              "max": 1,
+              "samples": [
+                0,
+                0,
+                1
+              ]
+            },
+            "gapsOver50Ms": {
+              "median": 0,
+              "min": 0,
+              "max": 0,
+              "samples": [
+                0,
+                0,
+                0
+              ]
+            },
+            "TaskDuration": {
+              "median": 0.180799,
+              "min": 0.170719,
+              "max": 0.20909000000000003,
+              "samples": [
+                0.180799,
+                0.170719,
+                0.20909000000000003
+              ]
+            },
+            "LayoutDuration": {
+              "median": 0.002474,
+              "min": 0.0024,
+              "max": 0.002677,
+              "samples": [
+                0.0024,
+                0.002474,
+                0.002677
+              ]
+            },
+            "ScriptDuration": {
+              "median": 0.03566,
+              "min": 0.033998,
+              "max": 0.048988000000000004,
+              "samples": [
+                0.03566,
+                0.033998,
+                0.048988000000000004
+              ]
+            },
+            "LayoutCount": {
+              "median": 8,
+              "min": 8,
+              "max": 9,
+              "samples": [
+                8,
+                8,
+                9
+              ]
+            },
+            "durationMs": {
+              "median": 829.5,
+              "min": 824.5,
+              "max": 838.8999999999069,
+              "samples": [
+                824.5,
+                838.8999999999069,
+                829.5
+              ]
+            },
+            "longTasks": {
+              "median": 0,
+              "min": 0,
+              "max": 0,
+              "samples": [
+                0,
+                0,
+                0
+              ]
+            }
+          },
+          "expand-collapse": {
+            "p95FrameMs": {
+              "median": 16.700000000000728,
+              "min": 16.700000000000728,
+              "max": 16.799999999999727,
+              "samples": [
+                16.700000000000728,
+                16.700000000000728,
+                16.799999999999727
+              ]
+            },
+            "maxFrameMs": {
+              "median": 16.800000000000182,
+              "min": 16.800000000000182,
+              "max": 33.30000000000018,
+              "samples": [
+                16.800000000000182,
+                16.800000000000182,
+                33.30000000000018
+              ]
+            },
+            "gapsOver25Ms": {
+              "median": 0,
+              "min": 0,
+              "max": 1,
+              "samples": [
+                0,
+                0,
+                1
+              ]
+            },
+            "gapsOver50Ms": {
+              "median": 0,
+              "min": 0,
+              "max": 0,
+              "samples": [
+                0,
+                0,
+                0
+              ]
+            },
+            "TaskDuration": {
+              "median": 1.051047,
+              "min": 1.044415,
+              "max": 1.107896,
+              "samples": [
+                1.107896,
+                1.044415,
+                1.051047
+              ]
+            },
+            "LayoutDuration": {
+              "median": 0.034972,
+              "min": 0.034547,
+              "max": 0.037032,
+              "samples": [
+                0.034972,
+                0.037032,
+                0.034547
+              ]
+            },
+            "ScriptDuration": {
+              "median": 0.27188500000000004,
+              "min": 0.26509099999999997,
+              "max": 0.28743700000000005,
+              "samples": [
+                0.28743700000000005,
+                0.26509099999999997,
+                0.27188500000000004
+              ]
+            },
+            "LayoutCount": {
+              "median": 110,
+              "min": 109,
+              "max": 110,
+              "samples": [
+                109,
+                110,
+                110
+              ]
+            },
+            "durationMs": {
+              "median": 2880.5,
+              "min": 2876.2999999998137,
+              "max": 2925,
+              "samples": [
+                2880.5,
+                2876.2999999998137,
+                2925
+              ]
+            },
+            "longTasks": {
+              "median": 0,
+              "min": 0,
+              "max": 0,
+              "samples": [
+                0,
+                0,
+                0
+              ]
+            }
+          },
+          "rapid-reverse": {
+            "p95FrameMs": {
+              "median": 16.800000000000182,
+              "min": 16.700000000000728,
+              "max": 16.800000000000182,
+              "samples": [
+                16.800000000000182,
+                16.800000000000182,
+                16.700000000000728
+              ]
+            },
+            "maxFrameMs": {
+              "median": 33.20000000000073,
+              "min": 16.700000000000728,
+              "max": 33.30000000000018,
+              "samples": [
+                33.30000000000018,
+                33.20000000000073,
+                16.700000000000728
+              ]
+            },
+            "gapsOver25Ms": {
+              "median": 1,
+              "min": 0,
+              "max": 1,
+              "samples": [
+                1,
+                1,
+                0
+              ]
+            },
+            "gapsOver50Ms": {
+              "median": 0,
+              "min": 0,
+              "max": 0,
+              "samples": [
+                0,
+                0,
+                0
+              ]
+            },
+            "TaskDuration": {
+              "median": 0.2506919999999999,
+              "min": 0.2146380000000001,
+              "max": 0.339102,
+              "samples": [
+                0.2506919999999999,
+                0.339102,
+                0.2146380000000001
+              ]
+            },
+            "LayoutDuration": {
+              "median": 0.013003,
+              "min": 0.009463,
+              "max": 0.022678999999999998,
+              "samples": [
+                0.013003,
+                0.022678999999999998,
+                0.009463
+              ]
+            },
+            "ScriptDuration": {
+              "median": 0.06953399999999998,
+              "min": 0.06469699999999995,
+              "max": 0.110906,
+              "samples": [
+                0.06953399999999998,
+                0.110906,
+                0.06469699999999995
+              ]
+            },
+            "LayoutCount": {
+              "median": 31,
+              "min": 23,
+              "max": 33,
+              "samples": [
+                31,
+                33,
+                23
+              ]
+            },
+            "durationMs": {
+              "median": 538.2000000001863,
+              "min": 535.6999999997206,
+              "max": 567.6999999997206,
+              "samples": [
+                567.6999999997206,
+                538.2000000001863,
+                535.6999999997206
+              ]
+            },
+            "longTasks": {
+              "median": 0,
+              "min": 0,
+              "max": 0,
+              "samples": [
+                0,
+                0,
+                0
+              ]
+            }
+          }
+        }
+      },
+      "candidate": {
+        "nowrap-tail": {
+          "idle": {
+            "p95FrameMs": {
+              "median": 16.700000000000045,
+              "min": 16.700000000000045,
+              "max": 16.799999999999955,
+              "samples": [
+                16.799999999999955,
+                16.700000000000045,
+                16.700000000000045
+              ]
+            },
+            "maxFrameMs": {
+              "median": 16.799999999999955,
+              "min": 16.799999999999955,
+              "max": 16.799999999999955,
+              "samples": [
+                16.799999999999955,
+                16.799999999999955,
+                16.799999999999955
+              ]
+            },
+            "gapsOver25Ms": {
+              "median": 0,
+              "min": 0,
+              "max": 0,
+              "samples": [
+                0,
+                0,
+                0
+              ]
+            },
+            "gapsOver50Ms": {
+              "median": 0,
+              "min": 0,
+              "max": 0,
+              "samples": [
+                0,
+                0,
+                0
+              ]
+            },
+            "TaskDuration": {
+              "median": 0.21952500000000003,
+              "min": 0.16786099999999998,
+              "max": 0.239575,
+              "samples": [
+                0.16786099999999998,
+                0.239575,
+                0.21952500000000003
+              ]
+            },
+            "LayoutDuration": {
+              "median": 0.002315,
+              "min": 0.002306,
+              "max": 0.00283,
+              "samples": [
+                0.002306,
+                0.002315,
+                0.00283
+              ]
+            },
+            "ScriptDuration": {
+              "median": 0.047460999999999996,
+              "min": 0.040912,
+              "max": 0.048256,
+              "samples": [
+                0.040912,
+                0.047460999999999996,
+                0.048256
+              ]
+            },
+            "LayoutCount": {
+              "median": 8,
+              "min": 8,
+              "max": 9,
+              "samples": [
+                8,
+                8,
+                9
+              ]
+            },
+            "durationMs": {
+              "median": 824.6000000000931,
+              "min": 822.7999999998137,
+              "max": 837.5,
+              "samples": [
+                837.5,
+                822.7999999998137,
+                824.6000000000931
+              ]
+            },
+            "longTasks": {
+              "median": 0,
+              "min": 0,
+              "max": 0,
+              "samples": [
+                0,
+                0,
+                0
+              ]
+            }
+          },
+          "expand-collapse": {
+            "p95FrameMs": {
+              "median": 16.799999999999727,
+              "min": 16.799999999999727,
+              "max": 16.799999999999727,
+              "samples": [
+                16.799999999999727,
+                16.799999999999727,
+                16.799999999999727
+              ]
+            },
+            "maxFrameMs": {
+              "median": 50,
+              "min": 33.5,
+              "max": 116.69999999999982,
+              "samples": [
+                116.69999999999982,
+                33.5,
+                50
+              ]
+            },
+            "gapsOver25Ms": {
+              "median": 4,
+              "min": 2,
+              "max": 5,
+              "samples": [
+                5,
+                4,
+                2
+              ]
+            },
+            "gapsOver50Ms": {
+              "median": 0,
+              "min": 0,
+              "max": 3,
+              "samples": [
+                3,
+                0,
+                0
+              ]
+            },
+            "TaskDuration": {
+              "median": 1.1960220000000001,
+              "min": 1.166036,
+              "max": 1.430919,
+              "samples": [
+                1.430919,
+                1.166036,
+                1.1960220000000001
+              ]
+            },
+            "LayoutDuration": {
+              "median": 0.059057,
+              "min": 0.056955000000000006,
+              "max": 0.074674,
+              "samples": [
+                0.074674,
+                0.056955000000000006,
+                0.059057
+              ]
+            },
+            "ScriptDuration": {
+              "median": 0.341333,
+              "min": 0.324083,
+              "max": 0.49168300000000004,
+              "samples": [
+                0.49168300000000004,
+                0.324083,
+                0.341333
+              ]
+            },
+            "LayoutCount": {
+              "median": 104,
+              "min": 104,
+              "max": 105,
+              "samples": [
+                104,
+                104,
+                105
+              ]
+            },
+            "durationMs": {
+              "median": 2996.3000000002794,
+              "min": 2975.1999999997206,
+              "max": 3108.8000000002794,
+              "samples": [
+                3108.8000000002794,
+                2975.1999999997206,
+                2996.3000000002794
+              ]
+            },
+            "longTasks": {
+              "median": 0,
+              "min": 0,
+              "max": 2,
+              "samples": [
+                2,
+                0,
+                0
+              ]
+            }
+          },
+          "rapid-reverse": {
+            "p95FrameMs": {
+              "median": 16.800000000000182,
+              "min": 16.800000000000182,
+              "max": 16.800000000000182,
+              "samples": [
+                16.800000000000182,
+                16.800000000000182,
+                16.800000000000182
+              ]
+            },
+            "maxFrameMs": {
+              "median": 16.800000000000182,
+              "min": 16.800000000000182,
+              "max": 49.899999999999636,
+              "samples": [
+                16.800000000000182,
+                49.899999999999636,
+                16.800000000000182
+              ]
+            },
+            "gapsOver25Ms": {
+              "median": 0,
+              "min": 0,
+              "max": 1,
+              "samples": [
+                0,
+                1,
+                0
+              ]
+            },
+            "gapsOver50Ms": {
+              "median": 0,
+              "min": 0,
+              "max": 0,
+              "samples": [
+                0,
+                0,
+                0
+              ]
+            },
+            "TaskDuration": {
+              "median": 0.20684400000000003,
+              "min": 0.19161300000000003,
+              "max": 0.28927599999999987,
+              "samples": [
+                0.19161300000000003,
+                0.28927599999999987,
+                0.20684400000000003
+              ]
+            },
+            "LayoutDuration": {
+              "median": 0.009106000000000003,
+              "min": 0.008623999999999993,
+              "max": 0.01658699999999999,
+              "samples": [
+                0.008623999999999993,
+                0.01658699999999999,
+                0.009106000000000003
+              ]
+            },
+            "ScriptDuration": {
+              "median": 0.06046299999999999,
+              "min": 0.052777000000000074,
+              "max": 0.06630199999999997,
+              "samples": [
+                0.052777000000000074,
+                0.06630199999999997,
+                0.06046299999999999
+              ]
+            },
+            "LayoutCount": {
+              "median": 20,
+              "min": 19,
+              "max": 20,
+              "samples": [
+                20,
+                19,
+                20
+              ]
+            },
+            "durationMs": {
+              "median": 566.5,
+              "min": 562.6000000000931,
+              "max": 567.2999999998137,
+              "samples": [
+                567.2999999998137,
+                566.5,
+                562.6000000000931
+              ]
+            },
+            "longTasks": {
+              "median": 0,
+              "min": 0,
+              "max": 0,
+              "samples": [
+                0,
+                0,
+                0
+              ]
+            }
+          }
+        },
+        "wrap-tail": {
+          "idle": {
+            "p95FrameMs": {
+              "median": 16.799999999999955,
+              "min": 16.799999999999955,
+              "max": 16.800000000000182,
+              "samples": [
+                16.799999999999955,
+                16.799999999999955,
+                16.800000000000182
+              ]
+            },
+            "maxFrameMs": {
+              "median": 16.800000000000182,
+              "min": 16.799999999999955,
+              "max": 33.299999999999955,
+              "samples": [
+                33.299999999999955,
+                16.799999999999955,
+                16.800000000000182
+              ]
+            },
+            "gapsOver25Ms": {
+              "median": 0,
+              "min": 0,
+              "max": 2,
+              "samples": [
+                2,
+                0,
+                0
+              ]
+            },
+            "gapsOver50Ms": {
+              "median": 0,
+              "min": 0,
+              "max": 0,
+              "samples": [
+                0,
+                0,
+                0
+              ]
+            },
+            "TaskDuration": {
+              "median": 0.188002,
+              "min": 0.17304,
+              "max": 0.26035600000000003,
+              "samples": [
+                0.26035600000000003,
+                0.188002,
+                0.17304
+              ]
+            },
+            "LayoutDuration": {
+              "median": 0.00251,
+              "min": 0.002419,
+              "max": 0.00295,
+              "samples": [
+                0.00295,
+                0.00251,
+                0.002419
+              ]
+            },
+            "ScriptDuration": {
+              "median": 0.042619000000000004,
+              "min": 0.035455,
+              "max": 0.043022,
+              "samples": [
+                0.042619000000000004,
+                0.043022,
+                0.035455
+              ]
+            },
+            "LayoutCount": {
+              "median": 9,
+              "min": 8,
+              "max": 9,
+              "samples": [
+                9,
+                8,
+                9
+              ]
+            },
+            "durationMs": {
+              "median": 835,
+              "min": 823.3999999999069,
+              "max": 838.3000000002794,
+              "samples": [
+                835,
+                838.3000000002794,
+                823.3999999999069
+              ]
+            },
+            "longTasks": {
+              "median": 0,
+              "min": 0,
+              "max": 0,
+              "samples": [
+                0,
+                0,
+                0
+              ]
+            }
+          },
+          "expand-collapse": {
+            "p95FrameMs": {
+              "median": 16.700000000000728,
+              "min": 16.700000000000273,
+              "max": 16.799999999999727,
+              "samples": [
+                16.700000000000273,
+                16.799999999999727,
+                16.700000000000728
+              ]
+            },
+            "maxFrameMs": {
+              "median": 16.800000000000182,
+              "min": 16.800000000000182,
+              "max": 50.09999999999991,
+              "samples": [
+                50.09999999999991,
+                16.800000000000182,
+                16.800000000000182
+              ]
+            },
+            "gapsOver25Ms": {
+              "median": 0,
+              "min": 0,
+              "max": 1,
+              "samples": [
+                1,
+                0,
+                0
+              ]
+            },
+            "gapsOver50Ms": {
+              "median": 0,
+              "min": 0,
+              "max": 1,
+              "samples": [
+                1,
+                0,
+                0
+              ]
+            },
+            "TaskDuration": {
+              "median": 1.032048,
+              "min": 1.015023,
+              "max": 1.092603,
+              "samples": [
+                1.032048,
+                1.015023,
+                1.092603
+              ]
+            },
+            "LayoutDuration": {
+              "median": 0.040103,
+              "min": 0.038935,
+              "max": 0.046148,
+              "samples": [
+                0.038935,
+                0.040103,
+                0.046148
+              ]
+            },
+            "ScriptDuration": {
+              "median": 0.274403,
+              "min": 0.259626,
+              "max": 0.288323,
+              "samples": [
+                0.274403,
+                0.259626,
+                0.288323
+              ]
+            },
+            "LayoutCount": {
+              "median": 114,
+              "min": 111,
+              "max": 115,
+              "samples": [
+                115,
+                111,
+                114
+              ]
+            },
+            "durationMs": {
+              "median": 2891.6999999997206,
+              "min": 2886.2999999998137,
+              "max": 2894.7999999998137,
+              "samples": [
+                2894.7999999998137,
+                2891.6999999997206,
+                2886.2999999998137
+              ]
+            },
+            "longTasks": {
+              "median": 0,
+              "min": 0,
+              "max": 1,
+              "samples": [
+                1,
+                0,
+                0
+              ]
+            }
+          },
+          "rapid-reverse": {
+            "p95FrameMs": {
+              "median": 16.800000000000182,
+              "min": 16.700000000000728,
+              "max": 16.800000000000182,
+              "samples": [
+                16.700000000000728,
+                16.800000000000182,
+                16.800000000000182
+              ]
+            },
+            "maxFrameMs": {
+              "median": 16.800000000000182,
+              "min": 16.800000000000182,
+              "max": 33.400000000000546,
+              "samples": [
+                16.800000000000182,
+                33.400000000000546,
+                16.800000000000182
+              ]
+            },
+            "gapsOver25Ms": {
+              "median": 0,
+              "min": 0,
+              "max": 1,
+              "samples": [
+                0,
+                1,
+                0
+              ]
+            },
+            "gapsOver50Ms": {
+              "median": 0,
+              "min": 0,
+              "max": 0,
+              "samples": [
+                0,
+                0,
+                0
+              ]
+            },
+            "TaskDuration": {
+              "median": 0.25556599999999996,
+              "min": 0.22577599999999998,
+              "max": 0.28864899999999993,
+              "samples": [
+                0.25556599999999996,
+                0.22577599999999998,
+                0.28864899999999993
+              ]
+            },
+            "LayoutDuration": {
+              "median": 0.013975000000000001,
+              "min": 0.008421000000000005,
+              "max": 0.020918000000000006,
+              "samples": [
+                0.013975000000000001,
+                0.008421000000000005,
+                0.020918000000000006
+              ]
+            },
+            "ScriptDuration": {
+              "median": 0.07846700000000001,
+              "min": 0.07448899999999997,
+              "max": 0.08765699999999998,
+              "samples": [
+                0.07846700000000001,
+                0.07448899999999997,
+                0.08765699999999998
+              ]
+            },
+            "LayoutCount": {
+              "median": 30,
+              "min": 23,
+              "max": 41,
+              "samples": [
+                30,
+                23,
+                41
+              ]
+            },
+            "durationMs": {
+              "median": 570.8000000002794,
+              "min": 568.6999999997206,
+              "max": 578.5,
+              "samples": [
+                578.5,
+                568.6999999997206,
+                570.8000000002794
+              ]
+            },
+            "longTasks": {
+              "median": 0,
+              "min": 0,
+              "max": 0,
+              "samples": [
+                0,
+                0,
+                0
+              ]
+            }
+          }
+        }
+      }
+    }
+  },
+  "cpu4": {
+    "tracing": true,
+    "reports": {
+      "baseline": {
+        "browser": "148.0.7778.96",
+        "production": true,
+        "initialRecords": 10000,
+        "liveRecordsPerSecond": 20,
+        "cycles": 4,
+        "cpuThrottle": 4,
+        "note": "Headless Chromium, synthetic SSE. rAF gaps are main-thread diagnostics, not physical screen frame counts. Background effects are left at application defaults.",
+        "scenarios": [
+          {
+            "width": 1280,
+            "mode": "nowrap-tail",
+            "liveRecords": 164,
+            "errors": [],
+            "phases": [
+              {
+                "name": "idle",
+                "durationMs": 832.0999999996275,
+                "frames": 42,
+                "animatedFrames": 0,
+                "p95FrameMs": 33.40000000000009,
+                "maxFrameMs": 66.59999999999991,
+                "gapsOver25Ms": 6,
+                "gapsOver50Ms": 1,
+                "longTasks": [],
+                "maxRowsInDOM": 62,
+                "uncoveredFrames": 0,
+                "maxUncoveredPixels": 0,
+                "LayoutCount": 8,
+                "RecalcStyleCount": 51,
+                "LayoutDuration": 0.016764,
+                "ScriptDuration": 0.213638,
+                "TaskDuration": 0.726069
+              },
+              {
+                "name": "expand-collapse",
+                "durationMs": 5326.100000000093,
+                "frames": 167,
+                "animatedFrames": 110,
+                "p95FrameMs": 83.29999999999927,
+                "maxFrameMs": 233.30000000000018,
+                "gapsOver25Ms": 63,
+                "gapsOver50Ms": 21,
+                "longTasks": [
+                  {
+                    "startTime": 2447.7000000001863,
+                    "duration": 117
+                  },
+                  {
+                    "startTime": 2566.3000000002794,
+                    "duration": 64
+                  },
+                  {
+                    "startTime": 3368.9000000003725,
+                    "duration": 83
+                  },
+                  {
+                    "startTime": 3708.4000000003725,
+                    "duration": 151
+                  },
+                  {
+                    "startTime": 3859.7000000001863,
+                    "duration": 76
+                  },
+                  {
+                    "startTime": 3952.7000000001863,
+                    "duration": 50
+                  },
+                  {
+                    "startTime": 4692.300000000279,
+                    "duration": 77
+                  },
+                  {
+                    "startTime": 5050.700000000186,
+                    "duration": 220
+                  },
+                  {
+                    "startTime": 5404.200000000186,
+                    "duration": 58
+                  },
+                  {
+                    "startTime": 5758.5,
+                    "duration": 54
+                  },
+                  {
+                    "startTime": 5990.600000000093,
+                    "duration": 123
+                  },
+                  {
+                    "startTime": 6366.9000000003725,
+                    "duration": 149
+                  },
+                  {
+                    "startTime": 6516.100000000093,
+                    "duration": 68
+                  },
+                  {
+                    "startTime": 7350.600000000093,
+                    "duration": 110
+                  }
+                ],
+                "maxRowsInDOM": 99,
+                "uncoveredFrames": 0,
+                "maxUncoveredPixels": 0,
+                "LayoutCount": 105,
+                "RecalcStyleCount": 288,
+                "LayoutDuration": 0.332956,
+                "ScriptDuration": 1.665276,
+                "TaskDuration": 5.139779
+              },
+              {
+                "name": "rapid-reverse",
+                "durationMs": 1067.3000000002794,
+                "frames": 31,
+                "animatedFrames": 23,
+                "p95FrameMs": 100,
+                "maxFrameMs": 216.60000000000036,
+                "gapsOver25Ms": 12,
+                "gapsOver50Ms": 3,
+                "longTasks": [
+                  {
+                    "startTime": 7796.800000000279,
+                    "duration": 160
+                  },
+                  {
+                    "startTime": 7957.800000000279,
+                    "duration": 57
+                  },
+                  {
+                    "startTime": 8530,
+                    "duration": 89
+                  }
+                ],
+                "maxRowsInDOM": 91,
+                "uncoveredFrames": 0,
+                "maxUncoveredPixels": 0,
+                "LayoutCount": 31,
+                "RecalcStyleCount": 64,
+                "LayoutDuration": 0.10984100000000002,
+                "ScriptDuration": 0.295188,
+                "TaskDuration": 1.0902409999999998
+              }
+            ]
+          },
+          {
+            "width": 1280,
+            "mode": "wrap-tail",
+            "liveRecords": 148,
+            "errors": [],
+            "phases": [
+              {
+                "name": "idle",
+                "durationMs": 833.5,
+                "frames": 43,
+                "animatedFrames": 0,
+                "p95FrameMs": 33.299999999999955,
+                "maxFrameMs": 83.40000000000009,
+                "gapsOver25Ms": 3,
+                "gapsOver50Ms": 2,
+                "longTasks": [
+                  {
+                    "startTime": 1443.2999999998137,
+                    "duration": 71
+                  },
+                  {
+                    "startTime": 1673.2000000001863,
+                    "duration": 50
+                  }
+                ],
+                "maxRowsInDOM": 23,
+                "uncoveredFrames": 0,
+                "maxUncoveredPixels": 0,
+                "LayoutCount": 8,
+                "RecalcStyleCount": 52,
+                "LayoutDuration": 0.019798,
+                "ScriptDuration": 0.228344,
+                "TaskDuration": 0.663994
+              },
+              {
+                "name": "expand-collapse",
+                "durationMs": 4561.9000000003725,
+                "frames": 176,
+                "animatedFrames": 118,
+                "p95FrameMs": 66.69999999999982,
+                "maxFrameMs": 150,
+                "gapsOver25Ms": 43,
+                "gapsOver50Ms": 12,
+                "longTasks": [
+                  {
+                    "startTime": 2138.899999999907,
+                    "duration": 105
+                  },
+                  {
+                    "startTime": 2244.5,
+                    "duration": 61
+                  },
+                  {
+                    "startTime": 2710.2999999998137,
+                    "duration": 59
+                  },
+                  {
+                    "startTime": 3112.7999999998137,
+                    "duration": 94
+                  },
+                  {
+                    "startTime": 3383.899999999907,
+                    "duration": 63
+                  },
+                  {
+                    "startTime": 3495.600000000093,
+                    "duration": 58
+                  },
+                  {
+                    "startTime": 4164.600000000093,
+                    "duration": 89
+                  },
+                  {
+                    "startTime": 4428.700000000186,
+                    "duration": 78
+                  },
+                  {
+                    "startTime": 5281.100000000093,
+                    "duration": 90
+                  },
+                  {
+                    "startTime": 5543.299999999814,
+                    "duration": 50
+                  },
+                  {
+                    "startTime": 5593.5,
+                    "duration": 66
+                  },
+                  {
+                    "startTime": 6404.200000000186,
+                    "duration": 100
+                  }
+                ],
+                "maxRowsInDOM": 51,
+                "uncoveredFrames": 0,
+                "maxUncoveredPixels": 0,
+                "LayoutCount": 117,
+                "RecalcStyleCount": 320,
+                "LayoutDuration": 0.202733,
+                "ScriptDuration": 1.538681,
+                "TaskDuration": 4.364787
+              },
+              {
+                "name": "rapid-reverse",
+                "durationMs": 1109.3999999999069,
+                "frames": 35,
+                "animatedFrames": 28,
+                "p95FrameMs": 100,
+                "maxFrameMs": 200.10000000000036,
+                "gapsOver25Ms": 12,
+                "gapsOver50Ms": 3,
+                "longTasks": [
+                  {
+                    "startTime": 6714,
+                    "duration": 204
+                  },
+                  {
+                    "startTime": 7498.899999999907,
+                    "duration": 101
+                  }
+                ],
+                "maxRowsInDOM": 50,
+                "uncoveredFrames": 1,
+                "maxUncoveredPixels": 82.8125,
+                "LayoutCount": 33,
+                "RecalcStyleCount": 67,
+                "LayoutDuration": 0.083041,
+                "ScriptDuration": 0.3840419999999998,
+                "TaskDuration": 1.094017
+              }
+            ]
+          }
+        ]
+      },
+      "candidate": {
+        "browser": "148.0.7778.96",
+        "production": true,
+        "initialRecords": 10000,
+        "liveRecordsPerSecond": 20,
+        "cycles": 4,
+        "cpuThrottle": 4,
+        "note": "Headless Chromium, synthetic SSE. rAF gaps are main-thread diagnostics, not physical screen frame counts. Background effects are left at application defaults.",
+        "scenarios": [
+          {
+            "width": 1280,
+            "mode": "nowrap-tail",
+            "liveRecords": 159,
+            "errors": [],
+            "phases": [
+              {
+                "name": "idle",
+                "durationMs": 861.3999999999069,
+                "frames": 47,
+                "animatedFrames": 0,
+                "p95FrameMs": 33.30000000000018,
+                "maxFrameMs": 33.399999999999864,
+                "gapsOver25Ms": 4,
+                "gapsOver50Ms": 0,
+                "longTasks": [],
+                "maxRowsInDOM": 62,
+                "uncoveredFrames": 0,
+                "maxUncoveredPixels": 0,
+                "LayoutCount": 9,
+                "RecalcStyleCount": 58,
+                "LayoutDuration": 0.015962,
+                "ScriptDuration": 0.231866,
+                "TaskDuration": 0.685711
+              },
+              {
+                "name": "expand-collapse",
+                "durationMs": 5439.100000000093,
+                "frames": 175,
+                "animatedFrames": 113,
+                "p95FrameMs": 83.40000000000055,
+                "maxFrameMs": 266.7000000000007,
+                "gapsOver25Ms": 62,
+                "gapsOver50Ms": 17,
+                "longTasks": [
+                  {
+                    "startTime": 2285.8000000002794,
+                    "duration": 54
+                  },
+                  {
+                    "startTime": 2525.100000000093,
+                    "duration": 180
+                  },
+                  {
+                    "startTime": 3421.3000000002794,
+                    "duration": 109
+                  },
+                  {
+                    "startTime": 3806,
+                    "duration": 164
+                  },
+                  {
+                    "startTime": 4389.700000000186,
+                    "duration": 121
+                  },
+                  {
+                    "startTime": 4812.200000000186,
+                    "duration": 84
+                  },
+                  {
+                    "startTime": 5168.800000000279,
+                    "duration": 117
+                  },
+                  {
+                    "startTime": 5286.399999999907,
+                    "duration": 61
+                  },
+                  {
+                    "startTime": 6050.899999999907,
+                    "duration": 87
+                  },
+                  {
+                    "startTime": 6397.700000000186,
+                    "duration": 112
+                  },
+                  {
+                    "startTime": 6510.100000000093,
+                    "duration": 167
+                  },
+                  {
+                    "startTime": 7476.5,
+                    "duration": 71
+                  }
+                ],
+                "maxRowsInDOM": 101,
+                "uncoveredFrames": 0,
+                "maxUncoveredPixels": 0,
+                "LayoutCount": 110,
+                "RecalcStyleCount": 300,
+                "LayoutDuration": 0.327307,
+                "ScriptDuration": 1.6330689999999999,
+                "TaskDuration": 5.279872999999999
+              },
+              {
+                "name": "rapid-reverse",
+                "durationMs": 802.1000000000931,
+                "frames": 29,
+                "animatedFrames": 23,
+                "p95FrameMs": 66.70000000000073,
+                "maxFrameMs": 116.70000000000073,
+                "gapsOver25Ms": 8,
+                "gapsOver50Ms": 3,
+                "longTasks": [
+                  {
+                    "startTime": 7795,
+                    "duration": 71
+                  },
+                  {
+                    "startTime": 7867,
+                    "duration": 56
+                  },
+                  {
+                    "startTime": 8314.5,
+                    "duration": 74
+                  }
+                ],
+                "maxRowsInDOM": 96,
+                "uncoveredFrames": 0,
+                "maxUncoveredPixels": 0,
+                "LayoutCount": 24,
+                "RecalcStyleCount": 56,
+                "LayoutDuration": 0.049522999999999984,
+                "ScriptDuration": 0.2560870000000002,
+                "TaskDuration": 0.8658299999999999
+              }
+            ]
+          },
+          {
+            "width": 1280,
+            "mode": "wrap-tail",
+            "liveRecords": 146,
+            "errors": [],
+            "phases": [
+              {
+                "name": "idle",
+                "durationMs": 832.5,
+                "frames": 44,
+                "animatedFrames": 0,
+                "p95FrameMs": 16.799999999999955,
+                "maxFrameMs": 100,
+                "gapsOver25Ms": 2,
+                "gapsOver50Ms": 1,
+                "longTasks": [],
+                "maxRowsInDOM": 23,
+                "uncoveredFrames": 0,
+                "maxUncoveredPixels": 0,
+                "LayoutCount": 8,
+                "RecalcStyleCount": 52,
+                "LayoutDuration": 0.011998,
+                "ScriptDuration": 0.173882,
+                "TaskDuration": 0.6433070000000001
+              },
+              {
+                "name": "expand-collapse",
+                "durationMs": 4601.299999999814,
+                "frames": 169,
+                "animatedFrames": 115,
+                "p95FrameMs": 83.39999999999964,
+                "maxFrameMs": 183.4000000000001,
+                "gapsOver25Ms": 42,
+                "gapsOver50Ms": 16,
+                "longTasks": [
+                  {
+                    "startTime": 2094.5,
+                    "duration": 62
+                  },
+                  {
+                    "startTime": 2176.5,
+                    "duration": 112
+                  },
+                  {
+                    "startTime": 2288.600000000093,
+                    "duration": 65
+                  },
+                  {
+                    "startTime": 3027.5,
+                    "duration": 83
+                  },
+                  {
+                    "startTime": 3331.2999999998137,
+                    "duration": 67
+                  },
+                  {
+                    "startTime": 3635.899999999907,
+                    "duration": 80
+                  },
+                  {
+                    "startTime": 4129.100000000093,
+                    "duration": 99
+                  },
+                  {
+                    "startTime": 4394.699999999721,
+                    "duration": 64
+                  },
+                  {
+                    "startTime": 5189.299999999814,
+                    "duration": 91
+                  },
+                  {
+                    "startTime": 5497.299999999814,
+                    "duration": 76
+                  },
+                  {
+                    "startTime": 5575.100000000093,
+                    "duration": 57
+                  },
+                  {
+                    "startTime": 5692.299999999814,
+                    "duration": 111
+                  },
+                  {
+                    "startTime": 6373.199999999721,
+                    "duration": 98
+                  }
+                ],
+                "maxRowsInDOM": 53,
+                "uncoveredFrames": 0,
+                "maxUncoveredPixels": 0,
+                "LayoutCount": 119,
+                "RecalcStyleCount": 308,
+                "LayoutDuration": 0.207126,
+                "ScriptDuration": 1.524265,
+                "TaskDuration": 4.447661
+              },
+              {
+                "name": "rapid-reverse",
+                "durationMs": 993.8999999999069,
+                "frames": 37,
+                "animatedFrames": 29,
+                "p95FrameMs": 100,
+                "maxFrameMs": 100,
+                "gapsOver25Ms": 11,
+                "gapsOver50Ms": 3,
+                "longTasks": [
+                  {
+                    "startTime": 6733.100000000093,
+                    "duration": 103
+                  },
+                  {
+                    "startTime": 7440.600000000093,
+                    "duration": 91
+                  }
+                ],
+                "maxRowsInDOM": 48,
+                "uncoveredFrames": 0,
+                "maxUncoveredPixels": 0,
+                "LayoutCount": 34,
+                "RecalcStyleCount": 74,
+                "LayoutDuration": 0.056415999999999994,
+                "ScriptDuration": 0.30030299999999976,
+                "TaskDuration": 0.9840900000000001
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "aggregate": {
+      "baseline": {
+        "allPhases": {
+          "durationMs": 13730.30000000028,
+          "frames": 494,
+          "animatedFrames": 279,
+          "gapsOver25Ms": 139,
+          "gapsOver50Ms": 42,
+          "LayoutCount": 302,
+          "RecalcStyleCount": 842,
+          "LayoutDuration": 0.765133,
+          "ScriptDuration": 4.325169,
+          "TaskDuration": 13.078887,
+          "uncoveredFrames": 1,
+          "maxFrameMs": 233.30000000000018,
+          "maxRowsInDOM": 99,
+          "maxUncoveredPixels": 82.8125,
+          "longTasks": 33
+        },
+        "byPhase": {
+          "idle": {
+            "durationMs": 1665.5999999996275,
+            "frames": 85,
+            "animatedFrames": 0,
+            "gapsOver25Ms": 9,
+            "gapsOver50Ms": 3,
+            "LayoutCount": 16,
+            "RecalcStyleCount": 103,
+            "LayoutDuration": 0.036562,
+            "ScriptDuration": 0.441982,
+            "TaskDuration": 1.390063,
+            "uncoveredFrames": 0,
+            "maxFrameMs": 83.40000000000009,
+            "maxRowsInDOM": 62,
+            "maxUncoveredPixels": 0,
+            "longTasks": 2
+          },
+          "expand-collapse": {
+            "durationMs": 9888.000000000466,
+            "frames": 343,
+            "animatedFrames": 228,
+            "gapsOver25Ms": 106,
+            "gapsOver50Ms": 33,
+            "LayoutCount": 222,
+            "RecalcStyleCount": 608,
+            "LayoutDuration": 0.535689,
+            "ScriptDuration": 3.203957,
+            "TaskDuration": 9.504566,
+            "uncoveredFrames": 0,
+            "maxFrameMs": 233.30000000000018,
+            "maxRowsInDOM": 99,
+            "maxUncoveredPixels": 0,
+            "longTasks": 26
+          },
+          "rapid-reverse": {
+            "durationMs": 2176.7000000001863,
+            "frames": 66,
+            "animatedFrames": 51,
+            "gapsOver25Ms": 24,
+            "gapsOver50Ms": 6,
+            "LayoutCount": 64,
+            "RecalcStyleCount": 131,
+            "LayoutDuration": 0.19288200000000003,
+            "ScriptDuration": 0.6792299999999998,
+            "TaskDuration": 2.184258,
+            "uncoveredFrames": 1,
+            "maxFrameMs": 216.60000000000036,
+            "maxRowsInDOM": 91,
+            "maxUncoveredPixels": 82.8125,
+            "longTasks": 5
+          }
+        }
+      },
+      "candidate": {
+        "allPhases": {
+          "durationMs": 13530.299999999814,
+          "frames": 501,
+          "animatedFrames": 280,
+          "gapsOver25Ms": 129,
+          "gapsOver50Ms": 40,
+          "LayoutCount": 304,
+          "RecalcStyleCount": 848,
+          "LayoutDuration": 0.668332,
+          "ScriptDuration": 4.119472,
+          "TaskDuration": 12.906471999999999,
+          "uncoveredFrames": 0,
+          "maxFrameMs": 266.7000000000007,
+          "maxRowsInDOM": 101,
+          "maxUncoveredPixels": 0,
+          "longTasks": 30
+        },
+        "byPhase": {
+          "idle": {
+            "durationMs": 1693.8999999999069,
+            "frames": 91,
+            "animatedFrames": 0,
+            "gapsOver25Ms": 6,
+            "gapsOver50Ms": 1,
+            "LayoutCount": 17,
+            "RecalcStyleCount": 110,
+            "LayoutDuration": 0.02796,
+            "ScriptDuration": 0.405748,
+            "TaskDuration": 1.329018,
+            "uncoveredFrames": 0,
+            "maxFrameMs": 100,
+            "maxRowsInDOM": 62,
+            "maxUncoveredPixels": 0,
+            "longTasks": 0
+          },
+          "expand-collapse": {
+            "durationMs": 10040.399999999907,
+            "frames": 344,
+            "animatedFrames": 228,
+            "gapsOver25Ms": 104,
+            "gapsOver50Ms": 33,
+            "LayoutCount": 229,
+            "RecalcStyleCount": 608,
+            "LayoutDuration": 0.534433,
+            "ScriptDuration": 3.1573339999999996,
+            "TaskDuration": 9.727533999999999,
+            "uncoveredFrames": 0,
+            "maxFrameMs": 266.7000000000007,
+            "maxRowsInDOM": 101,
+            "maxUncoveredPixels": 0,
+            "longTasks": 25
+          },
+          "rapid-reverse": {
+            "durationMs": 1796.0,
+            "frames": 66,
+            "animatedFrames": 52,
+            "gapsOver25Ms": 19,
+            "gapsOver50Ms": 6,
+            "LayoutCount": 58,
+            "RecalcStyleCount": 130,
+            "LayoutDuration": 0.10593899999999998,
+            "ScriptDuration": 0.5563899999999999,
+            "TaskDuration": 1.84992,
+            "uncoveredFrames": 0,
+            "maxFrameMs": 116.70000000000073,
+            "maxRowsInDOM": 96,
+            "maxUncoveredPixels": 0,
+            "longTasks": 5
+          }
+        }
+      }
+    },
+    "traceSummary": {
+      "createdAtUtc": "2026-12-07T22:05:45.255242+00:00",
+      "comparison": "Original baseline versus final build.",
+      "method": {
+        "environment": "Headless Chromium, 1280x900, CPU throttling x4; synthetic SSE at 20 records/s. See input reports for exact benchmark metadata.",
+        "normalTransitions": "First cycles*2 completed logs-viewport Animation begin/end intervals; odd expansion, even collapse. Rapid reversals excluded from per-transition counts.",
+        "paintTime": "Union of overlapping Paint ts..ts+dur intervals, to avoid double-counting nested DOM Paint events. Also records #document-only union as cross-check. Inclusive node totals are not additive CPU totals.",
+        "paintCounts": "Paint event start timestamp falls inside one of the normal viewport Animation intervals.",
+        "compositor": "Animation compositeFailed/unsupportedProperties states for log panel wrappers started during normal transitions. Zero means no compositor failure reported for that state.",
+        "initialPaintTiming": "First logs-viewport Paint whose start is within the Animation interval; report offsets to animation begin/end. This does not prove actual physical display presentation duration.",
+        "raster": "tdur summed for RasterTask thread CPU work. dur sums are parallel-task duration sums, not elapsed wall time.",
+        "layerCreates": "layerId phase N between first normal transition start and first rapid-reversal viewport animation begin.",
+        "limitations": "Single trace pair per scenario, with tracing overhead. Paint layerId values are zero, preventing exact DOM-to-raster layer attribution. Headless timings do not establish physical screen FPS."
+      },
+      "inputFiles": [
+        {
+          "path": "smooth-before-cpu4-trace.json",
+          "bytes": 7619,
+          "sha256": "5202645f84a43815ee90329b6f8aa54755408be7cd894c9dface83322c70a00a"
+        },
+        {
+          "path": "smooth-final-cpu4-trace.json",
+          "bytes": 7306,
+          "sha256": "6035dda2b723e645b4f38f2d044a1f0c3e05537bf219d115482e256686fa4799"
+        },
+        {
+          "path": "smooth-before-cpu4-trace.json.1280.nowrap-tail.trace.json",
+          "bytes": 6947559,
+          "sha256": "cacf201170a4991734d878801975facbb8cbdaddb81be7308dd95c78a6a6a3bc"
+        },
+        {
+          "path": "smooth-final-cpu4-trace.json.1280.nowrap-tail.trace.json",
+          "bytes": 6432890,
+          "sha256": "c6226abc4a4ddbbed1ee6b44e0d117bf13a654849107e919bf1f29170500d66c"
+        },
+        {
+          "path": "smooth-before-cpu4-trace.json.1280.wrap-tail.trace.json",
+          "bytes": 7189183,
+          "sha256": "282a11e1c708104393c5ae19f7ad1dd2435867cfd02fe9a0419d3f20f3c54249"
+        },
+        {
+          "path": "smooth-final-cpu4-trace.json.1280.wrap-tail.trace.json",
+          "bytes": 6637152,
+          "sha256": "395ea19927c36010cb7ea2add0c57ce5f9fd3e67ca5e9933d4abe7cb6e0d145c"
+        }
+      ],
+      "reports": {
+        "before": {
+          "browser": "148.0.7778.96",
+          "production": true,
+          "initialRecords": 10000,
+          "liveRecordsPerSecond": 20,
+          "cycles": 4,
+          "cpuThrottle": 4
+        },
+        "final": {
+          "browser": "148.0.7778.96",
+          "production": true,
+          "initialRecords": 10000,
+          "liveRecordsPerSecond": 20,
+          "cycles": 4,
+          "cpuThrottle": 4
+        }
+      },
+      "scenarios": [
+        {
+          "label": "before",
+          "mode": "nowrap-tail",
+          "tracePath": "smooth-before-cpu4-trace.json.1280.nowrap-tail.trace.json",
+          "traceSpanMs": 7360.737,
+          "normalTransitions": 8,
+          "paint": {
+            "events": 422,
+            "inclusiveDurationMs": 1371.697,
+            "mainThreadIntervalUnion": {
+              "count": 145,
+              "totalMs": 540.931,
+              "maxMs": 22.84
+            },
+            "documentIntervalUnion": {
+              "count": 145,
+              "totalMs": 540.931,
+              "maxMs": 22.84
+            },
+            "documentWithinNormalTransitions": {
+              "count": 78,
+              "totalMs": 222.39,
+              "maxMs": 22.84
+            },
+            "byRole": {
+              "#document": {
+                "nodeIds": [
+                  2
+                ],
+                "allPaints": 145,
+                "withinNormalTransitions": 78,
+                "inclusiveDurationMs": 540.931
+              },
+              "log-container": {
+                "nodeIds": [
+                  8
+                ],
+                "allPaints": 76,
+                "withinNormalTransitions": 25,
+                "inclusiveDurationMs": 424.859
+              },
+              "logs-viewport": {
+                "nodeIds": [
+                  17
+                ],
+                "allPaints": 110,
+                "withinNormalTransitions": 78,
+                "inclusiveDurationMs": 331.152
+              },
+              "logs-controls-actions": {
+                "nodeIds": [
+                  18
+                ],
+                "allPaints": 69,
+                "withinNormalTransitions": 54,
+                "inclusiveDurationMs": 11.806
+              }
+            }
+          },
+          "raster": {
+            "tasks": 3627,
+            "sumThreadCpuMs": 347.59,
+            "sumEventWallDurationMs": 382.7
+          },
+          "normalCycleLayersCreated": 44,
+          "normalPanelAnimationCompositeStatuses": {
+            "8192": 16,
+            "0": 8
+          },
+          "normalPanelAnimationUnsupportedProperties": {
+            "clip-path": 16
+          },
+          "normalTransitionDetails": [
+            {
+              "index": 1,
+              "direction": "expand",
+              "startFromTraceMs": 1056.929,
+              "durationMs": 411.643,
+              "viewportPaintsDuringAnimation": 8,
+              "compositeStatuses": [
+                {
+                  "compositeFailed": 8192,
+                  "unsupportedProperties": [
+                    "clip-path"
+                  ]
+                }
+              ],
+              "firstViewportPaintFromStartMs": 109.373,
+              "firstViewportPaintDurationMs": 13.032,
+              "firstPaintStartToAnimationEndMs": 302.27,
+              "firstPaintEndToAnimationEndMs": 289.238
+            },
+            {
+              "index": 2,
+              "direction": "collapse",
+              "startFromTraceMs": 1633.679,
+              "durationMs": 296.042,
+              "viewportPaintsDuringAnimation": 12,
+              "compositeStatuses": [
+                {
+                  "compositeFailed": 8192,
+                  "unsupportedProperties": [
+                    "clip-path"
+                  ]
+                }
+              ],
+              "firstViewportPaintFromStartMs": 14.506,
+              "firstViewportPaintDurationMs": 4.317,
+              "firstPaintStartToAnimationEndMs": 281.536,
+              "firstPaintEndToAnimationEndMs": 277.219
+            },
+            {
+              "index": 3,
+              "direction": "expand",
+              "startFromTraceMs": 2310.921,
+              "durationMs": 441.182,
+              "viewportPaintsDuringAnimation": 8,
+              "compositeStatuses": [
+                {
+                  "compositeFailed": 8192,
+                  "unsupportedProperties": [
+                    "clip-path"
+                  ]
+                }
+              ],
+              "firstViewportPaintFromStartMs": 149.573,
+              "firstViewportPaintDurationMs": 20.86,
+              "firstPaintStartToAnimationEndMs": 291.609,
+              "firstPaintEndToAnimationEndMs": 270.749
+            },
+            {
+              "index": 4,
+              "direction": "collapse",
+              "startFromTraceMs": 2980.214,
+              "durationMs": 272.898,
+              "viewportPaintsDuringAnimation": 14,
+              "compositeStatuses": [
+                {
+                  "compositeFailed": 8192,
+                  "unsupportedProperties": [
+                    "clip-path"
+                  ]
+                }
+              ],
+              "firstViewportPaintFromStartMs": 15.151,
+              "firstViewportPaintDurationMs": 3.592,
+              "firstPaintStartToAnimationEndMs": 257.747,
+              "firstPaintEndToAnimationEndMs": 254.155
+            },
+            {
+              "index": 5,
+              "direction": "expand",
+              "startFromTraceMs": 3669.529,
+              "durationMs": 415.644,
+              "viewportPaintsDuringAnimation": 7,
+              "compositeStatuses": [
+                {
+                  "compositeFailed": 8192,
+                  "unsupportedProperties": [
+                    "clip-path"
+                  ]
+                }
+              ],
+              "firstViewportPaintFromStartMs": 127.099,
+              "firstViewportPaintDurationMs": 21.137,
+              "firstPaintStartToAnimationEndMs": 288.545,
+              "firstPaintEndToAnimationEndMs": 267.408
+            },
+            {
+              "index": 6,
+              "direction": "collapse",
+              "startFromTraceMs": 4261.696,
+              "durationMs": 289.656,
+              "viewportPaintsDuringAnimation": 9,
+              "compositeStatuses": [
+                {
+                  "compositeFailed": 8192,
+                  "unsupportedProperties": [
+                    "clip-path"
+                  ]
+                }
+              ],
+              "firstViewportPaintFromStartMs": 21.996,
+              "firstViewportPaintDurationMs": 3.698,
+              "firstPaintStartToAnimationEndMs": 267.66,
+              "firstPaintEndToAnimationEndMs": 263.962
+            },
+            {
+              "index": 7,
+              "direction": "expand",
+              "startFromTraceMs": 4983.027,
+              "durationMs": 410.241,
+              "viewportPaintsDuringAnimation": 9,
+              "compositeStatuses": [
+                {
+                  "compositeFailed": 8192,
+                  "unsupportedProperties": [
+                    "clip-path"
+                  ]
+                }
+              ],
+              "firstViewportPaintFromStartMs": 131.441,
+              "firstViewportPaintDurationMs": 18.906,
+              "firstPaintStartToAnimationEndMs": 278.8,
+              "firstPaintEndToAnimationEndMs": 259.894
+            },
+            {
+              "index": 8,
+              "direction": "collapse",
+              "startFromTraceMs": 5632.21,
+              "durationMs": 279.491,
+              "viewportPaintsDuringAnimation": 11,
+              "compositeStatuses": [
+                {
+                  "compositeFailed": 8192,
+                  "unsupportedProperties": [
+                    "clip-path"
+                  ]
+                }
+              ],
+              "firstViewportPaintFromStartMs": 15.357,
+              "firstViewportPaintDurationMs": 4.258,
+              "firstPaintStartToAnimationEndMs": 264.134,
+              "firstPaintEndToAnimationEndMs": 259.876
+            }
+          ]
+        },
+        {
+          "label": "final",
+          "mode": "nowrap-tail",
+          "tracePath": "smooth-final-cpu4-trace.json.1280.nowrap-tail.trace.json",
+          "traceSpanMs": 7294.99,
+          "normalTransitions": 8,
+          "paint": {
+            "events": 375,
+            "inclusiveDurationMs": 1316.051,
+            "mainThreadIntervalUnion": {
+              "count": 130,
+              "totalMs": 463.804,
+              "maxMs": 20.674
+            },
+            "documentIntervalUnion": {
+              "count": 130,
+              "totalMs": 463.804,
+              "maxMs": 20.674
+            },
+            "documentWithinNormalTransitions": {
+              "count": 75,
+              "totalMs": 209.062,
+              "maxMs": 20.674
+            },
+            "byRole": {
+              "#document": {
+                "nodeIds": [
+                  2
+                ],
+                "allPaints": 130,
+                "withinNormalTransitions": 75,
+                "inclusiveDurationMs": 463.804
+              },
+              "log-container": {
+                "nodeIds": [
+                  7
+                ],
+                "allPaints": 73,
+                "withinNormalTransitions": 27,
+                "inclusiveDurationMs": 363.808
+              },
+              "logs-viewport": {
+                "nodeIds": [
+                  18
+                ],
+                "allPaints": 19,
+                "withinNormalTransitions": 8,
+                "inclusiveDurationMs": 150.396
+              },
+              "logs-reveal": {
+                "nodeIds": [
+                  19
+                ],
+                "allPaints": 14,
+                "withinNormalTransitions": 8,
+                "inclusiveDurationMs": 130.245
+              },
+              "logs-content": {
+                "nodeIds": [
+                  20
+                ],
+                "allPaints": 14,
+                "withinNormalTransitions": 8,
+                "inclusiveDurationMs": 128.955
+              },
+              "logs-controls-actions": {
+                "nodeIds": [
+                  21
+                ],
+                "allPaints": 77,
+                "withinNormalTransitions": 67,
+                "inclusiveDurationMs": 19.941
+              },
+              "logs-search-reveal": {
+                "nodeIds": [
+                  22
+                ],
+                "allPaints": 14,
+                "withinNormalTransitions": 8,
+                "inclusiveDurationMs": 4.633
+              },
+              "logs-search": {
+                "nodeIds": [
+                  23
+                ],
+                "allPaints": 14,
+                "withinNormalTransitions": 8,
+                "inclusiveDurationMs": 4.324
+              }
+            }
+          },
+          "raster": {
+            "tasks": 1645,
+            "sumThreadCpuMs": 199.205,
+            "sumEventWallDurationMs": 232.806
+          },
+          "normalCycleLayersCreated": 72,
+          "normalPanelAnimationCompositeStatuses": {
+            "0": 48
+          },
+          "normalPanelAnimationUnsupportedProperties": {},
+          "normalTransitionDetails": [
+            {
+              "index": 1,
+              "direction": "expand",
+              "startFromTraceMs": 1226.887,
+              "durationMs": 367.597,
+              "viewportPaintsDuringAnimation": 1,
+              "compositeStatuses": [
+                {
+                  "compositeFailed": 0
+                }
+              ],
+              "firstViewportPaintFromStartMs": 98.366,
+              "firstViewportPaintDurationMs": 13.466,
+              "firstPaintStartToAnimationEndMs": 269.231,
+              "firstPaintEndToAnimationEndMs": 255.765
+            },
+            {
+              "index": 2,
+              "direction": "collapse",
+              "startFromTraceMs": 1795.1,
+              "durationMs": 272.562,
+              "viewportPaintsDuringAnimation": 1,
+              "compositeStatuses": [
+                {
+                  "compositeFailed": 0
+                }
+              ],
+              "firstViewportPaintFromStartMs": 15.186,
+              "firstViewportPaintDurationMs": 3.254,
+              "firstPaintStartToAnimationEndMs": 257.376,
+              "firstPaintEndToAnimationEndMs": 254.122
+            },
+            {
+              "index": 3,
+              "direction": "expand",
+              "startFromTraceMs": 2496.587,
+              "durationMs": 375.939,
+              "viewportPaintsDuringAnimation": 1,
+              "compositeStatuses": [
+                {
+                  "compositeFailed": 0
+                }
+              ],
+              "firstViewportPaintFromStartMs": 99.587,
+              "firstViewportPaintDurationMs": 15.868,
+              "firstPaintStartToAnimationEndMs": 276.352,
+              "firstPaintEndToAnimationEndMs": 260.484
+            },
+            {
+              "index": 4,
+              "direction": "collapse",
+              "startFromTraceMs": 3045.578,
+              "durationMs": 414.953,
+              "viewportPaintsDuringAnimation": 1,
+              "compositeStatuses": [
+                {
+                  "compositeFailed": 0
+                }
+              ],
+              "firstViewportPaintFromStartMs": 130.44,
+              "firstViewportPaintDurationMs": 5.546,
+              "firstPaintStartToAnimationEndMs": 284.513,
+              "firstPaintEndToAnimationEndMs": 278.967
+            },
+            {
+              "index": 5,
+              "direction": "expand",
+              "startFromTraceMs": 3862.211,
+              "durationMs": 384.82,
+              "viewportPaintsDuringAnimation": 1,
+              "compositeStatuses": [
+                {
+                  "compositeFailed": 0
+                }
+              ],
+              "firstViewportPaintFromStartMs": 109.157,
+              "firstViewportPaintDurationMs": 12.302,
+              "firstPaintStartToAnimationEndMs": 275.663,
+              "firstPaintEndToAnimationEndMs": 263.361
+            },
+            {
+              "index": 6,
+              "direction": "collapse",
+              "startFromTraceMs": 4403.735,
+              "durationMs": 293.612,
+              "viewportPaintsDuringAnimation": 1,
+              "compositeStatuses": [
+                {
+                  "compositeFailed": 0
+                }
+              ],
+              "firstViewportPaintFromStartMs": 15.596,
+              "firstViewportPaintDurationMs": 4.006,
+              "firstPaintStartToAnimationEndMs": 278.016,
+              "firstPaintEndToAnimationEndMs": 274.01
+            },
+            {
+              "index": 7,
+              "direction": "expand",
+              "startFromTraceMs": 5090.867,
+              "durationMs": 470.308,
+              "viewportPaintsDuringAnimation": 1,
+              "compositeStatuses": [
+                {
+                  "compositeFailed": 0
+                }
+              ],
+              "firstViewportPaintFromStartMs": 198.588,
+              "firstViewportPaintDurationMs": 17.913,
+              "firstPaintStartToAnimationEndMs": 271.72,
+              "firstPaintEndToAnimationEndMs": 253.807
+            },
+            {
+              "index": 8,
+              "direction": "collapse",
+              "startFromTraceMs": 5828.514,
+              "durationMs": 294.393,
+              "viewportPaintsDuringAnimation": 1,
+              "compositeStatuses": [
+                {
+                  "compositeFailed": 0
+                }
+              ],
+              "firstViewportPaintFromStartMs": 18.516,
+              "firstViewportPaintDurationMs": 3.818,
+              "firstPaintStartToAnimationEndMs": 275.877,
+              "firstPaintEndToAnimationEndMs": 272.059
+            }
+          ]
+        },
+        {
+          "label": "before",
+          "mode": "wrap-tail",
+          "tracePath": "smooth-before-cpu4-trace.json.1280.wrap-tail.trace.json",
+          "traceSpanMs": 6590.322,
+          "normalTransitions": 8,
+          "paint": {
+            "events": 444,
+            "inclusiveDurationMs": 713.862,
+            "mainThreadIntervalUnion": {
+              "count": 157,
+              "totalMs": 308.708,
+              "maxMs": 13.851
+            },
+            "documentIntervalUnion": {
+              "count": 157,
+              "totalMs": 308.708,
+              "maxMs": 13.851
+            },
+            "documentWithinNormalTransitions": {
+              "count": 90,
+              "totalMs": 152.143,
+              "maxMs": 9.452
+            },
+            "byRole": {
+              "#document": {
+                "nodeIds": [
+                  2
+                ],
+                "allPaints": 157,
+                "withinNormalTransitions": 90,
+                "inclusiveDurationMs": 308.708
+              },
+              "log-container": {
+                "nodeIds": [
+                  11
+                ],
+                "allPaints": 77,
+                "withinNormalTransitions": 32,
+                "inclusiveDurationMs": 189.583
+              },
+              "logs-viewport": {
+                "nodeIds": [
+                  17
+                ],
+                "allPaints": 123,
+                "withinNormalTransitions": 86,
+                "inclusiveDurationMs": 176.152
+              },
+              "logs-controls-actions": {
+                "nodeIds": [
+                  18
+                ],
+                "allPaints": 64,
+                "withinNormalTransitions": 54,
+                "inclusiveDurationMs": 15.418
+              }
+            }
+          },
+          "raster": {
+            "tasks": 3798,
+            "sumThreadCpuMs": 221.935,
+            "sumEventWallDurationMs": 261.011
+          },
+          "normalCycleLayersCreated": 44,
+          "normalPanelAnimationCompositeStatuses": {
+            "8192": 16,
+            "0": 8
+          },
+          "normalPanelAnimationUnsupportedProperties": {
+            "clip-path": 16
+          },
+          "normalTransitionDetails": [
+            {
+              "index": 1,
+              "direction": "expand",
+              "startFromTraceMs": 1001.677,
+              "durationMs": 373.626,
+              "viewportPaintsDuringAnimation": 6,
+              "compositeStatuses": [
+                {
+                  "compositeFailed": 8192,
+                  "unsupportedProperties": [
+                    "clip-path"
+                  ]
+                }
+              ],
+              "firstViewportPaintFromStartMs": 104.126,
+              "firstViewportPaintDurationMs": 7.978,
+              "firstPaintStartToAnimationEndMs": 269.5,
+              "firstPaintEndToAnimationEndMs": 261.522
+            },
+            {
+              "index": 2,
+              "direction": "collapse",
+              "startFromTraceMs": 1641.793,
+              "durationMs": 295.36,
+              "viewportPaintsDuringAnimation": 13,
+              "compositeStatuses": [
+                {
+                  "compositeFailed": 8192,
+                  "unsupportedProperties": [
+                    "clip-path"
+                  ]
+                }
+              ],
+              "firstViewportPaintFromStartMs": 15.542,
+              "firstViewportPaintDurationMs": 2.183,
+              "firstPaintStartToAnimationEndMs": 279.818,
+              "firstPaintEndToAnimationEndMs": 277.635
+            },
+            {
+              "index": 3,
+              "direction": "expand",
+              "startFromTraceMs": 2228.941,
+              "durationMs": 337.98,
+              "viewportPaintsDuringAnimation": 9,
+              "compositeStatuses": [
+                {
+                  "compositeFailed": 8192,
+                  "unsupportedProperties": [
+                    "clip-path"
+                  ]
+                }
+              ],
+              "firstViewportPaintFromStartMs": 69.174,
+              "firstViewportPaintDurationMs": 6.407,
+              "firstPaintStartToAnimationEndMs": 268.806,
+              "firstPaintEndToAnimationEndMs": 262.399
+            },
+            {
+              "index": 4,
+              "direction": "collapse",
+              "startFromTraceMs": 2720.176,
+              "durationMs": 266.461,
+              "viewportPaintsDuringAnimation": 13,
+              "compositeStatuses": [
+                {
+                  "compositeFailed": 8192,
+                  "unsupportedProperties": [
+                    "clip-path"
+                  ]
+                }
+              ],
+              "firstViewportPaintFromStartMs": 12.623,
+              "firstViewportPaintDurationMs": 1.905,
+              "firstPaintStartToAnimationEndMs": 253.838,
+              "firstPaintEndToAnimationEndMs": 251.933
+            },
+            {
+              "index": 5,
+              "direction": "expand",
+              "startFromTraceMs": 3275.976,
+              "durationMs": 376.283,
+              "viewportPaintsDuringAnimation": 10,
+              "compositeStatuses": [
+                {
+                  "compositeFailed": 8192,
+                  "unsupportedProperties": [
+                    "clip-path"
+                  ]
+                }
+              ],
+              "firstViewportPaintFromStartMs": 86.343,
+              "firstViewportPaintDurationMs": 6.779,
+              "firstPaintStartToAnimationEndMs": 289.94,
+              "firstPaintEndToAnimationEndMs": 283.161
+            },
+            {
+              "index": 6,
+              "direction": "collapse",
+              "startFromTraceMs": 3844.366,
+              "durationMs": 258.428,
+              "viewportPaintsDuringAnimation": 13,
+              "compositeStatuses": [
+                {
+                  "compositeFailed": 8192,
+                  "unsupportedProperties": [
+                    "clip-path"
+                  ]
+                }
+              ],
+              "firstViewportPaintFromStartMs": 11.679,
+              "firstViewportPaintDurationMs": 2.475,
+              "firstPaintStartToAnimationEndMs": 246.749,
+              "firstPaintEndToAnimationEndMs": 244.274
+            },
+            {
+              "index": 7,
+              "direction": "expand",
+              "startFromTraceMs": 4442.095,
+              "durationMs": 327.96,
+              "viewportPaintsDuringAnimation": 9,
+              "compositeStatuses": [
+                {
+                  "compositeFailed": 8192,
+                  "unsupportedProperties": [
+                    "clip-path"
+                  ]
+                }
+              ],
+              "firstViewportPaintFromStartMs": 70.175,
+              "firstViewportPaintDurationMs": 8.28,
+              "firstPaintStartToAnimationEndMs": 257.785,
+              "firstPaintEndToAnimationEndMs": 249.505
+            },
+            {
+              "index": 8,
+              "direction": "collapse",
+              "startFromTraceMs": 4924.031,
+              "durationMs": 304.5,
+              "viewportPaintsDuringAnimation": 13,
+              "compositeStatuses": [
+                {
+                  "compositeFailed": 8192,
+                  "unsupportedProperties": [
+                    "clip-path"
+                  ]
+                }
+              ],
+              "firstViewportPaintFromStartMs": 14.355,
+              "firstViewportPaintDurationMs": 2.134,
+              "firstPaintStartToAnimationEndMs": 290.145,
+              "firstPaintEndToAnimationEndMs": 288.011
+            }
+          ]
+        },
+        {
+          "label": "final",
+          "mode": "wrap-tail",
+          "tracePath": "smooth-final-cpu4-trace.json.1280.wrap-tail.trace.json",
+          "traceSpanMs": 6548.552,
+          "normalTransitions": 8,
+          "paint": {
+            "events": 420,
+            "inclusiveDurationMs": 823.031,
+            "mainThreadIntervalUnion": {
+              "count": 146,
+              "totalMs": 313.019,
+              "maxMs": 9.35
+            },
+            "documentIntervalUnion": {
+              "count": 146,
+              "totalMs": 313.019,
+              "maxMs": 9.35
+            },
+            "documentWithinNormalTransitions": {
+              "count": 82,
+              "totalMs": 149.182,
+              "maxMs": 9.319
+            },
+            "byRole": {
+              "#document": {
+                "nodeIds": [
+                  2
+                ],
+                "allPaints": 146,
+                "withinNormalTransitions": 82,
+                "inclusiveDurationMs": 313.019
+              },
+              "log-container": {
+                "nodeIds": [
+                  10
+                ],
+                "allPaints": 80,
+                "withinNormalTransitions": 29,
+                "inclusiveDurationMs": 218.63
+              },
+              "logs-viewport": {
+                "nodeIds": [
+                  17
+                ],
+                "allPaints": 25,
+                "withinNormalTransitions": 8,
+                "inclusiveDurationMs": 96.207
+              },
+              "logs-reveal": {
+                "nodeIds": [
+                  18
+                ],
+                "allPaints": 15,
+                "withinNormalTransitions": 8,
+                "inclusiveDurationMs": 71.983
+              },
+              "logs-content": {
+                "nodeIds": [
+                  19
+                ],
+                "allPaints": 15,
+                "withinNormalTransitions": 8,
+                "inclusiveDurationMs": 71.86
+              },
+              "logs-controls-actions": {
+                "nodeIds": [
+                  20
+                ],
+                "allPaints": 87,
+                "withinNormalTransitions": 72,
+                "inclusiveDurationMs": 19.786
+              },
+              "logs-search-reveal": {
+                "nodeIds": [
+                  21
+                ],
+                "allPaints": 15,
+                "withinNormalTransitions": 8,
+                "inclusiveDurationMs": 3.722
+              },
+              "logs-search": {
+                "nodeIds": [
+                  22
+                ],
+                "allPaints": 15,
+                "withinNormalTransitions": 8,
+                "inclusiveDurationMs": 3.61
+              }
+            }
+          },
+          "raster": {
+            "tasks": 1554,
+            "sumThreadCpuMs": 162.05,
+            "sumEventWallDurationMs": 187.893
+          },
+          "normalCycleLayersCreated": 72,
+          "normalPanelAnimationCompositeStatuses": {
+            "0": 48
+          },
+          "normalPanelAnimationUnsupportedProperties": {},
+          "normalTransitionDetails": [
+            {
+              "index": 1,
+              "direction": "expand",
+              "startFromTraceMs": 1114.605,
+              "durationMs": 364.731,
+              "viewportPaintsDuringAnimation": 1,
+              "compositeStatuses": [
+                {
+                  "compositeFailed": 0
+                }
+              ],
+              "firstViewportPaintFromStartMs": 103.235,
+              "firstViewportPaintDurationMs": 8.086,
+              "firstPaintStartToAnimationEndMs": 261.496,
+              "firstPaintEndToAnimationEndMs": 253.41
+            },
+            {
+              "index": 2,
+              "direction": "collapse",
+              "startFromTraceMs": 1632.096,
+              "durationMs": 278.676,
+              "viewportPaintsDuringAnimation": 1,
+              "compositeStatuses": [
+                {
+                  "compositeFailed": 0
+                }
+              ],
+              "firstViewportPaintFromStartMs": 15.555,
+              "firstViewportPaintDurationMs": 3.655,
+              "firstPaintStartToAnimationEndMs": 263.121,
+              "firstPaintEndToAnimationEndMs": 259.466
+            },
+            {
+              "index": 3,
+              "direction": "expand",
+              "startFromTraceMs": 2188.764,
+              "durationMs": 414.205,
+              "viewportPaintsDuringAnimation": 1,
+              "compositeStatuses": [
+                {
+                  "compositeFailed": 0
+                }
+              ],
+              "firstViewportPaintFromStartMs": 73.529,
+              "firstViewportPaintDurationMs": 7.862,
+              "firstPaintStartToAnimationEndMs": 340.676,
+              "firstPaintEndToAnimationEndMs": 332.814
+            },
+            {
+              "index": 4,
+              "direction": "collapse",
+              "startFromTraceMs": 2745.572,
+              "durationMs": 266.799,
+              "viewportPaintsDuringAnimation": 1,
+              "compositeStatuses": [
+                {
+                  "compositeFailed": 0
+                }
+              ],
+              "firstViewportPaintFromStartMs": 14.937,
+              "firstViewportPaintDurationMs": 2.58,
+              "firstPaintStartToAnimationEndMs": 251.862,
+              "firstPaintEndToAnimationEndMs": 249.282
+            },
+            {
+              "index": 5,
+              "direction": "expand",
+              "startFromTraceMs": 3302.205,
+              "durationMs": 341.497,
+              "viewportPaintsDuringAnimation": 1,
+              "compositeStatuses": [
+                {
+                  "compositeFailed": 0
+                }
+              ],
+              "firstViewportPaintFromStartMs": 69.695,
+              "firstViewportPaintDurationMs": 6.74,
+              "firstPaintStartToAnimationEndMs": 271.802,
+              "firstPaintEndToAnimationEndMs": 265.062
+            },
+            {
+              "index": 6,
+              "direction": "collapse",
+              "startFromTraceMs": 3787.595,
+              "durationMs": 285.363,
+              "viewportPaintsDuringAnimation": 1,
+              "compositeStatuses": [
+                {
+                  "compositeFailed": 0
+                }
+              ],
+              "firstViewportPaintFromStartMs": 13.61,
+              "firstViewportPaintDurationMs": 2.607,
+              "firstPaintStartToAnimationEndMs": 271.753,
+              "firstPaintEndToAnimationEndMs": 269.146
+            },
+            {
+              "index": 7,
+              "direction": "expand",
+              "startFromTraceMs": 4410.255,
+              "durationMs": 359.334,
+              "viewportPaintsDuringAnimation": 1,
+              "compositeStatuses": [
+                {
+                  "compositeFailed": 0
+                }
+              ],
+              "firstViewportPaintFromStartMs": 85.354,
+              "firstViewportPaintDurationMs": 8.434,
+              "firstPaintStartToAnimationEndMs": 273.98,
+              "firstPaintEndToAnimationEndMs": 265.546
+            },
+            {
+              "index": 8,
+              "direction": "collapse",
+              "startFromTraceMs": 4970.86,
+              "durationMs": 286.704,
+              "viewportPaintsDuringAnimation": 1,
+              "compositeStatuses": [
+                {
+                  "compositeFailed": 0
+                }
+              ],
+              "firstViewportPaintFromStartMs": 13.433,
+              "firstViewportPaintDurationMs": 2.041,
+              "firstPaintStartToAnimationEndMs": 273.271,
+              "firstPaintEndToAnimationEndMs": 271.23
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "validation": {
+    "svelteCheck": {
+      "errors": 0,
+      "warnings": 0
+    },
+    "productionBuild": "passed",
+    "logViewUnitTests": {
+      "passed": 17,
+      "failed": 0
+    },
+    "applicationLogsE2E": {
+      "passed": 15,
+      "failed": 0
+    },
+    "visualReviewViewports": [
+      [
+        1280,
+        900
+      ],
+      [
+        390,
+        844
+      ]
+    ],
+    "formatAndDiff": "passed"
+  }
+}
