@@ -246,7 +246,7 @@ test("draft survives tab navigation without a footer; invalid empty chain cannot
 test("Settings shortcut shows the localized overlay and clears it on a rejected write", async ({
   page,
 }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
+  await page.setViewportSize({ width: 360, height: 800 });
   await page.addInitScript(() => localStorage.setItem("locale", JSON.stringify({ value: "ru" })));
   const state = await backend(page);
   state.failure = "reject";
@@ -274,6 +274,17 @@ test("Settings shortcut shows the localized overlay and clears it on a rejected 
     await expect(overlay).toBeVisible();
     await expect(overlay).toHaveText("сохранение изменений...");
     await expect(overlay).toBeFocused();
+    // A centered flex item can still leave wrapped text at the screen edge.
+    const offsets = await overlay.locator(".content").evaluate(async (content) => {
+      await document.fonts.ready;
+      const text = document.createRange();
+      text.selectNodeContents(content);
+      return Array.from(text.getClientRects(), ({ left, right }) =>
+        Math.abs((left + right - window.innerWidth) / 2),
+      );
+    });
+    expect(offsets.length).toBeGreaterThan(0);
+    expect(Math.max(...offsets)).toBeLessThan(2);
   } finally {
     write.resolve();
   }
