@@ -28,27 +28,15 @@ static bool configured_enabled(const mt_ruleset_t *rs) {
 
 /* ---- growable new-subnet lists (sync() scratch state) ------------------- */
 
-typedef struct new4_entry {
-    mt_ipv4_subnet_t subnet;
-    bool has_ttl;
-    uint32_t ttl;
-} new4_entry_t;
-
 typedef struct new4_list {
-    new4_entry_t *items;
+    mt_ipset_entry4_t *items;
     size_t n;
     size_t cap;
     mt_lookup_t index;
 } new4_list_t;
 
-typedef struct new6_entry {
-    mt_ipv6_subnet_t subnet;
-    bool has_ttl;
-    uint32_t ttl;
-} new6_entry_t;
-
 typedef struct new6_list {
-    new6_entry_t *items;
+    mt_ipset_entry6_t *items;
     size_t n;
     size_t cap;
     mt_lookup_t index;
@@ -68,16 +56,17 @@ static mt_err_t new4_upsert(new4_list_t *l, mt_ipv4_subnet_t key, bool has_ttl, 
     if (mt_lookup_get(&l->index, bytes, sizeof(bytes), &i)) {
         if (!l->items || i >= l->n) { return MT_ERR_STATE; }
         if (improve_only) {
-            bool should_overwrite = l->items[i].has_ttl && has_ttl && ttl > l->items[i].ttl;
+            bool should_overwrite = l->items[i].has_timeout && has_ttl && ttl > l->items[i].timeout;
             if (!should_overwrite) { return MT_OK; }
         }
-        l->items[i].has_ttl = has_ttl;
-        l->items[i].ttl = ttl;
+        l->items[i].has_timeout = has_ttl;
+        l->items[i].timeout = ttl;
         return MT_OK;
     }
     if (l->n == l->cap) {
+        if (l->cap > SIZE_MAX / 2 / sizeof(*l->items)) { return MT_ERR_NOMEM; }
         size_t ncap = l->cap ? l->cap * 2 : 16;
-        new4_entry_t *p = realloc(l->items, ncap * sizeof(*p));
+        mt_ipset_entry4_t *p = realloc(l->items, ncap * sizeof(*p));
         if (!p) { return MT_ERR_NOMEM; }
         l->items = p;
         l->cap = ncap;
@@ -85,8 +74,8 @@ static mt_err_t new4_upsert(new4_list_t *l, mt_ipv4_subnet_t key, bool has_ttl, 
     mt_err_t err = mt_lookup_put(&l->index, bytes, sizeof(bytes), l->n, NULL);
     if (err != MT_OK) { return err; }
     l->items[l->n].subnet = key;
-    l->items[l->n].has_ttl = has_ttl;
-    l->items[l->n].ttl = ttl;
+    l->items[l->n].has_timeout = has_ttl;
+    l->items[l->n].timeout = ttl;
     l->n++;
     return MT_OK;
 }
@@ -100,16 +89,17 @@ static mt_err_t new6_upsert(new6_list_t *l, mt_ipv6_subnet_t key, bool has_ttl, 
     if (mt_lookup_get(&l->index, bytes, sizeof(bytes), &i)) {
         if (!l->items || i >= l->n) { return MT_ERR_STATE; }
         if (improve_only) {
-            bool should_overwrite = l->items[i].has_ttl && has_ttl && ttl > l->items[i].ttl;
+            bool should_overwrite = l->items[i].has_timeout && has_ttl && ttl > l->items[i].timeout;
             if (!should_overwrite) { return MT_OK; }
         }
-        l->items[i].has_ttl = has_ttl;
-        l->items[i].ttl = ttl;
+        l->items[i].has_timeout = has_ttl;
+        l->items[i].timeout = ttl;
         return MT_OK;
     }
     if (l->n == l->cap) {
+        if (l->cap > SIZE_MAX / 2 / sizeof(*l->items)) { return MT_ERR_NOMEM; }
         size_t ncap = l->cap ? l->cap * 2 : 16;
-        new6_entry_t *p = realloc(l->items, ncap * sizeof(*p));
+        mt_ipset_entry6_t *p = realloc(l->items, ncap * sizeof(*p));
         if (!p) { return MT_ERR_NOMEM; }
         l->items = p;
         l->cap = ncap;
@@ -117,8 +107,8 @@ static mt_err_t new6_upsert(new6_list_t *l, mt_ipv6_subnet_t key, bool has_ttl, 
     mt_err_t err = mt_lookup_put(&l->index, bytes, sizeof(bytes), l->n, NULL);
     if (err != MT_OK) { return err; }
     l->items[l->n].subnet = key;
-    l->items[l->n].has_ttl = has_ttl;
-    l->items[l->n].ttl = ttl;
+    l->items[l->n].has_timeout = has_ttl;
+    l->items[l->n].timeout = ttl;
     l->n++;
     return MT_OK;
 }
@@ -362,53 +352,47 @@ mt_err_t mt_ruleset_on_link_up(mt_ruleset_t *rs) {
 }
 
 mt_err_t mt_ruleset_on_addr_change(mt_ruleset_t *rs) {
-    if (!rs->enabled) { return MT_OK; }
-    if (!configured_enabled(rs)) { return MT_OK; }
-    if (!rs->ipset_to_link) { return MT_OK; }
-    return mt_ipset_to_link_on_addr_change(rs->ipset_to_link);
+    return mt_ruleset_on_link_up(rs);
 }
 
 /* ---- sync ------------------------------------------------------------------ */
 
 static mt_err_t sync_collect_addresses(mt_cache_t *cache, const char *name, int64_t now,
                                        new4_list_t *new4, new6_list_t *new6) {
-    mt_cache_addr_t *addrs = NULL;
-    size_t n_addrs = 0;
-    mt_err_t err = mt_cache_get_addresses(cache, name, now, &addrs, &n_addrs);
-    if (err != MT_OK) { return err; }
-
-    for (size_t a = 0; a < n_addrs; a++) {
-        int64_t remain = addrs[a].deadline - now;
-        if (remain <= 0) { continue; }
+    mt_cache_addresses_t addrs = mt_cache_view_addresses(cache, name, now);
+    mt_err_t err = MT_OK;
+    for (size_t a = 0; a < addrs.n; a++) {
+        const mt_cache_addr_t *addr = &addrs.items[a];
+        if (addr->deadline <= now) { continue; }
+        int64_t remain = addr->deadline - now;
         uint32_t ttl = (uint32_t)remain;
-        if (addrs[a].addr_len == 4) {
+        if (addr->addr_len == 4) {
             mt_ipv4_subnet_t subnet = {.cidr = 0};
-            memcpy(subnet.addr, addrs[a].addr, 4);
+            memcpy(subnet.addr, addr->addr, 4);
             err = new4_upsert(new4, subnet, true, ttl, true);
-        } else if (addrs[a].addr_len == 16) {
+        } else if (addr->addr_len == 16) {
             mt_ipv6_subnet_t subnet = {.cidr = 0};
-            memcpy(subnet.addr, addrs[a].addr, 16);
+            memcpy(subnet.addr, addr->addr, 16);
             err = new6_upsert(new6, subnet, true, ttl, true);
         }
         if (err != MT_OK) { break; }
     }
-    free(addrs);
     return err;
 }
 
 /* Limit the extra index to a block of rules, not an entire subscription.
  * Storage also depends on the lengths and kinds of these rules. Each block
- * scans the cache once; exact/namespace rules use the existing hash/trie. */
+ * scans the cache once. Exact rules use the cache's own hash table. */
 #define SYNC_MATCH_RULES 4096u
 
-static mt_err_t sync_flush_matches(mt_matcher_t **matcher, char **known, size_t n_known,
+static mt_err_t sync_flush_matches(mt_matcher_t **matcher, const mt_cache_names_t *known,
                                    mt_cache_t *cache, int64_t now,
                                    new4_list_t *new4, new6_list_t *new6) {
     if (!*matcher) { return MT_OK; }
     mt_err_t err = MT_OK;
-    for (size_t k = 0; k < n_known && err == MT_OK; k++) {
-        if (mt_matcher_match(*matcher, known[k])) {
-            err = sync_collect_addresses(cache, known[k], now, new4, new6);
+    for (size_t k = 0; k < known->n && err == MT_OK; k++) {
+        if (mt_matcher_match(*matcher, known->items[k])) {
+            err = sync_collect_addresses(cache, known->items[k], now, new4, new6);
         }
     }
     mt_matcher_free(*matcher);
@@ -418,10 +402,8 @@ static mt_err_t sync_flush_matches(mt_matcher_t **matcher, char **known, size_t 
 
 static void sync_build_new_lists(mt_ruleset_t *rs, mt_cache_t *cache, int64_t now,
                                  new4_list_t *new4, new6_list_t *new6, mt_err_t *err) {
-    char **known = NULL;
-    size_t n_known = 0;
-    *err = mt_cache_list_known_domains(cache, &known, &n_known);
-    if (*err != MT_OK) { return; }
+    mt_cache_names_t names = {0};
+    *err = MT_OK;
 
     const mt_group_t *g = rs->group;
     mt_matcher_t *matcher = NULL;
@@ -442,7 +424,7 @@ static void sync_build_new_lists(mt_ruleset_t *rs, mt_cache_t *cache, int64_t no
              * in these lists, though the kernel treats them as the same host.
              * Flush before static rules to retain their relative write order.
              * Within a dynamic block, TTL=max is commutative. */
-            *err = sync_flush_matches(&matcher, known, n_known, cache, now, new4, new6);
+            *err = sync_flush_matches(&matcher, &names, cache, now, new4, new6);
             n_indexed = 0;
             if (*err != MT_OK) { break; }
         }
@@ -480,16 +462,33 @@ static void sync_build_new_lists(mt_ruleset_t *rs, mt_cache_t *cache, int64_t no
             continue;
         }
 
-        if (n_known == 0) { continue; }
+        /* Exact matching and the cache use the same case-sensitive names.
+         * A direct lookup follows CNAMEs with the normal TTL checks. Like
+         * other dynamic matches this may commute within a block, but never
+         * across a static subnet (flushed above). */
+        if (strcmp(rule->type, MT_RULE_DOMAIN) == 0) {
+            if (mt_cache_domain_count(cache)) {
+                *err = sync_collect_addresses(cache, rule->rule, now, new4, new6);
+            }
+            continue;
+        }
+
+        /* Only pattern rules need a full list. The loop thread keeps
+         * borrowed names stable across matcher blocks. */
+        if (!names.items) {
+            *err = mt_cache_view_domains(cache, &names);
+            if (*err != MT_OK) { break; }
+        }
+        if (names.n == 0) { continue; }
         if (legacy_namespace) {
             mt_rule_matcher_t *rm = mt_rule_matcher_new(rule->type, rule->rule);
             if (!rm) {
                 *err = MT_ERR_NOMEM;
                 break;
             }
-            for (size_t k = 0; k < n_known && *err == MT_OK; k++) {
-                if (mt_rule_matcher_match(rm, known[k])) {
-                    *err = sync_collect_addresses(cache, known[k], now, new4, new6);
+            for (size_t k = 0; k < names.n && *err == MT_OK; k++) {
+                if (mt_rule_matcher_match(rm, names.items[k])) {
+                    *err = sync_collect_addresses(cache, names.items[k], now, new4, new6);
                 }
             }
             mt_rule_matcher_free(rm);
@@ -504,33 +503,31 @@ static void sync_build_new_lists(mt_ruleset_t *rs, mt_cache_t *cache, int64_t no
     }
 
     if (*err == MT_OK) {
-        *err = sync_flush_matches(&matcher, known, n_known, cache, now, new4, new6);
+        *err = sync_flush_matches(&matcher, &names, cache, now, new4, new6);
     }
     mt_matcher_free(matcher);
-    mt_cache_free_strings(known, n_known);
+    mt_cache_release_names(&names);
 }
 
-static mt_err_t sync_replace(mt_ruleset_t *rs, const new4_list_t *new4,
-                               const new6_list_t *new6, uint64_t elapsed) {
-    mt_ipset_entry4_t *v4 = new4->n ? calloc(new4->n, sizeof(*v4)) : NULL;
-    mt_ipset_entry6_t *v6 = new6->n ? calloc(new6->n, sizeof(*v6)) : NULL;
-    if ((new4->n && !v4) || (new6->n && !v6)) { free(v4); free(v6); return MT_ERR_NOMEM; }
+/* The construction indexes have been released. Compact in place, keeping
+ * first-insertion order (including implicit versus explicit host CIDRs).
+ * The ipset layer borrows both lists for the duration of replace. */
+static mt_err_t sync_replace(mt_ruleset_t *rs, new4_list_t *new4,
+                             new6_list_t *new6, uint64_t elapsed) {
     size_t n4 = 0, n6 = 0;
     for (size_t i = 0; i < new4->n; i++) {
-        if (new4->items[i].has_ttl && new4->items[i].ttl <= elapsed) { continue; }
-        v4[n4].subnet = new4->items[i].subnet;
-        v4[n4].has_timeout = new4->items[i].has_ttl;
-        v4[n4++].timeout = new4->items[i].has_ttl ? new4->items[i].ttl - (uint32_t)elapsed : 0;
+        mt_ipset_entry4_t entry = new4->items[i];
+        if (entry.has_timeout && entry.timeout <= elapsed) { continue; }
+        if (entry.has_timeout) { entry.timeout -= (uint32_t)elapsed; }
+        new4->items[n4++] = entry;
     }
     for (size_t i = 0; i < new6->n; i++) {
-        if (new6->items[i].has_ttl && new6->items[i].ttl <= elapsed) { continue; }
-        v6[n6].subnet = new6->items[i].subnet;
-        v6[n6].has_timeout = new6->items[i].has_ttl;
-        v6[n6++].timeout = new6->items[i].has_ttl ? new6->items[i].ttl - (uint32_t)elapsed : 0;
+        mt_ipset_entry6_t entry = new6->items[i];
+        if (entry.has_timeout && entry.timeout <= elapsed) { continue; }
+        if (entry.has_timeout) { entry.timeout -= (uint32_t)elapsed; }
+        new6->items[n6++] = entry;
     }
-    mt_err_t err = mt_ipset_replace(rs->ipset, v4, n4, v6, n6);
-    free(v4); free(v6);
-    return err;
+    return mt_ipset_replace(rs->ipset, new4->items, n4, new6->items, n6);
 }
 
 mt_err_t mt_ruleset_sync(mt_ruleset_t *rs, mt_cache_t *cache, int64_t now) {
@@ -544,14 +541,16 @@ mt_err_t mt_ruleset_sync(mt_ruleset_t *rs, mt_cache_t *cache, int64_t now) {
     struct timespec begin, finish;
     if (clock_gettime(CLOCK_MONOTONIC, &begin) != 0) { return MT_ERR_IO; }
     sync_build_new_lists(rs, cache, now, &new4, &new6, &err);
+    /* The ipset layer builds its own index with normalized host CIDRs.
+     * Release the construction indexes before allocating the next pair. */
+    mt_lookup_clear(&new4.index);
+    mt_lookup_clear(&new6.index);
     if (err == MT_OK && clock_gettime(CLOCK_MONOTONIC, &finish) != 0) { err = MT_ERR_IO; }
     if (err == MT_OK) {
         uint64_t elapsed = finish.tv_sec > begin.tv_sec ? (uint64_t)(finish.tv_sec - begin.tv_sec) : 0;
         err = sync_replace(rs, &new4, &new6, elapsed);
     }
 
-    mt_lookup_clear(&new4.index);
-    mt_lookup_clear(&new6.index);
     free(new4.items);
     free(new6.items);
     return err;

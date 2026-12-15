@@ -202,21 +202,29 @@ mt_err_t mt_rtnl_route_del_blackhole(mt_rtnl_t *r, int family, uint32_t table, u
     return mt_err_from_errno(code);
 }
 
-mt_err_t mt_rtnl_route_add_iface(mt_rtnl_t *r, int family, uint32_t table, uint32_t priority,
-                                 int oif, const uint8_t *gw, uint8_t gw_len, bool *enodev) {
-    *enodev = false;
+/* The three interface-route requests differ only in command, flags and
+ * acknowledgement handling. Keep each operation's errno contract below. */
+static mt_err_t send_iface_route(mt_rtnl_t *r, uint16_t command, uint16_t flags, int family,
+                                uint32_t table, uint32_t priority, int oif,
+                                const uint8_t *gw, uint8_t gw_len, int *code) {
     uint8_t buf[MT_RTNL_REQBUF];
     memset(buf, 0, sizeof(buf));
     struct nlmsghdr *nlh = put_route_header(
-        buf, RTM_NEWROUTE, NLM_F_REQUEST | NLM_F_CREATE | NLM_F_EXCL | NLM_F_ACK, ++r->seq, family,
+        buf, command, NLM_F_REQUEST | NLM_F_ACK | flags, ++r->seq, family,
         table, RTN_UNICAST);
     if (table >= 256) { mnl_attr_put_u32(nlh, RTA_TABLE, table); }
     mnl_attr_put_u32(nlh, RTA_PRIORITY, priority);
     mnl_attr_put_u32(nlh, RTA_OIF, (uint32_t)oif);
     if (gw && gw_len > 0) { mnl_attr_put(nlh, RTA_GATEWAY, gw_len, gw); }
+    return nl_execute(r, nlh, code, NULL, NULL);
+}
 
+mt_err_t mt_rtnl_route_add_iface(mt_rtnl_t *r, int family, uint32_t table, uint32_t priority,
+                                 int oif, const uint8_t *gw, uint8_t gw_len, bool *enodev) {
+    *enodev = false;
     int code = 0;
-    mt_err_t err = nl_execute(r, nlh, &code, NULL, NULL);
+    mt_err_t err = send_iface_route(r, RTM_NEWROUTE, NLM_F_CREATE | NLM_F_EXCL, family,
+                                   table, priority, oif, gw, gw_len, &code);
     if (err != MT_OK) { return err; }
     if (code == ENODEV) {
         *enodev = true;
@@ -227,20 +235,11 @@ mt_err_t mt_rtnl_route_add_iface(mt_rtnl_t *r, int family, uint32_t table, uint3
 }
 
 mt_err_t mt_rtnl_route_replace_iface(mt_rtnl_t *r, int family, uint32_t table, uint32_t priority,
-                                 int oif, const uint8_t *gw, uint8_t gw_len, bool *enodev) {
+                                     int oif, const uint8_t *gw, uint8_t gw_len, bool *enodev) {
     *enodev = false;
-    uint8_t buf[MT_RTNL_REQBUF];
-    memset(buf, 0, sizeof(buf));
-    struct nlmsghdr *nlh = put_route_header(
-        buf, RTM_NEWROUTE, NLM_F_REQUEST | NLM_F_CREATE | NLM_F_REPLACE | NLM_F_ACK, ++r->seq, family,
-        table, RTN_UNICAST);
-    if (table >= 256) { mnl_attr_put_u32(nlh, RTA_TABLE, table); }
-    mnl_attr_put_u32(nlh, RTA_PRIORITY, priority);
-    mnl_attr_put_u32(nlh, RTA_OIF, (uint32_t)oif);
-    if (gw && gw_len > 0) { mnl_attr_put(nlh, RTA_GATEWAY, gw_len, gw); }
-
     int code = 0;
-    mt_err_t err = nl_execute(r, nlh, &code, NULL, NULL);
+    mt_err_t err = send_iface_route(r, RTM_NEWROUTE, NLM_F_CREATE | NLM_F_REPLACE, family,
+                                   table, priority, oif, gw, gw_len, &code);
     if (err != MT_OK) { return err; }
     if (code == ENODEV || code == ENETDOWN || code == ENETUNREACH) {
         *enodev = true;
@@ -252,17 +251,9 @@ mt_err_t mt_rtnl_route_replace_iface(mt_rtnl_t *r, int family, uint32_t table, u
 
 mt_err_t mt_rtnl_route_del_iface(mt_rtnl_t *r, int family, uint32_t table, uint32_t priority,
                                  int oif, const uint8_t *gw, uint8_t gw_len) {
-    uint8_t buf[MT_RTNL_REQBUF];
-    memset(buf, 0, sizeof(buf));
-    struct nlmsghdr *nlh = put_route_header(buf, RTM_DELROUTE, NLM_F_REQUEST | NLM_F_ACK, ++r->seq,
-                                            family, table, RTN_UNICAST);
-    if (table >= 256) { mnl_attr_put_u32(nlh, RTA_TABLE, table); }
-    mnl_attr_put_u32(nlh, RTA_PRIORITY, priority);
-    mnl_attr_put_u32(nlh, RTA_OIF, (uint32_t)oif);
-    if (gw && gw_len > 0) { mnl_attr_put(nlh, RTA_GATEWAY, gw_len, gw); }
-
     int code = 0;
-    mt_err_t err = nl_execute(r, nlh, &code, NULL, NULL);
+    mt_err_t err = send_iface_route(r, RTM_DELROUTE, 0, family,
+                                   table, priority, oif, gw, gw_len, &code);
     if (err != MT_OK) { return err; }
     if (code == 0 || code == ESRCH) { return MT_OK; }
     return mt_err_from_errno(code);
