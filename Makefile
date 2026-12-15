@@ -133,7 +133,7 @@ endif
 # Incremental data
 
 BACKEND_DEPENDENCIES :=
-BACKEND_SOURCES := $(shell find ./src/backend-c/src ./src/backend-c/include -type f \( -name '*.c' -o -name '*.h' \) 2>/dev/null)
+BACKEND_SOURCES := ./src/backend-c/Makefile $(shell find ./src/backend-c/src ./src/backend-c/include -type f \( -name '*.c' -o -name '*.h' -o -name '*.inc' \) 2>/dev/null)
 BACKEND_BUILD_PROPERTIES := PLATFORM=\"$(PLATFORM)\" TARGET=\"$(TARGET)\" PKG_VERSION=\"$(PKG_VERSION)\" PKG_REVISION=\"$(PKG_REVISION)\" CROSS_COMPILE=\"$(CROSS_COMPILE)\" SYSROOT=\"$(SYSROOT)\" ENTWARE_KN=\"$(ENTWARE_KN)\"
 
 FRONTEND_DEPENDENCIES := ./src/frontend/package.json ./src/frontend/bun.lock ./src/frontend/bunfig.toml
@@ -207,7 +207,8 @@ $(STAMPS_DIR)/build-backend-$(UNIQUE_NAME): $(STAMPS_DIR)/download-backend $(BAC
 	    $(if $(CROSS_COMPILE),CROSS_COMPILE="$(CROSS_COMPILE)") \
 	    $(if $(SYSROOT),SYSROOT="$(SYSROOT)") \
 	    $(if $(ENTWARE_KN),ENTWARE_KN=1)
-	cp "./src/backend-c/build/$(UNIQUE_NAME)/magitrickled-c" "$(COMPILE_DIR)/magitrickled"
+	$(CROSS_COMPILE)strip --strip-unneeded -o "$(COMPILE_DIR)/magitrickled" \
+	    "./src/backend-c/build/$(UNIQUE_NAME)/magitrickled-c"
 
 	@mkdir -p $(STAMPS_DIR)
 	@touch "$(STAMPS_DIR)/build-backend-$(UNIQUE_NAME)"
@@ -312,9 +313,17 @@ ifeq ($(PLATFORM),openwrt)
 	echo "Depends: libc, iptables-nft, iptables-mod-conntrack-extra, kmod-ipt-nat, kmod-ipt-ipset, ip6tables-nft, $(DEPS_IPK), libcjson" >> $(IPK_CONTROL_DIR)/control
 endif
 
-	tar -C "$(IPK_CONTROL_DIR)" -czvf "$(IPK_DIR)/control.tar.gz" --owner=0 --group=0 .
-	tar -C "$(ROOT_DIR)" -czvf "$(IPK_DIR)/data.tar.gz" --owner=0 --group=0 .
-	tar -C "$(IPK_DIR)" -czvf "$(BUILDS_DIR)/$(PKG_NAME)_$(PKG_VERSION)-$(PKG_REVISION)_$(UNIQUE_NAME).ipk" --owner=0 --group=0 ./debian-binary ./control.tar.gz ./data.tar.gz
+	tar -C "$(IPK_CONTROL_DIR)" -I 'gzip -9n' -cvf "$(IPK_DIR)/control.tar.gz" --owner=0 --group=0 .
+ifeq ($(IPK_ZOPFLI),1)
+	# Zopfli needs a seekable input. Keep the same gzip format for opkg.
+	tar -C "$(ROOT_DIR)" -cvf "$(IPK_DIR)/data.tar" --owner=0 --group=0 .
+	zopfli --gzip --i5 -c "$(IPK_DIR)/data.tar" > "$(IPK_DIR)/data.tar.gz"
+	gzip -dc "$(IPK_DIR)/data.tar.gz" | cmp - "$(IPK_DIR)/data.tar"
+	rm -f "$(IPK_DIR)/data.tar"
+else
+	tar -C "$(ROOT_DIR)" -I 'gzip -9n' -cvf "$(IPK_DIR)/data.tar.gz" --owner=0 --group=0 .
+endif
+	tar -C "$(IPK_DIR)" -I 'gzip -9n' -cvf "$(BUILDS_DIR)/$(PKG_NAME)_$(PKG_VERSION)-$(PKG_REVISION)_$(UNIQUE_NAME).ipk" --owner=0 --group=0 ./debian-binary ./control.tar.gz ./data.tar.gz
 
 package_apk: prepare_files $(BUILD_KEY_APK_SEC)
 	rm -rf $(ROOT_APK_DIR)

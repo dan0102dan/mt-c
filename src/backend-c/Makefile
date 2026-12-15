@@ -52,6 +52,13 @@ CFLAGS   += $(CSTD) $(OPT) $(WARNINGS) -Iinclude -MMD -MP \
             $(if $(filter 1,$(ENTWARE_KN)),-DMT_ENTWARE_KN) \
             $(if $(filter entware,$(PLATFORM)),-DMT_PLATFORM_ENTWARE) \
             $(if $(filter openwrt,$(PLATFORM)),-DMT_PLATFORM_OPENWRT)
+# Keep the SDK's optimization level and ABI flags. Only the packaged C
+# daemon drops unreachable sections. It has no asynchronous unwinder.
+# A profiling build can restore unwind tables via CFLAGS_EXTRA.
+ifneq ($(filter entware openwrt,$(PLATFORM)),)
+CFLAGS += -ffunction-sections -fdata-sections -fno-asynchronous-unwind-tables
+DAEMON_LDFLAGS := -Wl,--gc-sections
+endif
 # CI passes CFLAGS_EXTRA=-Werror; local builds stay warning-tolerant.
 CFLAGS_EXTRA ?=
 CFLAGS   += $(CFLAGS_EXTRA)
@@ -260,7 +267,7 @@ core: $(CORE_OBJS)
 
 $(BUILDDIR)/magitrickled-c: $(LIB_OBJS) $(MAIN_OBJ)
 	@mkdir -p $(dir $@)
-	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS) $(DEP_LIBS)
+	$(CC) $(DAEMON_LDFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS) $(DEP_LIBS)
 
 $(BUILDDIR)/mt-configtool: $(LIB_OBJS) $(CONFIGTOOL_OBJ)
 	@mkdir -p $(dir $@)
@@ -594,7 +601,7 @@ $(BUILDDIR)/.update-build-info: update-build-info-force
 	@printf '%s\n' '$(MT_VERSION)|$(MT_BUILD_TARGET)|$(MT_PACKAGE_REVISION)|$(PLATFORM)|$(ENTWARE_KN)' > $@.tmp
 	@cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@
 
-$(LIB_OBJS) $(MAIN_OBJ): $(BUILDDIR)/.update-build-info
+$(LIB_OBJS) $(MAIN_OBJ): $(BUILDDIR)/.update-build-info Makefile
 
 -include $(LIB_OBJS:.o=.d) $(MAIN_OBJ:.o=.d)
 
