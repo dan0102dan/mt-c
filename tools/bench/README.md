@@ -49,6 +49,40 @@ for the baseline revision, loopback UDP/TCP comparison and limits of these
 measurements. The separate subscription fault test runs the full daemon
 and requires a disposable network and filesystem.
 
+## HTTP response allocations
+
+[http_static.c](http_static.c) serves one file over loopback through the
+daemon's HTTP server and static handler. The client checks the status and
+every byte. The counters cover application code in the event loop from
+accept until delivery, including headers and connection state. They
+exclude shared-library internals, the client and server setup. Requested
+bytes are cumulative allocation sizes, which can exceed peak live memory.
+
+To compare revisions, point `src` at each backend tree in turn. From the
+repository root with Bash, GCC, cJSON and Python 3, run
+
+```bash
+src=src/backend-c
+tmp=$(mktemp -d)
+gcc -std=c11 -O2 -fno-builtin -D_POSIX_C_SOURCE=200809L -DCOUNT_ALLOCATIONS \
+    -I"$src/include" tools/bench/http_static.c "$src"/src/api/{httpd,staticfiles,json}.c \
+    "$src"/src/platform/loop.c "$src"/src/util/{err,queue}.c -lcjson -pthread \
+    -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=strdup -o "$tmp/http-static"
+python3 - "$tmp/http-static" "$tmp/test.js" <<'PY'
+import http.client, pathlib, subprocess, sys
+asset = pathlib.Path(sys.argv[2])
+asset.write_bytes(bytes(range(256)) * 4096)
+with subprocess.Popen([sys.argv[1], asset.parent], stdout=subprocess.PIPE, text=True) as server:
+    client = http.client.HTTPConnection("127.0.0.1", int(server.stdout.readline()), timeout=10)
+    client.request("GET", "/" + asset.name, headers={"Connection": "close"})
+    response = client.getresponse()
+    assert response.status == 200 and response.read() == asset.read_bytes()
+    client.close()
+    assert server.wait(timeout=10) == 0
+    print(server.stdout.read().strip())
+PY
+```
+
 ## Components
 
 - `dnsstub` — fixed-answer upstream DNS (UDP+TCP; `-cname N` adds a CNAME

@@ -474,7 +474,7 @@ $(BUILDDIR)/tests/test_settings: tests/unit/test_settings.c $(MAIN_SRC) $(LIB_OB
 	    -Wl,--wrap=mt_ipt_executable_real_new -Wl,--wrap=mt_ipset_nl_real_new \
 	    -Wl,--wrap=mt_ruleset_snapshot_build \
 	    -Wl,--wrap=getifaddrs -Wl,--wrap=freeifaddrs \
-	    -Wl,--wrap=mt_dnsproxy_resolve_upstream -Wl,--wrap=rename -Wl,--wrap=send \
+	    -Wl,--wrap=mt_dnsproxy_resolve_upstream -Wl,--wrap=rename -Wl,--wrap=sendmsg \
 	    -Wl,--wrap=mt_dnsqueue_create -Wl,--wrap=mt_dnsqueue_start -Wl,--wrap=mt_dnsqueue_stop \
 	    -Wl,--wrap=mt_dnsqueue_destroy -Wl,--wrap=mt_dnsqueue_set_query_log \
 	    -Wl,--wrap=mt_dnsqueue_set_error_callback -Wl,--wrap=mt_dnsqueue_stats \

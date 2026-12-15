@@ -14,6 +14,7 @@
 #include <strings.h>
 #include <sys/epoll.h>
 #include <sys/socket.h>
+#include <sys/uio.h>
 #include <sys/un.h>
 #include <unistd.h>
 #include <time.h>
@@ -105,6 +106,10 @@ struct mt_http_conn {
     mt_http_req_t req;
     uint8_t *wbuf;
     size_t wbuf_len;
+    /* Finite responses keep the header and body separate. wbuf_sent spans
+     * both buffers. SSE continues to use wbuf alone for its current chunk. */
+    uint8_t *wbody;
+    size_t wbody_len;
     size_t wbuf_sent;
     bool close_after_write;
     bool http_1_0;
@@ -210,21 +215,21 @@ void mt_http_res_set_header(mt_http_res_t *res, const char *name, const char *va
     res->n_headers++;
 }
 
-void mt_http_res_write(mt_http_res_t *res, int status, const char *content_type,
-                       const uint8_t *data, size_t len) {
+void mt_http_res_write_owned(mt_http_res_t *res, int status, const char *content_type,
+                             uint8_t *data, size_t len) {
     free(res->body);
-    res->body = NULL;
-    res->body_len = 0;
-    if (len > 0) {
-        res->body = malloc(len);
-        if (res->body) {
-            memcpy(res->body, data, len);
-            res->body_len = len;
-        }
-    }
+    res->body = data;
+    res->body_len = data ? len : 0;
     res->status = status;
     if (content_type) { mt_http_res_set_header(res, "Content-Type", content_type); }
     res->responded = true;
+}
+
+void mt_http_res_write(mt_http_res_t *res, int status, const char *content_type,
+                       const uint8_t *data, size_t len) {
+    uint8_t *copy = len ? malloc(len) : NULL;
+    if (copy) { memcpy(copy, data, len); }
+    mt_http_res_write_owned(res, status, content_type, copy, len);
 }
 
 bool mt_http_res_write_json(mt_http_res_t *res, int status, cJSON *obj) {
@@ -237,14 +242,8 @@ bool mt_http_res_write_json(mt_http_res_t *res, int status, cJSON *obj) {
                           (const uint8_t *)fallback, sizeof(fallback) - 1);
         return false;
     }
-    /* mt_json_dump returns a free()-owned buffer. Large rule responses
-     * need no intermediate body copy before the connection is written. */
-    free(res->body);
-    res->body = (uint8_t *)dump;
-    res->body_len = strlen(dump);
-    res->status = status;
-    mt_http_res_set_header(res, "Content-Type", "application/json; charset=utf-8");
-    res->responded = true;
+    mt_http_res_write_owned(res, status, "application/json; charset=utf-8",
+                            (uint8_t *)dump, strlen(dump));
     return true;
 }
 
@@ -344,6 +343,7 @@ static void conn_destroy(mt_http_conn_t *c) {
     c->reserved_body_bytes = 0;
     free(c->rbuf);
     free(c->wbuf);
+    free(c->wbody);
     free(c);
 }
 
@@ -385,6 +385,9 @@ static void conn_reset_for_next_request(mt_http_conn_t *c) {
     free(c->wbuf);
     c->wbuf = NULL;
     c->wbuf_len = 0;
+    free(c->wbody);
+    c->wbody = NULL;
+    c->wbody_len = 0;
     c->wbuf_sent = 0;
 }
 
@@ -396,10 +399,21 @@ static void on_conn_readable(mt_loop_t *loop, int fd, uint32_t events, void *ud)
  * handles a fd requires del_fd + add_fd with the new callback, the same
  * pattern dns/proxy.c uses for its client-writable handoff. */
 static void start_write(mt_http_conn_t *c) {
-    if (!c->wbuf) { conn_close(c); return; }
-    while (c->wbuf_sent < c->wbuf_len) {
-        ssize_t n = send(c->fd, c->wbuf + c->wbuf_sent, c->wbuf_len - c->wbuf_sent, MSG_NOSIGNAL);
+    while (c->wbuf_sent < c->wbuf_len + c->wbody_len) {
+        ssize_t n;
+        if (c->wbuf_sent < c->wbuf_len) {
+            struct iovec parts[] = {
+                {c->wbuf + c->wbuf_sent, c->wbuf_len - c->wbuf_sent},
+                {c->wbody, c->wbody_len},
+            };
+            struct msghdr msg = {.msg_iov = parts, .msg_iovlen = c->wbody_len ? 2 : 1};
+            n = sendmsg(c->fd, &msg, MSG_NOSIGNAL);
+        } else {
+            size_t offset = c->wbuf_sent - c->wbuf_len;
+            n = send(c->fd, c->wbody + offset, c->wbody_len - offset, MSG_NOSIGNAL);
+        }
         if (n < 0) {
+            if (errno == EINTR) { continue; }
             if (errno == EAGAIN || errno == EWOULDBLOCK) {
                 mt_loop_del_fd(c->server->loop, c->fd);
                 if (mt_loop_add_fd(c->server->loop, c->fd, EPOLLOUT, on_conn_writable, c) !=
@@ -411,6 +425,7 @@ static void start_write(mt_http_conn_t *c) {
             conn_close(c);
             return;
         }
+        if (n == 0) { conn_close(c); return; }
         c->wbuf_sent += (size_t)n;
     }
     /* fully written */
@@ -462,37 +477,42 @@ static const char *reason_phrase(int status) {
     }
 }
 
-static void build_response_bytes(mt_http_conn_t *c, const mt_http_res_t *res) {
+/* Consume res->body even on failure. The connection now owns the bytes
+ * through short writes, keep-alive reset, timeout or peer disconnect. */
+static void send_response(mt_http_conn_t *c, mt_http_res_t *res) {
     c->on_sent = res->on_sent;
     c->on_sent_ud = res->on_sent_ud;
-    char head[2048];
-    int off = snprintf(head, sizeof(head), "HTTP/1.1 %d %s\r\n", res->status,
-                       reason_phrase(res->status));
-    for (size_t i = 0; i < res->n_headers && off < (int)sizeof(head); i++) {
+    c->wbody = res->body;
+    c->wbody_len = res->status == 204 ? 0 : res->body_len;
+    res->body = NULL;
+    res->body_len = 0;
+
+    /* Reserve the status line, decimal length and Connection header, plus
+     * exactly the custom field lengths (including ": " and CRLF). */
+    const char *reason = reason_phrase(res->status);
+    size_t cap = 128 + strlen(reason);
+    for (size_t i = 0; i < res->n_headers; i++) {
+        cap += strlen(res->headers[i].name) + strlen(res->headers[i].value) + 4;
+    }
+    char *head = malloc(cap);
+    if (!head) { conn_close(c); return; }
+    c->wbuf = (uint8_t *)head;
+    int off = snprintf(head, cap, "HTTP/1.1 %d %s\r\n", res->status, reason);
+    for (size_t i = 0; i < res->n_headers; i++) {
         if (res->status == 204 &&
             (strcasecmp(res->headers[i].name, "Content-Length") == 0 ||
              strcasecmp(res->headers[i].name, "Transfer-Encoding") == 0)) { continue; }
-        off += snprintf(head + off, sizeof(head) - (size_t)off, "%s: %s\r\n",
+        off += snprintf(head + off, cap - (size_t)off, "%s: %s\r\n",
                         res->headers[i].name, res->headers[i].value);
     }
-    size_t body_len = res->status == 204 ? 0 : res->body_len;
     if (res->status != 204) {
-        off += snprintf(head + off, sizeof(head) - (size_t)off, "Content-Length: %zu\r\n", body_len);
+        off += snprintf(head + off, cap - (size_t)off, "Content-Length: %zu\r\n", c->wbody_len);
     }
-    off += snprintf(head + off, sizeof(head) - (size_t)off, "Connection: %s\r\n",
+    off += snprintf(head + off, cap - (size_t)off, "Connection: %s\r\n\r\n",
                     c->close_after_write ? "close" : "keep-alive");
-    off += snprintf(head + off, sizeof(head) - (size_t)off, "\r\n");
-
-    size_t head_len = (size_t)off;
-    c->wbuf = malloc(head_len + body_len);
-    if (!c->wbuf) {
-        c->wbuf_len = 0;
-        return;
-    }
-    memcpy(c->wbuf, head, head_len);
-    if (body_len > 0) { memcpy(c->wbuf + head_len, res->body, body_len); }
-    c->wbuf_len = head_len + body_len;
+    c->wbuf_len = (size_t)off;
     c->wbuf_sent = 0;
+    start_write(c);
 }
 
 mt_http_deferred_t *mt_http_res_defer(mt_http_req_t *req, mt_http_res_t *res) {
@@ -522,9 +542,7 @@ void mt_http_deferred_json(mt_http_deferred_t *p, int status, cJSON *obj) {
     mt_httpd_revalidate_streams(c->server);
     mt_http_res_t res = {0};
     mt_http_res_write_json(&res, status, obj);
-    build_response_bytes(c, &res);
-    free(res.body);
-    start_write(c);
+    send_response(c, &res);
 }
 
 void mt_http_deferred_error(mt_http_deferred_t *p, int status, const char *msg) {
@@ -721,9 +739,7 @@ static void handle_complete_request(mt_http_conn_t *c) {
     }
     if (!res.responded) { mt_http_res_write_error(&res, 500, "handler produced no response"); }
 
-    build_response_bytes(c, &res);
-    free(res.body);
-    start_write(c);
+    send_response(c, &res);
 }
 
 static size_t request_body_limit(const mt_http_req_t *req) {
@@ -746,7 +762,7 @@ static void reject_input(mt_http_conn_t *c, int status, const char *message) {
     mt_http_res_t res = {0};
     c->close_after_write = true;
     mt_http_res_write_error(&res, status, message);
-    build_response_bytes(c, &res); free(res.body); start_write(c);
+    send_response(c, &res);
 }
 
 static void on_conn_readable(mt_loop_t *loop, int fd, uint32_t events, void *ud) {
@@ -843,7 +859,7 @@ static void on_conn_readable(mt_loop_t *loop, int fd, uint32_t events, void *ud)
                     mt_http_res_t auth = {0};
                     if (!c->server->middleware(&c->req, &auth, c->server->middleware_ud)) {
                         c->close_after_write = true;
-                        build_response_bytes(c, &auth); free(auth.body); start_write(c); return;
+                        send_response(c, &auth); return;
                     }
                     free(auth.body);
                 }

@@ -7,6 +7,7 @@
 #include <pthread.h>
 #include <stdatomic.h>
 #include <sys/time.h>
+#include <sys/uio.h>
 #include <unistd.h>
 
 #include "fake_iptables.h"
@@ -247,18 +248,20 @@ mt_err_t __wrap_mt_dnsproxy_resolve_upstream(const char *address, uint16_t port,
     return __real_mt_dnsproxy_resolve_upstream(address, port, out);
 }
 
-ssize_t __real_send(int fd, const void *data, size_t size, int flags);
-ssize_t __wrap_send(int fd, const void *data, size_t size, int flags);
-ssize_t __wrap_send(int fd, const void *data, size_t size, int flags)
+ssize_t __real_sendmsg(int fd, const struct msghdr *msg, int flags);
+ssize_t __wrap_sendmsg(int fd, const struct msghdr *msg, int flags);
+ssize_t __wrap_sendmsg(int fd, const struct msghdr *msg, int flags)
 {
-    if ((flags & MSG_NOSIGNAL) && atomic_load(&hold_send)) {
-        if (atomic_load(&held_fd) < 0 && size >= 32 && !memcmp(data, "HTTP/1.1 ", 9)) {
+    if ((flags & MSG_NOSIGNAL) && atomic_load(&hold_send) && msg->msg_iovlen) {
+        const struct iovec *head = &msg->msg_iov[0];
+        if (atomic_load(&held_fd) < 0 && head->iov_len >= 32 &&
+            !memcmp(head->iov_base, "HTTP/1.1 ", 9)) {
             atomic_store(&held_fd, fd);
-            return __real_send(fd, data, 32, flags); /* a real partial ACK */
+            return send(fd, head->iov_base, 32, flags); /* a real partial ACK */
         }
         if (fd == atomic_load(&held_fd)) { atomic_fetch_add(&held_sends, 1); errno = EAGAIN; return -1; }
     }
-    return __real_send(fd, data, size, flags);
+    return __real_sendmsg(fd, msg, flags);
 }
 
 static int bound_socket(int type, uint16_t *port)
