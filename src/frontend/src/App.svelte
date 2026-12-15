@@ -10,7 +10,6 @@
   import { t } from "./data/locale.svelte";
   import { fetchProfiles } from "./data/profiles.svelte";
   import TooltipLayer from "./lib/tooltip/TooltipLayer.svelte";
-
   import { applicationLogs } from "./modules/logs/logs.svelte";
 
   import { fetcher } from "./utils/fetcher";
@@ -49,8 +48,12 @@
 
   $effect(() => {
     if (token.current || (authState.checked && !authState.enabled)) {
-      fetchInterfaces();
-      void fetchProfiles();
+      // Only authentication changes should refetch these lists. In particular,
+      // reading profiles.saving in fetchProfiles must not subscribe this effect.
+      untrack(() => {
+        void fetchInterfaces();
+        void fetchProfiles();
+      });
     }
   });
 </script>

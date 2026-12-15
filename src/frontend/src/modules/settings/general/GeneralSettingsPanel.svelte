@@ -166,7 +166,7 @@
     });
   }
 
-  async function save() {
+  async function save(onBackground: () => void) {
     if (blocked)
       throw new Error("Save changes in Groups and Subscriptions before changing web access.");
     const previous = config.snapshot?.settings.showAllInterfaces;
@@ -174,7 +174,7 @@
     preparedSave = undefined;
     if (!plan) throw new Error("Settings cannot be saved yet.");
     submittedDraft = { ...config.draft };
-    await config.save(plan);
+    await config.save(plan, onBackground);
     if (previous !== config.snapshot?.settings.showAllInterfaces) void fetchInterfaces();
   }
 

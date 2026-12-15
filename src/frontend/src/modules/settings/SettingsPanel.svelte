@@ -1,7 +1,7 @@
 <script lang="ts">
   import PlatformSettings from "#platform/settings";
   import { Popover, Tabs } from "bits-ui";
-  import { getContext, onMount, setContext } from "svelte";
+  import { getContext, onMount, setContext, tick } from "svelte";
 
   import PageControls from "../../components/layout/PageControls.svelte";
   import SectionTabs from "../../components/ui/SectionTabs.svelte";
@@ -15,7 +15,7 @@
   import ProfilesPanel from "./ProfilesPanel.svelte";
 
   import { TriangleAlert } from "../../components/ui/icons";
-  import { toast } from "../../utils/events";
+  import { overlay, toast } from "../../utils/events";
   import { CONFIG_TRANSFER_CONTEXT, type ConfigTransferControls } from "../config-transfer/context";
   import {
     SETTINGS_SECTIONS,
@@ -28,6 +28,14 @@
   const transfer = getContext<ConfigTransferControls>(CONFIG_TRANSFER_CONTEXT);
   let sections = $state.raw<SettingsSection[]>([]);
   let saving = $state(false);
+  let writing = $state(false);
+  $effect(() => {
+    if (!active || !writing) return;
+    overlay.show(t("saving changes..."));
+    return () => {
+      overlay.hide();
+    };
+  });
   const lastSelected = persistedState("settings_tab", "profiles");
   let selected = $state(lastSelected.current);
   onMount(() => {
@@ -104,7 +112,16 @@
         if (savingImport && ["profiles", "keenetic"].includes(section.element.id)) continue;
         if (section.controls().saveLast && failed) continue;
         try {
-          await section.controls().onSave();
+          // Confirmation and config import have their own UI. Keep one
+          // overlay across the remaining writes, even for hidden sections.
+          if (!writing) {
+            writing = true;
+            // Capture keyboard focus before the section disables its inputs.
+            await tick();
+          }
+          await section.controls().onSave(() => {
+            writing = false;
+          });
           succeeded++;
         } catch {
           failed++;
@@ -112,6 +129,7 @@
       }
       if (failed && succeeded) toast.warning(t("Some settings could not be saved"));
     } finally {
+      writing = false;
       saving = false;
     }
   }

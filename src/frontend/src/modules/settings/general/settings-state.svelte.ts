@@ -159,7 +159,7 @@ export class GeneralSettingsState {
     };
   }
 
-  async save(plan: PreparedSettingsSave): Promise<void> {
+  async save(plan: PreparedSettingsSave, onBackground: () => void): Promise<void> {
     const settings = this.built.settings;
     if (!this.canSave || !settings || !this.snapshot)
       throw new Error("Settings cannot be saved yet.");
@@ -234,6 +234,9 @@ export class GeneralSettingsState {
         // never repeat the PUT automatically after a transport failure.
         this.error = failure;
       }
+      // Acknowledgement ends the write. Keep Save busy while verifying the
+      // outcome, but let the user navigate and edit other drafts meanwhile.
+      onBackground();
       if (!(await this.poll(pending, generation, controller.signal)))
         throw new Error(this.error?.message ?? unconfirmedMessage);
     } finally {

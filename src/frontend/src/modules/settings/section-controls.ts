@@ -11,7 +11,8 @@ export type SectionControls = {
   validationMessage?: string;
   toolbarFeedback?: Snippet;
   dialog?: Snippet;
-  onSave: () => Promise<void>;
+  /** Release the overlay if a completed write still needs background checks. */
+  onSave: (onBackground: () => void) => Promise<void>;
   addLabel?: string;
   canAdd?: boolean;
   onAdd?: () => void;

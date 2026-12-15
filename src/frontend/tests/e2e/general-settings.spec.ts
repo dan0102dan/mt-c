@@ -638,6 +638,57 @@ test("cancelling the DNS interruption warning starts no General or profile write
   await expect(page.getByRole("textbox", { name: "Profile name", exact: true }).first()).toHaveValue("Pending profile");
 });
 
+test("Settings shows one saving overlay after confirmation and releases it for background checks", async ({
+  page,
+}) => {
+  const { state, complete } = await backend(page);
+  state.holdApplying = true;
+  const profiles = Promise.withResolvers<void>();
+  const general = Promise.withResolvers<void>();
+  const writes: string[] = [];
+  await page.route("**/api/v1/**", async (route) => {
+    if (route.request().method() === "PUT") {
+      const path = new URL(route.request().url()).pathname;
+      writes.push(path);
+      await (path.endsWith("/profiles") ? profiles : general).promise;
+    }
+    await route.fallback();
+  });
+  await page.goto("/");
+  const timeout = await openGeneral(page);
+  await timeout.fill("7500");
+  await page.getByRole("tab", { name: "Profiles", exact: true }).click();
+  await page.getByRole("textbox", { name: "Profile name", exact: true }).first().fill("Office");
+  const overlay = page.locator(".overlay");
+  const save = page.locator("#save-settings");
+  await save.click();
+  const dialog = page.getByRole("dialog", { name: "Apply general settings?", exact: true });
+  await expect(dialog).toBeVisible();
+  await expect(overlay).toBeHidden();
+  expect(writes).toEqual([]);
+  await dialog.getByRole("button", { name: "Apply", exact: true }).click();
+  try {
+    await expect.poll(() => writes).toEqual(["/api/v1/profiles"]);
+    await expect(overlay).toBeVisible();
+    await expect(overlay).toHaveText("saving changes...");
+    await expect(overlay).toHaveAttribute("aria-busy", "true");
+    await page.keyboard.press("Control+s");
+    profiles.resolve();
+    await expect.poll(() => writes).toEqual(["/api/v1/profiles", "/api/v1/system/settings"]);
+    await expect(overlay).toBeVisible();
+    await expect(save).toBeDisabled();
+  } finally {
+    profiles.resolve();
+    general.resolve();
+  }
+  await expect.poll(() => state.checkReads).toBeGreaterThan(0);
+  await expect(overlay).toBeHidden();
+  await expect(save).toHaveAttribute("aria-busy", "true");
+  complete();
+  await applied(page);
+  expect(state.actions).toEqual(["profiles", "settings"]);
+});
+
 test("Save applies General only after other changed Settings sections have succeeded", async ({ page }) => {
   const { state } = await backend(page);
   await page.goto("/");
