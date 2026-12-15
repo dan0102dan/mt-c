@@ -160,10 +160,21 @@ static int fd_count(void)
 
 static watch_t *timer_watch(mt_loop_t *loop, int id)
 {
-    for (watch_t *w = loop->watches; w != NULL; w = w->next) {
-        if (w->kind == WATCH_TIMER && w->id == id) { return w; }
+    /* Search all buckets independently of the production lookup. */
+    for (size_t i = 0; i < MT_LOOP_BUCKETS; i++) {
+        for (watch_t *w = loop->watches[i]; w; w = w->next) {
+            if (w->kind == WATCH_TIMER && w->id == id) { return w; }
+        }
     }
     return NULL;
+}
+
+static bool no_watches(const mt_loop_t *loop)
+{
+    for (size_t i = 0; i < MT_LOOP_BUCKETS; i++) {
+        if (loop->watches[i]) { return false; }
+    }
+    return true;
 }
 
 static void count_cb(mt_loop_t *loop, void *ud)
@@ -265,7 +276,7 @@ TEST ordinary_allocation_failure_preserves_warm_pool_and_original_call_order(voi
     ASSERT_EQ(MT_ERR_NOMEM, mt_loop_add_timer(loop, 60000, 0, count_cb, &calls, &id));
     ASSERT_EQ(-123, id); ASSERT_STR_EQ("CSAX", probe.calls);
     ASSERT_EQ(reserved, loop->idle_timers); ASSERT_EQ(1u, loop->cached_timers);
-    ASSERT(loop->watches == NULL); ASSERT_EQ(base, fd_count());
+    ASSERT(no_watches(loop)); ASSERT_EQ(base, fd_count());
     mt_loop_destroy(loop);
     PASS();
 }
@@ -546,7 +557,7 @@ TEST callback_can_cancel_itself_and_a_ready_peer_then_free_its_userdata(void)
     ASSERT_EQ(MT_OK, result.peer_error);
     ASSERT_EQ(0u, peer_calls);
     ASSERT_EQ(1u, stop_calls);
-    ASSERT(loop->watches == NULL);
+    ASSERT(no_watches(loop));
     ASSERT(loop->retired == NULL);
     ASSERT(loop->idle_timers == NULL);
     mt_loop_destroy(loop);
@@ -573,7 +584,7 @@ TEST reusable_oneshot_callback_may_free_userdata_without_deleting_itself(void)
     ASSERT_EQ(MT_OK, mt_loop_add_reusable_timer(loop, 0, 0, free_oneshot_cb, ud, &id));
     ASSERT_EQ(MT_OK, mt_loop_run(loop));
     ASSERT_EQ(1u, calls); ASSERT_EQ(MT_ERR_NOENT, mt_loop_del_timer(loop, id));
-    ASSERT(loop->watches == NULL); ASSERT(loop->retired == NULL);
+    ASSERT(no_watches(loop)); ASSERT(loop->retired == NULL);
     ASSERT(loop->idle_timers == NULL); ASSERT_EQ(base, fd_count());
     mt_loop_destroy(loop);
     PASS();
@@ -598,7 +609,7 @@ TEST allocation_and_kernel_registration_failures_leave_no_live_timer(void)
         ASSERT_EQ(expected, mt_loop_add_reusable_timer(loop, 60000, 0, count_cb, &calls, &id));
         ASSERT_EQ(-123, id);
         ASSERT_EQ(base, fd_count());
-        ASSERT(loop->watches == NULL);
+        ASSERT(no_watches(loop));
         ASSERT_EQ(0u, loop->cached_timers);
     }
     mt_loop_destroy(loop);
@@ -710,6 +721,37 @@ TEST timer_id_wrap_avoids_signed_overflow_and_live_id_collisions(void)
     PASS();
 }
 
+TEST fd_and_timer_collisions_preserve_kind_and_neighboring_watches(void)
+{
+    reset_probe();
+    mt_loop_t *loop = NULL;
+    ASSERT_EQ(MT_OK, mt_loop_create(&loop));
+    int fds[2], first, second, third;
+    unsigned calls = 0;
+    ASSERT_EQ(0, pipe(fds));
+    loop->next_timer_id = fds[0];
+    ASSERT_EQ(MT_OK, mt_loop_add_timer(loop, 60000, 0, count_cb, &calls, &first));
+    ASSERT_EQ(first, fds[0]);
+    ASSERT_EQ(MT_OK, mt_loop_add_fd(loop, fds[0], EPOLLIN, NULL, NULL));
+    loop->next_timer_id = first + MT_LOOP_BUCKETS;
+    ASSERT_EQ(MT_OK, mt_loop_add_reusable_timer(loop, 60000, 0, count_cb, &calls, &second));
+    loop->next_timer_id = second + MT_LOOP_BUCKETS;
+    ASSERT_EQ(MT_OK, mt_loop_add_timer(loop, 60000, 0, count_cb, &calls, &third));
+    ASSERT_EQ(MT_OK, mt_loop_mod_fd(loop, first, 0));
+    ASSERT_EQ(MT_OK, mt_loop_del_timer(loop, second));
+    ASSERT_EQ(MT_ERR_NOENT, mt_loop_del_timer(loop, second));
+    ASSERT_EQ(MT_OK, mt_loop_del_fd(loop, first));
+    ASSERT_EQ(MT_ERR_NOENT, mt_loop_mod_fd(loop, first, EPOLLIN));
+    ASSERT_EQ(MT_ERR_NOENT, mt_loop_del_fd(loop, first));
+    ASSERT(timer_watch(loop, first) && timer_watch(loop, third));
+    ASSERT_EQ(MT_OK, mt_loop_del_timer(loop, first));
+    ASSERT_EQ(MT_OK, mt_loop_del_timer(loop, third));
+    ASSERT(no_watches(loop));
+    close(fds[0]); close(fds[1]);
+    mt_loop_destroy(loop);
+    PASS();
+}
+
 static watch_t *periodic_watch;
 static int periodic_wait(struct epoll_event *events, int count)
 {
@@ -761,6 +803,7 @@ int main(int argc, char **argv)
     RUN_TEST(failed_rearm_discards_cached_timer_and_preserves_other_active_timer);
     RUN_TEST(failed_disarm_closes_timer_even_if_epoll_delete_also_fails);
     RUN_TEST(epoll_wait_error_releases_idle_timers_but_preserves_live_ids);
+    RUN_TEST(fd_and_timer_collisions_preserve_kind_and_neighboring_watches);
     RUN_TEST(timer_id_wrap_avoids_signed_overflow_and_live_id_collisions);
     RUN_TEST(delayed_periodic_expirations_coalesce_without_changing_kernel_interval);
     GREATEST_MAIN_END();
