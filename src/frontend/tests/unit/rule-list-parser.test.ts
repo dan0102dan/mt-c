@@ -181,7 +181,7 @@ test("worker session rejects stale versions, changed requests and out-of-order p
     { id: 2, version: 1, sequence: 0 },
     { id: 2, version: 1, sequence: 2 },
   ]) {
-    const session = new RuleListParserSession();
+    const session = new RuleListParserSession(parseRuleList);
     assert.equal(session.handle({ type: "apply", id: 1, version: 1 }).type, "error");
     const preview = session.handle({
       type: "parse",

@@ -149,10 +149,6 @@ export function fetchProfiles(
   })();
   return pendingFetch;
 }
-export function resetProfileDraft() {
-  // Discard edits, not a failed disk write: the latter still needs a retry.
-  accept(profiles.list, true);
-}
 export async function saveProfiles(values: readonly Profile[] = profiles.draft): Promise<void> {
   if (profiles.saving) throw new Error("Profile save already in progress");
   const clean = cleanProfiles(values);

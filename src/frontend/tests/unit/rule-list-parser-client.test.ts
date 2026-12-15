@@ -18,7 +18,7 @@ class ControlledWorker {
   onerror: ((event: ErrorEvent) => void) | null = null;
   requests: RuleListRequest[] = [];
   terminated = false;
-  constructor(private session = new RuleListParserSession()) {}
+  constructor(private session = new RuleListParserSession(parseRuleList)) {}
 
   postMessage(request: RuleListRequest) {
     this.requests.push(request);
@@ -43,7 +43,7 @@ async function prepared(
 ) {
   const workers: ControlledWorker[] = [];
   const client = new RuleListParserClient(() => {
-    const worker = new ControlledWorker(new RuleListParserSession(undefined, parse));
+    const worker = new ControlledWorker(new RuleListParserSession(parse));
     workers.push(worker);
     return worker;
   });

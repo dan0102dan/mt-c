@@ -1,6 +1,4 @@
 <script lang="ts">
-  import logoUrl from "../assets/logo.svg";
-
   type Props = {
     anchor?: HTMLDivElement;
     illuminated?: boolean;
@@ -17,7 +15,7 @@
   aria-hidden="true"
   data-testid="auth-logo"
 >
-  <img src={logoUrl} alt="" draggable="false" />
+  <img src="/favicon.svg" alt="" draggable="false" />
 </div>
 
 <style>

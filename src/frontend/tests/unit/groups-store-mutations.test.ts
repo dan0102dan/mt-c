@@ -373,6 +373,29 @@ describe("GroupsStore mutations and validation", () => {
     assert.deepStrictEqual(ruleIds(store, 0), ["saved-rule"]);
   });
 
+  it("sorts conflicts by key and name, places the current group last and clears stale highlights", () => {
+    const store = createStore([
+      makeGroup("a", [makeRule("a-z", "", "z.test"), makeRule("a-b", "", "b.test")]),
+      makeGroup("c", [makeRule("c-z", "", "z.test")]),
+      makeGroup("b", [
+        makeRule("b-z2", "second", "z.test"),
+        makeRule("b-z1", "first", "z.test"),
+        makeRule("b-b", "", "b.test"),
+      ]),
+    ]);
+    store.refreshDuplicateRuleIds();
+    assert.deepStrictEqual(
+      store.getDuplicateConflictsForGroup("a").map((entry) => entry.ruleId),
+      ["b-b", "a-b", "b-z1", "b-z2", "c-z", "a-z"],
+    );
+    assert.strictEqual(store.highlightRuleTemporarily("a-b"), true);
+    store.refreshDuplicateRuleIds();
+    assert.strictEqual(store.isRuleHighlighted("a-b"), true);
+    store.data[0].rules[1].rule = "unique.test";
+    store.refreshDuplicateRuleIds();
+    assert.strictEqual(store.isRuleHighlighted("a-b"), false);
+  });
+
   it("shares duplicate indexes and bounds detailed per-group conflict caches", () => {
     const groups = Array.from({ length: 50 }, (_, group) =>
       makeGroup(

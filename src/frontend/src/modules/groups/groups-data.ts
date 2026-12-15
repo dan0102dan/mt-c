@@ -13,17 +13,6 @@ function randomId(length = 8) {
   return result;
 }
 
-export function cloneGroupWithNewIds(group: Group): Group {
-  return {
-    ...group,
-    id: randomId(),
-    rules: group.rules.map((rule) => ({
-      ...rule,
-      id: randomId(),
-    })),
-  };
-}
-
 export async function cloneGroupsWithNewIds(
   groups: Group[],
   yieldToMain?: YieldToMain,

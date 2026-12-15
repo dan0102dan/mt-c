@@ -46,10 +46,7 @@ export function isValidRegex(pattern: string): boolean {
   try {
     new RegExp(pattern);
     return true;
-  } catch (e) {
-    if (e instanceof SyntaxError) {
-      return false;
-    }
+  } catch {
     return false;
   }
 }

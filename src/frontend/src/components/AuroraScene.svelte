@@ -1,5 +1,4 @@
 <script lang="ts">
-  import logoUrl from "../assets/logo.svg";
   import { createAuroraRenderer, type AuroraRenderer } from "../lib/aurora/renderer";
 
   type Props = {
@@ -140,7 +139,7 @@
     if (mark.parentElement) observer.observe(mark.parentElement);
     image.onload = initialize;
     image.onerror = fallback;
-    image.src = logoUrl;
+    image.src = "/favicon.svg";
     measure();
     void document.fonts.ready.then(measure);
 

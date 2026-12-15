@@ -6,7 +6,6 @@ import {
   number,
   object,
   optional,
-  parse,
   pipe,
   regex,
   string,
@@ -32,10 +31,6 @@ declare global {
       type: "info" | "success" | "error" | "warning";
     }>;
   }
-}
-
-export function parseConfig(json: string): Config {
-  return parse(ConfigSchema, JSON.parse(json));
 }
 
 export const RuleSchema = object({
@@ -93,12 +88,6 @@ export const ProfileSchema = object({
   usage: optional(object({ groups: number(), subscriptions: number() })),
 });
 export type Profile = InferOutput<typeof ProfileSchema>;
-
-export const ConfigSchema = object({
-  groups: array(GroupSchema),
-  profiles: optional(array(ProfileSchema)),
-});
-export type Config = InferOutput<typeof ConfigSchema>;
 
 export const RULE_TYPES = [
   { value: "namespace", label: "Namespace" },

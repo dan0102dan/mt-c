@@ -138,6 +138,7 @@ BACKEND_BUILD_PROPERTIES := PLATFORM=\"$(PLATFORM)\" TARGET=\"$(TARGET)\" PKG_VE
 
 FRONTEND_DEPENDENCIES := ./src/frontend/package.json ./src/frontend/bun.lock ./src/frontend/bunfig.toml
 FRONTEND_SOURCES := $(shell find ./src/frontend/src -type f 2>/dev/null)
+FRONTEND_SOURCES += $(wildcard ./src/frontend/index.html ./src/frontend/static/*)
 FRONTEND_SOURCES += ./src/frontend/vite.config.ts ./src/frontend/tsconfig.json
 FRONTEND_SOURCES += $(FRONTEND_DEPENDENCIES)
 FRONTEND_OUT_DIR ?= $(abspath $(BUILD_DIR)/frontend)
