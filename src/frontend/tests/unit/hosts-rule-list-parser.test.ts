@@ -1,5 +1,5 @@
-import assert from "node:assert/strict";
 import { test } from "bun:test";
+import assert from "node:assert/strict";
 
 import {
   buildImportedRules,
@@ -180,7 +180,7 @@ test("invalid Hosts lines stay in the preview and block the entire worker Apply"
     (error: unknown) => error instanceof HostsDataError && error.line === 3,
   );
   let allocated = 0;
-  const session = new RuleListParserSession(() => String(++allocated), parseHostRuleList);
+  const session = new RuleListParserSession(parseHostRuleList, () => String(++allocated));
   const preview = session.handle({ id: 1, type: "parse", version: 1, text, ruleType: "auto" });
   assert.equal(preview.type, "preview");
   const apply = session.handle({ id: 2, type: "apply", version: 1 });
@@ -246,7 +246,7 @@ test("Hosts errors retain source locations at both sides of the preview row limi
       ...Array.from({ length: validLines }, (_, index) => `192.0.2.1 item${index}.example.org`),
       "192.0.2.999 broken.example",
     ].join("\n");
-    const session = new RuleListParserSession(undefined, parseHostRuleList);
+    const session = new RuleListParserSession(parseHostRuleList);
     const response = session.handle({ id: 1, type: "parse", version: 1, text, ruleType: "auto" });
     assert.equal(response.type, "preview");
     if (response.type !== "preview") throw new Error("Expected preview");

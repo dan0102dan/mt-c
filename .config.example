@@ -2,3 +2,7 @@ PLATFORM=entware
 TARGET=mipsel-3.4_kn
 CROSS_COMPILE=
 SYSROOT=
+
+# Optional slower compression for local make package_ipk builds.
+# Requires zopfli on the build host. SDK packages are unaffected.
+# IPK_ZOPFLI=1

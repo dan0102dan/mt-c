@@ -1,6 +1,7 @@
 #define PCRE2_CODE_UNIT_WIDTH 8
 
 #include "magitrickle/match.h"
+#include "magitrickle/domain_hash.h"
 #include "magitrickle/lookup.h"
 
 #include <pcre2.h>
@@ -17,18 +18,34 @@ typedef enum rule_kind {
     RK_DOMAIN,
     RK_NAMESPACE,
     RK_WILDCARD,
+    RK_KEYWORD, /* literal between two boundary stars */
     RK_REGEX,
     RK_NEVER, /* subnet/subnet6/unknown: IsMatch == false */
 } rule_kind_t;
 
-struct mt_rule_matcher {
+typedef struct compiled_rule {
     rule_kind_t kind;
-    char *rule;
-    size_t rule_len;
-    pcre2_code *re;               /* RK_REGEX only, NULL if compile failed */
-    pcre2_match_data *md;
-    pcre2_match_context *mctx;
     bool compile_ok;
+    bool imported;
+    uint16_t after_star; /* offset after a single '*' between literals, else 0 */
+    size_t rule_len;
+    union {
+        char *rule;
+        pcre2_code *re; /* RK_REGEX only, NULL if compile failed */
+    };
+} compiled_rule_t;
+
+/* One workspace per independent matcher. The event loop tests a group's
+ * patterns serially. PCRE2 can keep backtracking frames in match_data
+ * between calls, so retaining one per pattern wastes memory even on misses. */
+typedef struct regex_workspace {
+    pcre2_match_data *data;
+    pcre2_match_context *context;
+} regex_workspace_t;
+
+struct mt_rule_matcher {
+    compiled_rule_t compiled;
+    regex_workspace_t regex;
 };
 
 static rule_kind_t kind_of(const char *type)
@@ -53,6 +70,15 @@ static rule_kind_t kind_of(const char *type)
 static unsigned char fold_ascii(unsigned char c)
 {
     return c >= 'A' && c <= 'Z' ? (unsigned char)(c + ('a' - 'A')) : c;
+}
+
+static bool literal_matches(const char *pattern, const char *domain, size_t len, bool imported)
+{
+    if (!imported) { return memcmp(pattern, domain, len) == 0; }
+    for (size_t i = 0; i < len; i++) {
+        if ((unsigned char)pattern[i] != fold_ascii((unsigned char)domain[i])) { return false; }
+    }
+    return true;
 }
 
 /* Imported wildcard dialect: literal dots, ASCII case folding and '*'/'?'
@@ -85,74 +111,108 @@ static bool domain_wildcard_match(const char *pattern, const char *domain)
     return *pattern == '\0';
 }
 
-mt_rule_matcher_t *mt_rule_matcher_new(const char *type, const char *rule)
+static void regex_workspace_clear(regex_workspace_t *w)
 {
-    mt_rule_matcher_t *m = calloc(1, sizeof(*m));
-    if (m == NULL) {
-        return NULL;
-    }
-    m->kind = kind_of(type);
-    m->rule = strdup(rule);
-    if (m->rule == NULL) {
-        free(m);
-        return NULL;
-    }
-    m->rule_len = strlen(m->rule);
-    m->compile_ok = true;
-    if (m->kind == RK_WILDCARD && strncmp(m->rule, "@mtc:", 5) == 0) {
-        m->compile_ok = m->rule_len > 5;
-        for (size_t i = 5; i < m->rule_len; i++) {
-            m->rule[i] = (char)fold_ascii((unsigned char)m->rule[i]);
-        }
-    }
+    pcre2_match_data_free(w->data);
+    pcre2_match_context_free(w->context);
+}
 
-    if (m->kind == RK_REGEX) {
+static mt_err_t compile_rule(compiled_rule_t *m, rule_kind_t kind, const char *rule,
+                             regex_workspace_t *w)
+{
+    *m = (compiled_rule_t){.kind = kind, .compile_ok = true};
+    if (kind == RK_REGEX) {
         int errcode = 0;
         PCRE2_SIZE erroff = 0;
         m->re = pcre2_compile((PCRE2_SPTR)rule, PCRE2_ZERO_TERMINATED,
                               PCRE2_CASELESS | PCRE2_UTF | PCRE2_UCP,
                               &errcode, &erroff, NULL);
-        if (m->re == NULL) {
+        if (!m->re) {
+            if (errcode == PCRE2_ERROR_HEAP_FAILED) { return MT_ERR_NOMEM; }
             PCRE2_UCHAR msg[128];
             pcre2_get_error_message(errcode, msg, sizeof(msg));
             MT_ERROR("regex compile failed: %s (pattern %s at %zu)",
                      (char *)msg, rule, (size_t)erroff);
             m->compile_ok = false;
-        } else {
-            m->md = pcre2_match_data_create_from_pattern(m->re, NULL);
-            m->mctx = pcre2_match_context_create(NULL);
-            if (m->md == NULL || m->mctx == NULL) {
-                mt_rule_matcher_free(m);
-                return NULL;
+        } else if (!w->data) {
+            /* We only need a boolean. One pair holds the whole match;
+             * PCRE2 still evaluates captures and backreferences internally. */
+            w->data = pcre2_match_data_create(1, NULL);
+            w->context = pcre2_match_context_create(NULL);
+            if (!w->data || !w->context) {
+                regex_workspace_clear(w);
+                *w = (regex_workspace_t){0};
+                pcre2_code_free(m->re);
+                return MT_ERR_NOMEM;
             }
-            pcre2_set_match_limit(m->mctx, MT_REGEX_MATCH_LIMIT);
-            pcre2_set_depth_limit(m->mctx, MT_REGEX_DEPTH_LIMIT);
+            pcre2_set_match_limit(w->context, MT_REGEX_MATCH_LIMIT);
+            pcre2_set_depth_limit(w->context, MT_REGEX_DEPTH_LIMIT);
         }
+        return MT_OK;
+    }
+    if (kind == RK_NEVER) { return MT_OK; }
+    if (kind == RK_WILDCARD && strncmp(rule, "@mtc:", 5) == 0) {
+        m->imported = true;
+        rule += 5;
+    }
+    m->rule_len = strlen(rule);
+    if (kind == RK_WILDCARD && m->rule_len <= UINT16_MAX) {
+        const char *star = strchr(rule, '*');
+        if (star && !strchr(rule, '?') && (!m->imported || !strchr(rule, '\\'))) {
+            const char *second = strchr(star + 1, '*');
+            if (!second) {
+                m->after_star = (uint16_t)(star + 1 - rule);
+            } else if (star == rule && second[1] == '\0' && m->rule_len > 2) {
+                /* DOMAIN-KEYWORD and plain *literal* rules need only
+                 * the bytes between their two boundary stars. */
+                m->kind = RK_KEYWORD;
+                rule++;
+                m->rule_len -= 2;
+            }
+        }
+    }
+    m->rule = malloc(m->rule_len + 1);
+    if (!m->rule) { return MT_ERR_NOMEM; }
+    if (m->imported) {
+        m->compile_ok = m->rule_len > 0;
+        for (size_t i = 0; i < m->rule_len; i++) {
+            m->rule[i] = (char)fold_ascii((unsigned char)rule[i]);
+        }
+    } else {
+        memcpy(m->rule, rule, m->rule_len);
+    }
+    m->rule[m->rule_len] = '\0';
+    return MT_OK;
+}
+
+static void compiled_rule_clear(compiled_rule_t *m)
+{
+    if (m->kind == RK_REGEX) { pcre2_code_free(m->re); }
+    else { free(m->rule); }
+}
+
+mt_rule_matcher_t *mt_rule_matcher_new(const char *type, const char *rule)
+{
+    mt_rule_matcher_t *m = calloc(1, sizeof(*m));
+    if (!m) { return NULL; }
+    if (compile_rule(&m->compiled, kind_of(type), rule, &m->regex) != MT_OK) {
+        free(m);
+        return NULL;
     }
     return m;
 }
 
 void mt_rule_matcher_free(mt_rule_matcher_t *m)
 {
-    if (m == NULL) {
-        return;
-    }
-    if (m->md != NULL) {
-        pcre2_match_data_free(m->md);
-    }
-    if (m->mctx != NULL) {
-        pcre2_match_context_free(m->mctx);
-    }
-    if (m->re != NULL) {
-        pcre2_code_free(m->re);
-    }
-    free(m->rule);
+    if (!m) { return; }
+    regex_workspace_clear(&m->regex);
+    compiled_rule_clear(&m->compiled);
     free(m);
 }
 
 bool mt_rule_matcher_ok(const mt_rule_matcher_t *m)
 {
-    return m->compile_ok;
+    return m->compiled.compile_ok;
 }
 
 static bool namespace_match(const char *rule, size_t rule_len,
@@ -170,18 +230,54 @@ static bool namespace_match(const char *rule, size_t rule_len,
            memcmp(domain + domain_len - rule_len, rule, rule_len) == 0;
 }
 
-bool mt_rule_matcher_match(mt_rule_matcher_t *m, const char *domain)
+/* Fold a normal presentation name only once per group lookup. Unusually
+ * long escaped names use bounded comparisons without allocating a copy. */
+#define KEYWORD_BUFFER 256u
+static bool keyword_match(const compiled_rule_t *m, const char *domain,
+                          size_t len, char *folded)
 {
-    size_t domain_len = strlen(domain);
+    if (len < m->rule_len) { return false; }
+    if (!m->imported) { return strstr(domain, m->rule) != NULL; }
+    if (len < KEYWORD_BUFFER) {
+        /* A nonempty keyword cannot match the empty name, so the first
+         * byte is a sufficient indication that we already folded it. */
+        if (!folded[0]) {
+            for (size_t i = 0; i < len; i++) {
+                folded[i] = (char)fold_ascii((unsigned char)domain[i]);
+            }
+            folded[len] = '\0';
+        }
+        return strstr(folded, m->rule) != NULL;
+    }
+    for (size_t i = 0; i <= len - m->rule_len; i++) {
+        if (literal_matches(m->rule, domain + i, m->rule_len, true)) { return true; }
+    }
+    return false;
+}
+
+static bool rule_matches(const compiled_rule_t *m, regex_workspace_t *w,
+                         const char *domain, size_t domain_len, char *folded)
+{
     switch (m->kind) {
     case RK_DOMAIN:
         return domain_len == m->rule_len &&
                memcmp(domain, m->rule, domain_len) == 0;
     case RK_NAMESPACE:
         return namespace_match(m->rule, m->rule_len, domain, domain_len);
+    case RK_KEYWORD:
+        return keyword_match(m, domain, domain_len, folded);
     case RK_WILDCARD:
-        if (strncmp(m->rule, "@mtc:", 5) == 0) {
-            return m->compile_ok && domain_wildcard_match(m->rule + 5, domain);
+        /* The only possible split is fixed by the two literal lengths.
+         * The star may span labels or be empty, but the ends cannot overlap. */
+        if (m->after_star) {
+            size_t suffix = m->rule_len - m->after_star;
+            return domain_len >= m->rule_len - 1 &&
+                   literal_matches(m->rule + m->after_star, domain + domain_len - suffix,
+                                   suffix, m->imported) &&
+                   literal_matches(m->rule, domain, m->after_star - 1, m->imported);
+        }
+        if (m->imported) {
+            return m->compile_ok && domain_wildcard_match(m->rule, domain);
         }
         return mt_wildcard_match(m->rule, domain);
     case RK_REGEX: {
@@ -189,13 +285,30 @@ bool mt_rule_matcher_match(mt_rule_matcher_t *m, const char *domain)
             return false;
         }
         int rc = pcre2_match(m->re, (PCRE2_SPTR)domain, domain_len, 0, 0,
-                             m->md, m->mctx);
-        return rc >= 0;
+                             w->data, w->context);
+        return rc >= 0; /* zero is a match with omitted capture offsets */
     }
     case RK_NEVER:
         return false;
     }
     return false;
+}
+
+static bool scan_rules(const compiled_rule_t *rules, size_t count, regex_workspace_t *w,
+                       const char *domain)
+{
+    size_t len = strlen(domain);
+    char folded[KEYWORD_BUFFER];
+    folded[0] = '\0';
+    for (size_t i = 0; i < count; i++) {
+        if (rule_matches(&rules[i], w, domain, len, folded)) { return true; }
+    }
+    return false;
+}
+
+bool mt_rule_matcher_match(mt_rule_matcher_t *m, const char *domain)
+{
+    return scan_rules(&m->compiled, 1, &m->regex, domain);
 }
 
 /* ---------------- per-group index ---------------- */
@@ -206,16 +319,6 @@ typedef struct exact_set {
     size_t cap; /* power of two */
     size_t len;
 } exact_set_t;
-
-static uint64_t fnv1a(const char *s)
-{
-    uint64_t h = UINT64_C(1469598103934665603);
-    for (const unsigned char *p = (const unsigned char *)s; *p != 0; p++) {
-        h ^= *p;
-        h *= UINT64_C(1099511628211);
-    }
-    return h;
-}
 
 static mt_err_t exact_set_insert(exact_set_t *set, const char *s);
 
@@ -235,8 +338,7 @@ static mt_err_t exact_set_grow(exact_set_t *set)
     for (size_t i = 0; i < old_cap; i++) {
         if (old_slots[i] != NULL) {
             /* re-insert existing pointer (no re-dup) */
-            uint64_t h = fnv1a(old_slots[i]);
-            size_t idx = (size_t)h & (set->cap - 1);
+            size_t idx = mt_domain_hash(old_slots[i]) & (set->cap - 1);
             while (set->slots[idx] != NULL) {
                 idx = (idx + 1) & (set->cap - 1);
             }
@@ -256,8 +358,7 @@ static mt_err_t exact_set_insert(exact_set_t *set, const char *s)
             return err;
         }
     }
-    uint64_t h = fnv1a(s);
-    size_t idx = (size_t)h & (set->cap - 1);
+    size_t idx = mt_domain_hash(s) & (set->cap - 1);
     while (set->slots[idx] != NULL) {
         if (strcmp(set->slots[idx], s) == 0) {
             return MT_OK; /* dedup */
@@ -277,8 +378,7 @@ static bool exact_set_contains(const exact_set_t *set, const char *s)
     if (set->cap == 0) {
         return false;
     }
-    uint64_t h = fnv1a(s);
-    size_t idx = (size_t)h & (set->cap - 1);
+    size_t idx = mt_domain_hash(s) & (set->cap - 1);
     while (set->slots[idx] != NULL) {
         if (strcmp(set->slots[idx], s) == 0) {
             return true;
@@ -398,7 +498,7 @@ static mt_err_t ns_grow_slots(ns_trie_t *t)
 }
 
 /* Checked geometric growth, including on 32-bit router targets. */
-static size_t ns_capacity(size_t current, size_t needed, size_t limit, size_t initial)
+static size_t checked_capacity(size_t current, size_t needed, size_t limit, size_t initial)
 {
     if (needed > limit) { return 0; }
     size_t cap = current ? current : initial;
@@ -424,7 +524,7 @@ static mt_err_t ns_child(ns_trie_t *t, uint32_t parent,
     if (t->n_nodes == t->cap_nodes) {
         size_t limit = SIZE_MAX / sizeof(*t->nodes);
         if (limit > UINT32_MAX) { limit = UINT32_MAX; }
-        size_t cap = ns_capacity(t->cap_nodes, t->n_nodes + 1, limit, 4);
+        size_t cap = checked_capacity(t->cap_nodes, t->n_nodes + 1, limit, 4);
         if (cap == 0) { return MT_ERR_NOMEM; }
         ns_node_t *nodes = realloc(t->nodes, cap * sizeof(*nodes));
         if (nodes == NULL) { return MT_ERR_NOMEM; }
@@ -433,7 +533,7 @@ static mt_err_t ns_child(ns_trie_t *t, uint32_t parent,
     }
     size_t needed = t->n_labels + len;
     if (needed > t->cap_labels) {
-        size_t cap = ns_capacity(t->cap_labels, needed, UINT32_MAX, 32);
+        size_t cap = checked_capacity(t->cap_labels, needed, UINT32_MAX, 32);
         if (cap == 0) { return MT_ERR_NOMEM; }
         char *labels = realloc(t->labels, cap);
         if (labels == NULL) { return MT_ERR_NOMEM; }
@@ -509,8 +609,9 @@ static bool ns_trie_match(const ns_trie_t *t, const char *domain)
 struct mt_matcher {
     exact_set_t exact;
     ns_trie_t ns;
-    mt_rule_matcher_t **scan; /* imported keyword/glob, ordinary wildcard, regex */
-    size_t n_scan;
+    compiled_rule_t *scan; /* imported keyword/glob, ordinary wildcard, regex */
+    size_t n_scan, cap_scan;
+    regex_workspace_t regex;
 };
 
 mt_matcher_t *mt_matcher_new(void)
@@ -525,8 +626,9 @@ void mt_matcher_free(mt_matcher_t *m)
     }
     exact_set_clear(&m->exact);
     ns_trie_clear(&m->ns);
+    regex_workspace_clear(&m->regex);
     for (size_t i = 0; i < m->n_scan; i++) {
-        mt_rule_matcher_free(m->scan[i]);
+        compiled_rule_clear(&m->scan[i]);
     }
     free(m->scan);
     free(m);
@@ -535,31 +637,21 @@ void mt_matcher_free(mt_matcher_t *m)
 mt_err_t mt_matcher_add(mt_matcher_t *m, const char *type, const char *rule)
 {
     rule_kind_t kind = kind_of(type);
-    switch (kind) {
-    case RK_DOMAIN:
-        return exact_set_insert(&m->exact, rule);
-    case RK_NAMESPACE:
-        return ns_trie_insert(&m->ns, rule);
-    case RK_WILDCARD:
-    case RK_REGEX: {
-        mt_rule_matcher_t *rm = mt_rule_matcher_new(type, rule);
-        if (rm == NULL) {
-            return MT_ERR_NOMEM;
-        }
-        mt_rule_matcher_t **grown =
-            realloc(m->scan, (m->n_scan + 1) * sizeof(*grown));
-        if (grown == NULL) {
-            mt_rule_matcher_free(rm);
-            return MT_ERR_NOMEM;
-        }
+    if (kind == RK_DOMAIN) { return exact_set_insert(&m->exact, rule); }
+    if (kind == RK_NAMESPACE) { return ns_trie_insert(&m->ns, rule); }
+    if (kind == RK_NEVER) { return MT_OK; } /* subnet rules bypass DNS */
+    if (m->n_scan == m->cap_scan) {
+        size_t cap = checked_capacity(m->cap_scan, m->n_scan + 1,
+                                      SIZE_MAX / sizeof(*m->scan), 4);
+        if (!cap) { return MT_ERR_NOMEM; }
+        compiled_rule_t *grown = realloc(m->scan, cap * sizeof(*grown));
+        if (!grown) { return MT_ERR_NOMEM; }
         m->scan = grown;
-        m->scan[m->n_scan++] = rm;
-        return MT_OK;
+        m->cap_scan = cap;
     }
-    case RK_NEVER:
-        return MT_OK; /* subnet/subnet6 never participate in DNS matching */
-    }
-    return MT_OK;
+    mt_err_t err = compile_rule(&m->scan[m->n_scan], kind, rule, &m->regex);
+    if (err == MT_OK) { m->n_scan++; }
+    return err;
 }
 
 bool mt_matcher_match(mt_matcher_t *m, const char *domain)
@@ -567,13 +659,8 @@ bool mt_matcher_match(mt_matcher_t *m, const char *domain)
     if (exact_set_contains(&m->exact, domain)) {
         return true;
     }
-    if (ns_trie_match(&m->ns, domain)) {
+    if ((m->ns.cap_slots || m->ns.has_empty_rule) && ns_trie_match(&m->ns, domain)) {
         return true;
     }
-    for (size_t i = 0; i < m->n_scan; i++) {
-        if (mt_rule_matcher_match(m->scan[i], domain)) {
-            return true;
-        }
-    }
-    return false;
+    return m->n_scan && scan_rules(m->scan, m->n_scan, &m->regex, domain);
 }

@@ -25,6 +25,9 @@
 #define MT_LOOP_MAX_EVENTS 64
 #define MT_LOOP_POST_CAP 1024
 #define MT_LOOP_IDLE_TIMERS 32
+/* Bound the index itself independently of sparse fd values and timer IDs.
+ * A bucket holds only live watches, linked in place. */
+#define MT_LOOP_BUCKETS 64
 
 typedef enum watch_kind {
     WATCH_FD = 0,
@@ -40,9 +43,11 @@ typedef struct watch {
     bool reusable;
     int fd;
     int id; /* timer id */
-    mt_fd_cb fd_cb;
-    mt_timer_cb timer_cb;
-    mt_signal_cb signal_cb;
+    union {
+        mt_fd_cb fd_cb;
+        mt_timer_cb timer_cb;
+        mt_signal_cb signal_cb;
+    };
     void *ud;
     struct watch *next;
 } watch_t;
@@ -56,7 +61,7 @@ struct mt_loop {
     int epfd;
     int wakeup_fd;         /* eventfd for post + stop */
     _Atomic bool stopping;
-    watch_t *watches;      /* singly-linked; loop-thread only */
+    watch_t *watches[MT_LOOP_BUCKETS]; /* loop-thread only */
     watch_t *retired;      /* removed watches in the current epoll batch */
     watch_t *idle_timers;  /* disarmed timerfds, still registered in epoll */
     unsigned cached_timers; /* idle + retired timers reserved for reuse */
@@ -80,22 +85,31 @@ static mt_err_t watch_register(mt_loop_t *loop, watch_t *w, uint32_t events)
     return MT_OK;
 }
 
-static void watch_link(mt_loop_t *loop, watch_t *w)
+static watch_t **watch_bucket(mt_loop_t *loop, int key)
 {
-    w->next = loop->watches;
-    loop->watches = w;
+    return &loop->watches[(unsigned)key % MT_LOOP_BUCKETS];
 }
 
-static void watch_unlink(mt_loop_t *loop, watch_t *w)
+static void watch_link(mt_loop_t *loop, watch_t *w)
 {
-    watch_t **p = &loop->watches;
-    while (*p != NULL) {
-        if (*p == w) {
-            *p = w->next;
-            return;
+    watch_t **head = watch_bucket(loop, w->kind == WATCH_TIMER ? w->id : w->fd);
+    w->next = *head;
+    *head = w;
+}
+
+/* A timer ID and an fd can have the same numeric value. Return the link
+ * itself so successful removal does not require a second search. */
+static watch_t **watch_slot(mt_loop_t *loop, watch_kind_t kind, int key)
+{
+    watch_t **link = watch_bucket(loop, key);
+    while (*link) {
+        watch_t *w = *link;
+        if (w->kind == kind && (kind == WATCH_TIMER ? w->id : w->fd) == key) {
+            break;
         }
-        p = &(*p)->next;
+        link = &w->next;
     }
+    return link;
 }
 
 static void watch_release(mt_loop_t *loop, watch_t *w)
@@ -113,9 +127,10 @@ static void watch_release(mt_loop_t *loop, watch_t *w)
  * after every event in that batch has been considered. Cached timers must
  * also wait: reusing their watch now could run a new timer through an old
  * event in this batch. */
-static void watch_retire(mt_loop_t *loop, watch_t *w)
+static void watch_retire(mt_loop_t *loop, watch_t **slot)
 {
-    watch_unlink(loop, w);
+    watch_t *w = *slot;
+    *slot = w->next;
     w->removed = true;
     if (loop->dispatching) {
         w->next = loop->retired;
@@ -193,16 +208,18 @@ void mt_loop_destroy(mt_loop_t *loop)
     if (loop == NULL) {
         return;
     }
-    watch_t *w = loop->watches;
-    while (w != NULL) {
-        watch_t *next = w->next;
-        /* timer/signal fds are owned by the loop; plain fds are owned by
-         * their registrant. */
-        if (w->kind == WATCH_TIMER || w->kind == WATCH_SIGNAL) {
-            close(w->fd);
+    for (size_t i = 0; i < MT_LOOP_BUCKETS; i++) {
+        watch_t *w = loop->watches[i];
+        while (w != NULL) {
+            watch_t *next = w->next;
+            /* timer/signal fds are owned by the loop; plain fds are owned by
+             * their registrant. */
+            if (w->kind == WATCH_TIMER || w->kind == WATCH_SIGNAL) {
+                close(w->fd);
+            }
+            free(w);
+            w = next;
         }
-        free(w);
-        w = next;
     }
     collect_retired(loop);
     clear_idle_timers(loop);
@@ -245,12 +262,7 @@ mt_err_t mt_loop_add_fd(mt_loop_t *loop, int fd, uint32_t events, mt_fd_cb cb,
 
 static watch_t *find_fd_watch(mt_loop_t *loop, int fd)
 {
-    for (watch_t *w = loop->watches; w != NULL; w = w->next) {
-        if (w->kind == WATCH_FD && w->fd == fd) {
-            return w;
-        }
-    }
-    return NULL;
+    return *watch_slot(loop, WATCH_FD, fd);
 }
 
 mt_err_t mt_loop_mod_fd(mt_loop_t *loop, int fd, uint32_t events)
@@ -271,25 +283,15 @@ mt_err_t mt_loop_mod_fd(mt_loop_t *loop, int fd, uint32_t events)
 
 mt_err_t mt_loop_del_fd(mt_loop_t *loop, int fd)
 {
-    watch_t *w = find_fd_watch(loop, fd);
-    if (w == NULL) {
+    watch_t **slot = watch_slot(loop, WATCH_FD, fd);
+    if (*slot == NULL) {
         return MT_ERR_NOENT;
     }
     if (epoll_ctl(loop->epfd, EPOLL_CTL_DEL, fd, NULL) != 0) {
         return mt_err_from_errno(errno);
     }
-    watch_retire(loop, w);
+    watch_retire(loop, slot);
     return MT_OK;
-}
-
-static bool timer_id_in_use(const mt_loop_t *loop, int id)
-{
-    for (const watch_t *w = loop->watches; w != NULL; w = w->next) {
-        if (w->kind == WATCH_TIMER && w->id == id) {
-            return true;
-        }
-    }
-    return false;
 }
 
 static int next_timer_id(mt_loop_t *loop)
@@ -298,7 +300,7 @@ static int next_timer_id(mt_loop_t *loop)
     /* Before the first wrap every generated ID is new. Avoid adding an
      * active-watch scan to the normal registration path. */
     if (loop->timer_ids_wrapped) {
-        while (timer_id_in_use(loop, id)) {
+        while (*watch_slot(loop, WATCH_TIMER, id)) {
             id = id == INT_MAX ? 1 : id + 1;
             if (id == loop->next_timer_id) {
                 return 0;
@@ -414,33 +416,31 @@ mt_err_t mt_loop_add_reusable_timer(mt_loop_t *loop, uint64_t initial_ms,
 
 mt_err_t mt_loop_del_timer(mt_loop_t *loop, int timer_id)
 {
-    for (watch_t *w = loop->watches; w != NULL; w = w->next) {
-        if (w->kind == WATCH_TIMER && w->id == timer_id) {
-            bool cached = false;
-            /* settime disarms AND clears unread expirations. Keep the
-             * independent kernel timer and its epoll watch for reuse. A
-             * failed disarm must close it, never leave a live idle timer. */
-            if (w->reusable && loop->cached_timers < MT_LOOP_IDLE_TIMERS) {
-                struct itimerspec disarmed;
-                memset(&disarmed, 0, sizeof(disarmed));
-                if (timerfd_settime(w->fd, 0, &disarmed, NULL) == 0) {
-                    loop->cached_timers++;
-                    cached = true;
-                }
-            }
-            if (!cached) {
-                (void)epoll_ctl(loop->epfd, EPOLL_CTL_DEL, w->fd, NULL);
-                close(w->fd);
-                w->fd = -1;
-            }
-            w->id = 0;
-            w->timer_cb = NULL;
-            w->ud = NULL;
-            watch_retire(loop, w);
-            return MT_OK;
+    watch_t **slot = watch_slot(loop, WATCH_TIMER, timer_id);
+    watch_t *w = *slot;
+    if (!w) { return MT_ERR_NOENT; }
+    bool cached = false;
+    /* settime disarms AND clears unread expirations. Keep the
+     * independent kernel timer and its epoll watch for reuse. A
+     * failed disarm must close it, never leave a live idle timer. */
+    if (w->reusable && loop->cached_timers < MT_LOOP_IDLE_TIMERS) {
+        struct itimerspec disarmed;
+        memset(&disarmed, 0, sizeof(disarmed));
+        if (timerfd_settime(w->fd, 0, &disarmed, NULL) == 0) {
+            loop->cached_timers++;
+            cached = true;
         }
     }
-    return MT_ERR_NOENT;
+    if (!cached) {
+        (void)epoll_ctl(loop->epfd, EPOLL_CTL_DEL, w->fd, NULL);
+        close(w->fd);
+        w->fd = -1;
+    }
+    w->id = 0;
+    w->timer_cb = NULL;
+    w->ud = NULL;
+    watch_retire(loop, slot);
+    return MT_OK;
 }
 
 mt_err_t mt_loop_add_signals(mt_loop_t *loop, const sigset_t *set,

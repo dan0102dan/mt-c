@@ -16,6 +16,7 @@
 #define MAGITRICKLE_JSON_H
 
 #include <cjson/cJSON.h>
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "magitrickle/err.h"
@@ -28,6 +29,11 @@ cJSON *mt_json_parse_document(const char *text, size_t length);
 /* Builds {"error": "<msg>"}, matching api/types.ErrorRes. Caller owns the
  * result (cJSON_Delete). msg is copied. */
 cJSON *mt_json_error(const char *msg);
+
+/* Consume item on both success and failure. Object keys must be string
+ * literals: cJSON borrows them for the lifetime of the response. */
+bool mt_json_add_static(cJSON *object, const char *key, cJSON *item);
+bool mt_json_append(cJSON *array, cJSON *item);
 
 /* Compact (no whitespace) serialization, matching Go's default
  * json.Marshal formatting (no indentation). Caller frees with free().

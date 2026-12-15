@@ -1,4 +1,4 @@
-/* Exercise the production rtnetlink exchange through its public readers.
+/* Exercise the production rtnetlink exchange through its public operations.
  * Only send/recv are wrapped; libmnl builds/parses real wire messages.
  * No privileged operation or production-only test hook is needed. */
 #include "greatest.h"
@@ -17,6 +17,7 @@ ssize_t __wrap_mnl_socket_recvfrom(const struct mnl_socket *nl, void *data, size
 
 static struct {
     uint32_t seq;
+    uint16_t type, flags;
     unsigned part, reads;
     int status, recv_error;
     size_t status_size;
@@ -28,7 +29,10 @@ ssize_t __wrap_mnl_socket_sendto(const struct mnl_socket *nl, const void *data, 
     (void)nl;
     if (len < sizeof(struct nlmsghdr)) { errno = EINVAL; return -1; }
     const struct nlmsghdr *h = data;
-    if (h->nlmsg_type != RTM_GETROUTE) { errno = EINVAL; return -1; }
+    if (h->nlmsg_type != RTM_GETROUTE && h->nlmsg_type != RTM_NEWROUTE &&
+        h->nlmsg_type != RTM_DELROUTE) { errno = EINVAL; return -1; }
+    reply.type = h->nlmsg_type;
+    reply.flags = h->nlmsg_flags;
     reply.seq = h->nlmsg_seq;
     reply.part = 0;
     return (ssize_t)len;
@@ -48,7 +52,11 @@ ssize_t __wrap_mnl_socket_recvfrom(const struct mnl_socket *nl, void *data, size
     struct nlmsghdr *h = mnl_nlmsg_put_header(data);
     h->nlmsg_seq = reply.seq;
     h->nlmsg_flags = NLM_F_MULTI;
-    if (reply.stale_done) {
+    if (reply.type != RTM_GETROUTE) {
+        h->nlmsg_type = NLMSG_ERROR;
+        struct nlmsgerr *ack = mnl_nlmsg_put_extra_header(h, sizeof(*ack));
+        ack->error = reply.status;
+    } else if (reply.stale_done) {
         reply.stale_done = false;
         h->nlmsg_seq--;
         h->nlmsg_type = NLMSG_DONE;
@@ -146,6 +154,36 @@ TEST ack_and_extack_do_not_hide_completion_error(void)
     mt_rtnl_close(r); PASS();
 }
 
+TEST interface_route_operations_keep_distinct_flags_and_error_handling(void)
+{
+    mt_rtnl_t *r = mt_rtnl_open(); ASSERT(r);
+    const uint8_t gw[] = {192, 0, 2, 1};
+    bool unavailable = true;
+    reset_reply(); reply.status = -EEXIST;
+    ASSERT_EQ(MT_OK, mt_rtnl_route_add_iface(r, AF_INET, 1000, 10, 7, gw, 4, &unavailable));
+    ASSERT_EQ(RTM_NEWROUTE, reply.type);
+    ASSERT_EQ(NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE | NLM_F_EXCL, reply.flags);
+    ASSERT_FALSE(unavailable);
+    ASSERT(mt_rtnl_route_replace_iface(r, AF_INET, 1000, 10, 7, gw, 4, &unavailable) != MT_OK);
+    ASSERT_EQ(RTM_NEWROUTE, reply.type);
+    ASSERT_EQ(NLM_F_REQUEST | NLM_F_ACK | NLM_F_CREATE | NLM_F_REPLACE, reply.flags);
+    ASSERT_FALSE(unavailable);
+    reply.status = -ENETDOWN;
+    ASSERT(mt_rtnl_route_add_iface(r, AF_INET6, 7, 20, 9, NULL, 0, &unavailable) != MT_OK);
+    ASSERT_FALSE(unavailable);
+    ASSERT_EQ(MT_OK, mt_rtnl_route_replace_iface(r, AF_INET6, 7, 20, 9, NULL, 0, &unavailable));
+    ASSERT(unavailable);
+    reply.status = -ENODEV;
+    ASSERT_EQ(MT_OK, mt_rtnl_route_add_iface(r, AF_INET6, 7, 20, 9, NULL, 0, &unavailable));
+    ASSERT(unavailable);
+    reply.status = -ESRCH;
+    ASSERT_EQ(MT_OK, mt_rtnl_route_del_iface(r, AF_INET, 1000, 10, 7, gw, 4));
+    ASSERT_EQ(RTM_DELROUTE, reply.type);
+    ASSERT_EQ(NLM_F_REQUEST | NLM_F_ACK, reply.flags);
+    mt_rtnl_close(r);
+    PASS();
+}
+
 TEST receive_interrupt_retries_but_receive_loss_is_an_error(void)
 {
     mt_rtnl_t *r = mt_rtnl_open(); ASSERT(r);
@@ -167,6 +205,7 @@ int main(int argc, char **argv)
     RUN_TEST(truncated_done_is_not_an_empty_or_successful_dump);
     RUN_TEST(interrupted_dump_recovers_with_a_fresh_sequence);
     RUN_TEST(ack_and_extack_do_not_hide_completion_error);
+    RUN_TEST(interface_route_operations_keep_distinct_flags_and_error_handling);
     RUN_TEST(receive_interrupt_retries_but_receive_loss_is_an_error);
     GREATEST_MAIN_END();
 }

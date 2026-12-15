@@ -52,6 +52,13 @@ CFLAGS   += $(CSTD) $(OPT) $(WARNINGS) -Iinclude -MMD -MP \
             $(if $(filter 1,$(ENTWARE_KN)),-DMT_ENTWARE_KN) \
             $(if $(filter entware,$(PLATFORM)),-DMT_PLATFORM_ENTWARE) \
             $(if $(filter openwrt,$(PLATFORM)),-DMT_PLATFORM_OPENWRT)
+# Keep the SDK's optimization level and ABI flags. Only the packaged C
+# daemon drops unreachable sections. It has no asynchronous unwinder.
+# A profiling build can restore unwind tables via CFLAGS_EXTRA.
+ifneq ($(filter entware openwrt,$(PLATFORM)),)
+CFLAGS += -ffunction-sections -fdata-sections -fno-asynchronous-unwind-tables
+DAEMON_LDFLAGS := -Wl,--gc-sections
+endif
 # CI passes CFLAGS_EXTRA=-Werror; local builds stay warning-tolerant.
 CFLAGS_EXTRA ?=
 CFLAGS   += $(CFLAGS_EXTRA)
@@ -144,6 +151,7 @@ NETFILTER_SRCS := \
 # cJSON for claims (de)serialization, even though it's a "crypto" file.
 API_SRCS := \
     src/api/json.c \
+    src/api/rules_json.c \
     src/api/httpd.c \
     src/api/auth.c \
     src/api/app.c \
@@ -259,7 +267,7 @@ core: $(CORE_OBJS)
 
 $(BUILDDIR)/magitrickled-c: $(LIB_OBJS) $(MAIN_OBJ)
 	@mkdir -p $(dir $@)
-	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS) $(DEP_LIBS)
+	$(CC) $(DAEMON_LDFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS) $(DEP_LIBS)
 
 $(BUILDDIR)/mt-configtool: $(LIB_OBJS) $(CONFIGTOOL_OBJ)
 	@mkdir -p $(dir $@)
@@ -296,6 +304,7 @@ $(BUILDDIR)/tests/%: tests/unit/%.c $(LIB_OBJS) $(TEST_SUPPORT_OBJS)
 $(BUILDDIR)/tests/test_dns_pipeline: tests/unit/test_dns_pipeline.c $(MAIN_SRC) $(LIB_OBJS) $(TEST_SUPPORT_OBJS)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -Itests/vendor -Itests/unit $(LDFLAGS) \
+	    -Wl,--wrap=mt_matcher_match \
 	    -Wl,--wrap=mt_app_find_group_by_id -Wl,--wrap=mt_app_find_subscription_ruleset_by_id \
 	    -Wl,--wrap=mt_ruleset_add_ipv4 -Wl,--wrap=mt_ruleset_add_ipv6 \
 	    -o $@ $< $(LIB_OBJS) $(TEST_SUPPORT_OBJS) $(LDLIBS) $(DEP_LIBS)
@@ -314,14 +323,22 @@ $(BUILDDIR)/tests/test_routing_logs: tests/unit/test_routing_logs.c $(MAIN_SRC) 
 $(BUILDDIR)/tests/test_dns_fastpath: tests/unit/test_dns_fastpath.c src/dns/proxy.c $(LIB_OBJS) $(TEST_SUPPORT_OBJS)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -Itests/vendor -Itests/unit $(LDFLAGS) \
-	    -Wl,--wrap=mt_dns_msg_pack -Wl,--wrap=mt_dns_msg_parse -Wl,--wrap=sendmsg \
+	    -Wl,--wrap=mt_dns_msg_pack -Wl,--wrap=mt_dns_msg_parse -Wl,--wrap=send -Wl,--wrap=malloc \
 	    -Wl,--wrap=mt_loop_add_timer -Wl,--wrap=mt_loop_add_reusable_timer \
 	    -o $@ $< $(filter-out $(BUILDDIR)/src/dns/proxy.o,$(LIB_OBJS)) $(TEST_SUPPORT_OBJS) $(LDLIBS) $(DEP_LIBS)
 
 $(BUILDDIR)/tests/test_hosts_dns: tests/unit/test_hosts_dns.c src/dns/proxy.c $(LIB_OBJS) $(TEST_SUPPORT_OBJS)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -Itests/vendor -Itests/unit $(LDFLAGS) -Wl,--wrap=sendmsg \
+	$(CC) $(CFLAGS) -Itests/vendor -Itests/unit $(LDFLAGS) \
 	    -o $@ $< $(filter-out $(BUILDDIR)/src/dns/proxy.o,$(LIB_OBJS)) $(TEST_SUPPORT_OBJS) $(LDLIBS) $(DEP_LIBS)
+
+# Interpose only calls from linked objects. Defining the PCRE2 symbols
+# themselves would collide with a static build of the library.
+$(BUILDDIR)/tests/test_native_no_regex: tests/unit/test_native_no_regex.c $(LIB_OBJS) $(TEST_SUPPORT_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -Itests/vendor -Itests/unit $(LDFLAGS) \
+	    -Wl,--wrap=pcre2_compile_8 -Wl,--wrap=pcre2_match_8 \
+	    -o $@ $< $(LIB_OBJS) $(TEST_SUPPORT_OBJS) $(LDLIBS) $(DEP_LIBS)
 
 # Exercise real queue dispatch/lifecycle with a local datagram transport and
 # injected kernel ACK/errors; ordinary unit tests need no CAP_NET_ADMIN.
@@ -340,7 +357,7 @@ $(BUILDDIR)/tests/test_loop_timer_queue: tests/unit/test_loop_timer_queue.c src/
 
 $(BUILDDIR)/tests/test_dns_cache: tests/unit/test_dns_cache.c $(LIB_OBJS) $(TEST_SUPPORT_OBJS)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -Itests/vendor -Itests/unit $(LDFLAGS) -Wl,--wrap=strdup -Wl,--wrap=realloc -o $@ $< $(LIB_OBJS) $(TEST_SUPPORT_OBJS) $(LDLIBS) $(DEP_LIBS)
+	$(CC) $(CFLAGS) -Itests/vendor -Itests/unit $(LDFLAGS) -Wl,--wrap=strdup -Wl,--wrap=realloc -Wl,--wrap=calloc -Wl,--wrap=malloc -o $@ $< $(LIB_OBJS) $(TEST_SUPPORT_OBJS) $(LDLIBS) $(DEP_LIBS)
 
 # Include the native source to exercise shutdown with a real deferred ubus
 # notification, without adding a production-only testing API.
@@ -464,7 +481,7 @@ $(BUILDDIR)/tests/test_settings: tests/unit/test_settings.c $(MAIN_SRC) $(LIB_OB
 	    -Wl,--wrap=mt_ipt_executable_real_new -Wl,--wrap=mt_ipset_nl_real_new \
 	    -Wl,--wrap=mt_ruleset_snapshot_build \
 	    -Wl,--wrap=getifaddrs -Wl,--wrap=freeifaddrs \
-	    -Wl,--wrap=mt_dnsproxy_resolve_upstream -Wl,--wrap=rename -Wl,--wrap=send \
+	    -Wl,--wrap=mt_dnsproxy_resolve_upstream -Wl,--wrap=rename -Wl,--wrap=sendmsg \
 	    -Wl,--wrap=mt_dnsqueue_create -Wl,--wrap=mt_dnsqueue_start -Wl,--wrap=mt_dnsqueue_stop \
 	    -Wl,--wrap=mt_dnsqueue_destroy -Wl,--wrap=mt_dnsqueue_set_query_log \
 	    -Wl,--wrap=mt_dnsqueue_set_error_callback -Wl,--wrap=mt_dnsqueue_stats \
@@ -584,7 +601,7 @@ $(BUILDDIR)/.update-build-info: update-build-info-force
 	@printf '%s\n' '$(MT_VERSION)|$(MT_BUILD_TARGET)|$(MT_PACKAGE_REVISION)|$(PLATFORM)|$(ENTWARE_KN)' > $@.tmp
 	@cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@
 
-$(LIB_OBJS) $(MAIN_OBJ): $(BUILDDIR)/.update-build-info
+$(LIB_OBJS) $(MAIN_OBJ): $(BUILDDIR)/.update-build-info Makefile
 
 -include $(LIB_OBJS:.o=.d) $(MAIN_OBJ:.o=.d)
 

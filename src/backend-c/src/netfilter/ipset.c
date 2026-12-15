@@ -357,6 +357,10 @@ mt_err_t mt_ipset_replace(mt_ipset_t *r, const mt_ipset_entry4_t *entries4, size
     v4.entries = n4 ? calloc(n4, sizeof(*v4.entries)) : NULL;
     v6.entries = n6 ? calloc(n6, sizeof(*v6.entries)) : NULL;
     if ((n4 && !v4.entries) || (n6 && !v6.entries)) { err = MT_ERR_NOMEM; goto done; }
+    /* Each list is already unique except possibly for implicit host CIDRs.
+     * Avoid a second live table during growth of the normalized index. */
+    err = mt_lookup_reserve(&v4.index, n4);
+    if (err == MT_OK) { err = mt_lookup_reserve(&v6.index, n6); }
     for (size_t i = 0; i < n4 && err == MT_OK; i++) {
         err = refresh_put(&v4, entries4[i].subnet.addr, entries4[i].subnet.cidr,
                            entries4[i].has_timeout, entries4[i].timeout, now);

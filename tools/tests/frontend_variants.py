@@ -12,6 +12,9 @@ with tempfile.TemporaryDirectory(prefix='mt-frontend-variants-') as tmp:
     shutil.copy(REPO / 'Makefile', root / 'Makefile')
     front = root / 'src/frontend'
     (front / 'src').mkdir(parents=True)
+    (front / 'static').mkdir()
+    logo = front / 'static/favicon.svg'
+    logo.write_text('<svg/>')
     for name in ('package.json', 'bun.lock', 'bunfig.toml', 'vite.config.ts', 'tsconfig.json'):
         (front / name).write_text('{}\n')
     tools = root / 'test-bin'
@@ -55,4 +58,7 @@ with Path(os.environ['BUILD_LOG']).open('a') as log: log.write(str(out) + '\\n')
     (root / 'shared/index.html').unlink()
     build('entware', 'aarch64-3.10_kn', True)
     assert len(log.read_text().splitlines()) == 7, 'removed output must be rebuilt'
+    logo.write_text('<svg><path/></svg>')
+    build('entware', 'aarch64-3.10_kn', True)
+    assert len(log.read_text().splitlines()) == 8, 'a changed login logo must be packaged'
 print('PASS target-specific frontend, inherited flag isolation, shared output invalidation and incremental rebuilds')

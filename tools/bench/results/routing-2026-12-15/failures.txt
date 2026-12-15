@@ -1,0 +1,153 @@
+Allocation failures while building rule-list responses
+======================================================
+
+The probe used cJSON_InitHooks with a live allocation counter and forced one
+allocation to fail per run. Each model contained three enabled domain rows
+for host.test and the subscription had one override. The count on the first
+line of each model is from a run without injected faults. The totals that
+follow count allocations still live after cJSON_Delete, across independent
+faults. A non-null result after an injected fault means an incomplete tree.
+
+Original 591663f6
+-----------------
+GROUPS
+baseline allocations=64 remaining=0
+failed allocation #1 leaked 46 allocations
+failed allocation #18 leaked 45 allocations
+failed allocation #64 leaked 46 allocations
+137 allocations remaining on 3 failure sites, non-null partial results=63
+SUBSCRIPTIONS
+baseline allocations=70 remaining=0
+failed allocation #1 leaked 46 allocations
+failed allocation #22 leaked 36 allocations
+failed allocation #59 leaked 37 allocations
+failed allocation #60 leaked 9 allocations
+failed allocation #61 leaked 9 allocations
+137 allocations remaining on 5 failure sites, non-null partial results=69
+
+Working tree
+------------
+GROUPS
+allocations=33 remaining=0
+0 allocations remaining on 0 failure sites, non-null partial results=0
+SUBSCRIPTIONS
+allocations=40 remaining=0
+0 allocations remaining on 0 failure sites, non-null partial results=0
+
+Subscription body buffering
+===========================
+
+An independent loopback HTTP/1.1 server sent 8 MiB (exact) or 8 MiB + 1024 B
+(large) with Content-Length, chunked framing, or an EOF-delimited body
+(unknown). The headers-only case declared the larger size and closed early.
+The probe called mt_sub_fetch_list and used --wrap=realloc on fetch.c and
+models.c to record the largest application reallocation in bytes. This
+excludes internal libcurl allocations. The returned length excludes the
+final NUL byte. Call counts can differ with read boundaries.
+base content-exact OK bytes=8388608 max_requested=8388609 realloc_calls=10
+candidate content-exact OK bytes=8388608 max_requested=8388609 realloc_calls=10
+base content-large LIMIT bytes=0 max_requested=8388608 realloc_calls=9
+candidate content-large LIMIT bytes=0 max_requested=0 realloc_calls=0
+base headers-only IO bytes=0 max_requested=0 realloc_calls=0
+candidate headers-only LIMIT bytes=0 max_requested=0 realloc_calls=0
+base chunked-exact OK bytes=8388608 max_requested=8388609 realloc_calls=10
+candidate chunked-exact OK bytes=8388608 max_requested=8388609 realloc_calls=10
+base chunked-large LIMIT bytes=0 max_requested=8388609 realloc_calls=10
+candidate chunked-large LIMIT bytes=0 max_requested=8388609 realloc_calls=10
+base unknown-exact OK bytes=8388608 max_requested=8388609 realloc_calls=10
+candidate unknown-exact OK bytes=8388608 max_requested=8388609 realloc_calls=10
+base unknown-large LIMIT bytes=0 max_requested=8388608 realloc_calls=9
+candidate unknown-large LIMIT bytes=0 max_requested=8388609 realloc_calls=10
+
+Ordered cache comparison
+========================
+
+A separate native probe ran 40 seeds of 25,000 operations. It mixed forward
+and reverse CNAME lookups, capacity limits, expiry, reassignments, IPv4 and
+IPv6. Rolling digests included name and address order, deadlines, cache size
+and dropped counts. Both 10,000-line output streams had the same SHA-256.
+222def8fa76b882dcfcfa17ccda2114ae2931cc51fb3d4c34c7330aaa3bf270f
+
+Wildcard equivalence
+====================
+
+Loaded both matcher implementations separately and compared 40,000 generated
+wildcards (Python random seed 2873). The inputs included @mtc: patterns,
+escapes, repeated stars, ASCII case changes, bytes above 127 and patterns
+around 65,535 bytes. Both single-rule validity and all answers matched.
+Single rules      360000 lookups  106017 hits
+Groups of four    360000 lookups  125056 hits
+SHA-256 of validity and match bytes
+c241148290cb0fefc7118fd44bf8a90635a4c35d11afa997602ddd1c730fa7f2
+
+Heap and file descriptor checks
+===============================
+
+Valgrind 3.22.0 Memcheck on x86-64, GCC -O2 -g -fno-omit-frame-pointer.
+Ran each binary with --leak-check=full --show-leak-kinds=all
+--errors-for-leak-kinds=definite,indirect,possible --track-origins=yes
+--track-fds=yes --num-callers=20 --error-exitcode=91.
+Each run ended with only stdio and the inherited Memcheck log descriptor.
+The ipset_refresh suite skips one kernel-only test outside a new network
+namespace. The guest run exercises that test separately.
+Bytes allocated are cumulative over the test suite, not peak usage.
+
+Unit suite                Allocations        Frees     Total bytes Held bytes  Errors
+dns_fastpath                    6,130        6,130       2,160,936          0       0
+dns_cache                      13,988       13,988       1,948,402          0       0
+dnswire                         1,340        1,340         137,865          0       0
+dns_pipeline                   12,355       12,355       5,395,570          0       0
+routing_logs                    2,323        2,323       1,207,218          0       0
+rules_json                      3,772        3,772         253,279          0       0
+match                           5,671        5,671         582,565          0       0
+match_compact                 461,003      461,003      68,856,738          0       0
+rulesnap                        1,622        1,622         178,002          0       0
+lookup                          2,741        2,741       9,832,542          0       0
+ruleset_indexed               253,497      253,497      81,914,843          0       0
+ipset                           1,398        1,398         183,751          0       0
+ipset_refresh                   1,736        1,736         939,077          0       0
+ipset_refresh_app               3,005        3,005         972,181          0       0
+ipset_nl_parser                 1,314        1,314         128,915          0       0
+ipset_nl_commands               1,336        1,336         128,747          0       0
+loop_timer_queue                1,591        1,591       1,087,267          0       0
+httpd                           1,867        1,867      78,951,772          0       0
+subscriptions_api           6,036,788    6,036,788   3,946,529,615          0       0
+sub_fetch                       7,543        7,543      61,764,148          0       0
+Total                       6,821,020    6,821,020   4,263,153,433          0       0
+
+A port collision during concurrent test_subscriptions_api runs exposed
+a separate leak in partially initialized test fixtures. LeakSanitizer
+reported 1,660,478 bytes in 17 allocations, including a 1,600,001-byte
+list. These allocations belonged to the test process. The fixture now
+uses ephemeral ports, unwinds failed starts and builds the list on demand.
+After the change, simultaneous GCC, Clang ASan/UBSan with leak detection
+and Memcheck runs each passed 29 tests with 501 assertions, including
+forced failures on both occupied listeners.
+
+Cross-architecture cache and DNS text comparisons
+=================================================
+
+Both big-endian MIPS binaries under qemu-mips reproduced the 10,000-line
+x86-64 SHA-256 above. A second comparison started four cycles with 24,576
+distinct CNAME sources and 24,576 distinct targets. Each had IPv4 records,
+with additional IPv6 records and short-lived duplicate addresses in part
+of the input. Every seventh source changed or refreshed its target.
+After the initial fill and each cleanup at offsets of 1, 3, 4, 5, 6,
+10, 20 and 30 seconds, the probe checked every remaining domain in order.
+It recorded the domain count, drop count, reverse names, addresses and
+deadlines. All four builds produced identical 36-line output. The x86-64
+candidate also ran this sweep under ASan, leak detection and UBSan.
+SHA-256
+9de759c4685ce76a73adec3e62ca4dc2af66b5fe332749a687eceb8675f73c4a
+
+The DNS formatter comparison linked the two wire.c versions with different
+symbol names under ASan and UBSan. A xorshift32 generator with seed
+0x0d15ca11 and shifts 13, 17 and 5 supplied 200,000 inputs, including
+arbitrary bytes, complete labels with a terminating root and shortened
+names. Each was checked with 1,100 bytes of output space, the required
+size, one byte less, a random size and zero bytes. For invalid inputs
+the size reference was input length plus one. All return codes and all
+successful strings agreed across 1,000,000 comparisons.
+    MT_OK            219,003
+    MT_ERR_PROTO     282,492
+    MT_ERR_LIMIT     498,505

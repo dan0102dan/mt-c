@@ -28,6 +28,20 @@ static void h_hello(mt_http_req_t *req, mt_http_res_t *res, void *ud) {
     mt_http_res_write_json(res, 200, obj);
 }
 
+static void *fail_json_alloc(size_t bytes) {
+    (void)bytes;
+    return NULL;
+}
+
+static void h_no_memory(mt_http_req_t *req, mt_http_res_t *res, void *ud) {
+    (void)req; (void)ud;
+    cJSON *obj = cJSON_CreateObject();
+    cJSON_Hooks fail = {.malloc_fn = fail_json_alloc, .free_fn = free};
+    cJSON_InitHooks(&fail);
+    mt_http_res_write_json(res, 200, obj);
+    cJSON_InitHooks(NULL);
+}
+
 static void h_param(mt_http_req_t *req, mt_http_res_t *res, void *ud) {
     (void)ud;
     const char *id = mt_http_req_param(req, "groupID");
@@ -41,6 +55,27 @@ static void h_echo_body(mt_http_req_t *req, mt_http_res_t *res, void *ud) {
     size_t len;
     const uint8_t *body = mt_http_req_body(req, &len);
     mt_http_res_write(res, 200, "application/json; charset=utf-8", body, len);
+}
+
+#define OWNED_LEN (2u * 1024u * 1024u)
+static void h_owned(mt_http_req_t *req, mt_http_res_t *res, void *ud) {
+    (void)ud;
+    bool empty = mt_http_req_query_is_true(req, "empty");
+    size_t len = empty ? 1 : OWNED_LEN;
+    uint8_t *bytes = malloc(len);
+    if (!bytes) { mt_http_res_write_error(res, 500, "out of memory"); return; }
+    for (size_t i = 0; i < len; i++) { bytes[i] = (uint8_t)i; }
+    if (empty) {
+        mt_http_res_set_header(res, "Transfer-Encoding", "chunked");
+        mt_http_res_set_header(res, "Content-Length", "1");
+    } else {
+        /* Several valid fields can exceed the old 2 KiB header buffer. */
+        char value[501];
+        memset(value, 'x', sizeof(value) - 1);
+        value[sizeof(value) - 1] = '\0';
+        for (int i = 0; i < 5; i++) { mt_http_res_set_header(res, "X-Pad", value); }
+    }
+    mt_http_res_write_owned(res, empty ? 204 : 200, NULL, bytes, len);
 }
 
 static void h_not_found(mt_http_req_t *req, mt_http_res_t *res, void *ud) {
@@ -80,6 +115,7 @@ static harness_t *harness_start(void) {
 
     if (mt_httpd_create(h->loop, &h->tcp) != MT_OK) { return NULL; }
     mt_httpd_route(h->tcp, "GET", "/hello", h_hello, NULL);
+    mt_httpd_route(h->tcp, "GET", "/oom", h_no_memory, NULL);
     mt_httpd_route(h->tcp, "GET", "/groups/{groupID}", h_param, NULL);
     mt_httpd_route(h->tcp, "POST", "/echo", h_echo_body, NULL);
     mt_httpd_route(h->tcp, "PUT", "/api/v1/groups", h_hello, NULL);
@@ -90,6 +126,7 @@ static harness_t *harness_start(void) {
 
     if (mt_httpd_create(h->loop, &h->unix_srv) != MT_OK) { return NULL; }
     mt_httpd_route(h->unix_srv, "GET", "/hello", h_hello, NULL);
+    mt_httpd_route(h->unix_srv, "GET", "/owned", h_owned, NULL);
     if (mt_httpd_listen_unix(h->unix_srv, TEST_UNIX_PATH) != MT_OK) { return NULL; }
 
     pthread_create(&h->thread, NULL, loop_thread, h);
@@ -192,6 +229,22 @@ TEST get_with_query_param(void) {
     ASSERT(strstr(body_of(resp), "\"withRules\":true") != NULL);
     close(fd);
     harness_stop(h);
+    PASS();
+}
+
+TEST encoding_failure_returns_a_complete_500(void) {
+    harness_t *h = harness_start();
+    ASSERT(h);
+    int fd = connect_tcp(TEST_PORT);
+    ASSERT(fd >= 0);
+    const char *req = "GET /oom HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
+    ASSERT(send(fd, req, strlen(req), 0) > 0);
+    char resp[4096];
+    ASSERT(recv_response(fd, resp, sizeof(resp)) > 0);
+    close(fd);
+    harness_stop(h);
+    ASSERT_EQ(500, status_code_of(resp));
+    ASSERT_STR_EQ("{\"error\":\"failed to encode response\"}", body_of(resp));
     PASS();
 }
 
@@ -312,6 +365,45 @@ static bool send_all(int fd, const char *body, size_t len) {
     return true;
 }
 
+TEST owned_binary_body_survives_short_writes_and_keepalive(void) {
+    harness_t *h = harness_start(); ASSERT(h);
+    int fd = connect_unix(TEST_UNIX_PATH); ASSERT(fd >= 0);
+    const char *get = "GET /owned HTTP/1.1\r\nHost: x\r\n\r\n";
+    ASSERT(send_all(fd, get, strlen(get)));
+    /* A binary reply much larger than the Unix socket buffer must resume
+     * on EPOLLOUT at the exact body offset following the HTTP header. */
+    size_t cap = OWNED_LEN + 4096;
+    char *response = malloc(cap); ASSERT(response);
+    ssize_t n = recv_response(fd, response, cap);
+    ASSERT(n > 0);
+    ASSERT_EQ(200, status_code_of(response));
+    const char *body = strstr(response, "\r\n\r\n"); ASSERT(body);
+    body += 4;
+    ASSERT(body - response > 2048);
+    ASSERT_EQ(OWNED_LEN, (size_t)(response + n - body));
+    for (size_t i = 0; i < OWNED_LEN; i++) {
+        if ((uint8_t)body[i] != (uint8_t)i) { FAILm("corrupt binary response"); }
+    }
+    /* The next response deliberately supplies a body and length headers.
+     * A 204 must discard them and release the owned allocation. */
+    const char *empty = "GET /owned?empty=true HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
+    ASSERT(send_all(fd, empty, strlen(empty)));
+    n = recv_response(fd, response, cap);
+    ASSERT(n > 0);
+    ASSERT_EQ(204, status_code_of(response));
+    ASSERT(!strstr(response, "Transfer-Encoding:") && !strstr(response, "Content-Length:"));
+    ASSERT(body_of(response) == response + n);
+    close(fd);
+
+    fd = connect_unix(TEST_UNIX_PATH); ASSERT(fd >= 0);
+    ASSERT(send_all(fd, get, strlen(get)));
+    ASSERT(recv_response(fd, response, 2) == 1);
+    close(fd); /* disconnect while the connection still owns the body */
+    harness_stop(h);
+    free(response);
+    PASS();
+}
+
 static int send_declared(const char *path, size_t len) {
     int fd = connect_tcp(TEST_PORT);
     if (fd < 0) { return -1; }
@@ -359,7 +451,9 @@ int main(int argc, char **argv) {
     GREATEST_MAIN_BEGIN();
     RUN_TEST(large_rule_body_caps_budget_and_disconnect_cleanup);
     RUN_TEST(large_bodies_are_released_on_keepalive_not_retained_per_connection);
+    RUN_TEST(owned_binary_body_survives_short_writes_and_keepalive);
     RUN_TEST(get_with_query_param);
+    RUN_TEST(encoding_failure_returns_a_complete_500);
     RUN_TEST(path_param_extraction);
     RUN_TEST(post_body_roundtrip);
     RUN_TEST(not_found_fallback);

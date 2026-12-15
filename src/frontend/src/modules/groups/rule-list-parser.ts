@@ -191,11 +191,8 @@ export class RuleListParserSession {
   };
 
   constructor(
+    private readonly parse: (text: string, ruleType: RuleListType) => ParsedRuleList,
     private readonly newId?: () => string,
-    private readonly parse: (
-      text: string,
-      ruleType: RuleListType,
-    ) => ParsedRuleList = parseRuleList,
   ) {}
 
   handle(request: RuleListRequest): RuleListResponse {

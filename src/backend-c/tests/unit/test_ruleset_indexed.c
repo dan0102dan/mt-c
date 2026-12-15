@@ -6,6 +6,7 @@
 #include "fake_iptables.h"
 #include "magitrickle/match.h"
 #include "magitrickle/dns_cache.h"
+#include "magitrickle/lookup.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -16,7 +17,7 @@
 static struct {
     size_t creates, adds, matches, singles, reads, lists, grows;
     size_t live, max_live, current_rules, max_rules;
-    size_t fail_create, fail_add, fail_single, fail_read, fail_grow;
+    size_t fail_create, fail_add, fail_single, puts, fail_put, fail_grow;
     bool fail_list;
 } observed;
 
@@ -50,15 +51,22 @@ static mt_rule_matcher_t *observed_single_new(const char *type, const char *rule
     if (++observed.singles == observed.fail_single) { return NULL; }
     return mt_rule_matcher_new(type, rule);
 }
-static mt_err_t observed_addresses(mt_cache_t *cache, const char *name, int64_t now,
-                                    mt_cache_addr_t **out, size_t *n) {
-    if (++observed.reads == observed.fail_read) { *out = NULL; *n = 0; return MT_ERR_NOMEM; }
-    return mt_cache_get_addresses(cache, name, now, out, n);
+static mt_cache_addresses_t observed_addresses(const mt_cache_t *cache, const char *name,
+                                                int64_t now) {
+    observed.reads++;
+    return mt_cache_view_addresses(cache, name, now);
 }
-static mt_err_t observed_known(mt_cache_t *cache, char ***out, size_t *n) {
+static mt_err_t observed_known(const mt_cache_t *cache, mt_cache_names_t *out) {
     observed.lists++;
-    if (observed.fail_list) { *out = NULL; *n = 0; return MT_ERR_NOMEM; }
-    return mt_cache_list_known_domains(cache, out, n);
+    if (observed.fail_list) { return MT_ERR_NOMEM; }
+    return mt_cache_view_domains(cache, out);
+}
+/* Address reads no longer allocate. Exercise failures while inserting their
+ * results in the first and second blocks instead. */
+static mt_err_t observed_put(mt_lookup_t *map, const void *key, size_t len,
+                             size_t value, bool *inserted) {
+    if (++observed.puts == observed.fail_put) { return MT_ERR_NOMEM; }
+    return mt_lookup_put(map, key, len, value, inserted);
 }
 static void *observed_realloc(void *ptr, size_t size) {
     if (++observed.grows == observed.fail_grow) { return NULL; }
@@ -70,13 +78,15 @@ static void *observed_realloc(void *ptr, size_t size) {
 #define mt_matcher_add observed_matcher_add
 #define mt_matcher_match observed_matcher_match
 #define mt_rule_matcher_new observed_single_new
-#define mt_cache_get_addresses observed_addresses
-#define mt_cache_list_known_domains observed_known
+#define mt_cache_view_addresses observed_addresses
+#define mt_lookup_put observed_put
+#define mt_cache_view_domains observed_known
 #define realloc observed_realloc
 #include "../../src/netfilter/ruleset.c"
 #undef realloc
-#undef mt_cache_list_known_domains
-#undef mt_cache_get_addresses
+#undef mt_cache_view_domains
+#undef mt_cache_view_addresses
+#undef mt_lookup_put
 #undef mt_rule_matcher_new
 #undef mt_matcher_match
 #undef mt_matcher_add
@@ -214,8 +224,8 @@ static int equivalent_lists(const new4_list_t *want4, const new6_list_t *want6,
     for (size_t i = 0; i < want4->n; i++) {
         size_t pos = position4(got4, want4->items[i].subnet);
         ASSERT(pos < got4->n);
-        ASSERT_EQ(want4->items[i].has_ttl, got4->items[pos].has_ttl);
-        ASSERT_EQ(want4->items[i].ttl, got4->items[pos].ttl);
+        ASSERT_EQ(want4->items[i].has_timeout, got4->items[pos].has_timeout);
+        ASSERT_EQ(want4->items[i].timeout, got4->items[pos].timeout);
         for (size_t j = 0; j < i; j++) {
             if (!memcmp(want4->items[j].subnet.addr, want4->items[i].subnet.addr, 4)) {
                 ASSERT(position4(got4, want4->items[j].subnet) < pos);
@@ -225,8 +235,8 @@ static int equivalent_lists(const new4_list_t *want4, const new6_list_t *want6,
     for (size_t i = 0; i < want6->n; i++) {
         size_t pos = position6(got6, want6->items[i].subnet);
         ASSERT(pos < got6->n);
-        ASSERT_EQ(want6->items[i].has_ttl, got6->items[pos].has_ttl);
-        ASSERT_EQ(want6->items[i].ttl, got6->items[pos].ttl);
+        ASSERT_EQ(want6->items[i].has_timeout, got6->items[pos].has_timeout);
+        ASSERT_EQ(want6->items[i].timeout, got6->items[pos].timeout);
         for (size_t j = 0; j < i; j++) {
             if (!memcmp(want6->items[j].subnet.addr, want6->items[i].subnet.addr, 16)) {
                 ASSERT(position6(got6, want6->items[j].subnet) < pos);
@@ -315,15 +325,15 @@ TEST fifty_thousand_subnet_entries_are_indexed_and_ordered(void) {
     ASSERT_EQ(50000u, a.n); ASSERT_EQ(50000u, a.index.len);
     for (size_t i = 0; i < a.n; i++) {
         ASSERT_EQ((uint8_t)(i >> 8), a.items[i].subnet.addr[1]);
-        ASSERT_EQ(90u, a.items[i].ttl);
+        ASSERT_EQ(90u, a.items[i].timeout);
     }
     ASSERT_EQ(MT_OK, new4_upsert(&a, a.items[0].subnet, false, 0, false));
     ASSERT_EQ(MT_OK, new4_upsert(&a, a.items[0].subnet, true, 999, true));
-    ASSERT(!a.items[0].has_ttl);
+    ASSERT(!a.items[0].has_timeout);
     mt_ipv6_subnet_t six; ASSERT(parse_ipv6_rule("2001:db8::ffff/64", &six));
     ASSERT_EQ(MT_OK, new6_upsert(&b, six, true, 60, false));
     ASSERT_EQ(MT_OK, new6_upsert(&b, six, true, 120, true)); ASSERT_EQ(1u, b.n);
-    ASSERT_EQ(120u, b.items[0].ttl); ASSERT_EQ(0u, b.items[0].subnet.addr[15]);
+    ASSERT_EQ(120u, b.items[0].timeout); ASSERT_EQ(0u, b.items[0].subnet.addr[15]);
     lists_clear(&a, &b); PASS();
 }
 TEST mixed_rules_keep_alias_expiry_max_ttl_and_static_entries(void) {
@@ -339,13 +349,13 @@ TEST mixed_rules_keep_alias_expiry_max_ttl_and_static_entries(void) {
     shared6.addr[15] = 1;
     size_t p4 = position4(&a, shared4), p6 = position6(&b, shared6);
     ASSERT(p4 < a.n && p6 < b.n);
-    ASSERT_EQ(380u, a.items[p4].ttl); ASSERT_EQ(480u, b.items[p6].ttl);
+    ASSERT_EQ(380u, a.items[p4].timeout); ASSERT_EQ(480u, b.items[p6].timeout);
     shared4.cidr = 32; shared6.cidr = 128;
     ASSERT(position4(&a, shared4) > p4); ASSERT(position6(&b, shared6) > p6);
-    ASSERT_FALSE(a.items[position4(&a, shared4)].has_ttl);
-    ASSERT_FALSE(b.items[position6(&b, shared6)].has_ttl);
+    ASSERT_FALSE(a.items[position4(&a, shared4)].has_timeout);
+    ASSERT_FALSE(b.items[position6(&b, shared6)].has_timeout);
     shared4.cidr = 0; shared4.addr[3] = 5;
-    p4 = position4(&a, shared4); ASSERT(p4 < a.n); ASSERT_EQ(50u, a.items[p4].ttl);
+    p4 = position4(&a, shared4); ASSERT(p4 < a.n); ASSERT_EQ(50u, a.items[p4].timeout);
     shared4.addr[3] = 2; ASSERT_EQ(SIZE_MAX, position4(&a, shared4));
     shared4.addr[3] = 12; ASSERT_EQ(SIZE_MAX, position4(&a, shared4));
     ASSERT_EQ(8u, a.n); ASSERT_EQ(6u, b.n);
@@ -451,7 +461,8 @@ TEST aggregate_blocks_are_bounded_and_merge_across_both_thresholds(void) {
     ASSERT(add_rule(g, MT_RULE_DOMAIN, "later", true));
     cache4(cache, "later", 1, 1400, 1000); cache6(cache, "later", 1, 1500, 1000);
     CHECK_CALL(compare_builders(g, cache, 1010));
-    ASSERT_EQ(4u, observed.creates); ASSERT_EQ(4096u, observed.max_rules);
+    /* The final exact name needs no fourth matcher block. */
+    ASSERT_EQ(3u, observed.creates); ASSERT_EQ(4096u, observed.max_rules);
     ASSERT_EQ(1u, observed.singles);
     mt_group_free(g); mt_cache_destroy(cache); PASS();
 }
@@ -467,6 +478,42 @@ TEST empty_cache_skips_dynamic_compilation_but_keeps_static_rules(void) {
     ASSERT_EQ(0u, observed.creates); ASSERT_EQ(0u, observed.adds);
     ASSERT_EQ(0u, observed.singles); ASSERT_EQ(0u, observed.matches);
     ASSERT_EQ(0u, observed.reads);
+    mt_group_free(g); mt_cache_destroy(cache); PASS();
+}
+
+TEST subnet_only_group_skips_cache_enumeration(void) {
+    mt_group_t *g = mt_group_new(); mt_cache_t *cache = mixed_cache();
+    ASSERT(g && cache);
+    ASSERT(add_rule(g, MT_RULE_DOMAIN, "unused.example", false));
+    ASSERT(add_rule(g, MT_RULE_SUBNET, "192.0.2.0/24", true));
+    ASSERT(add_rule(g, MT_RULE_SUBNET6, "2001:db8::/32", true));
+    CHECK_CALL(compare_builders(g, cache, 1000));
+    ASSERT_EQ(0u, observed.lists); ASSERT_EQ(0u, observed.reads);
+    mt_group_free(g); mt_cache_destroy(cache); PASS();
+}
+
+TEST exact_names_use_cache_keys_across_static_rules(void) {
+    mt_group_t *g = mt_group_new(); mt_cache_t *cache = mt_cache_create(0);
+    ASSERT(g && cache);
+    ASSERT(add_rule(g, MT_RULE_DOMAIN, "alias", true));
+    ASSERT(add_rule(g, MT_RULE_SUBNET, "192.0.2.1/32", true));
+    ASSERT(add_rule(g, MT_RULE_SUBNET6, "2001:db8::1/128", true));
+    ASSERT(add_rule(g, MT_RULE_DOMAIN, "other", true));
+    ASSERT(add_rule(g, MT_RULE_DOMAIN, "miss", true));
+    ASSERT(add_rule(g, MT_RULE_DOMAIN, "alias", true));
+    CHECK_CALL(compare_builders(g, cache, 1000));
+    ASSERT_EQ(0u, observed.reads);
+    cache4(cache, "ALIAS", 2, 60, 1000);
+    mt_cache_add_alias(cache, "alias", "target", 10, 1000);
+    cache4(cache, "target", 1, 60, 1000);
+    cache6(cache, "target", 1, 60, 1000);
+    cache4(cache, "other", 1, 100, 1000);
+    cache6(cache, "other", 1, 100, 1000);
+    CHECK_CALL(compare_builders(g, cache, 1000));
+    ASSERT_EQ(0u, observed.lists); ASSERT_EQ(0u, observed.creates);
+    ASSERT_EQ(4u, observed.reads);
+    CHECK_CALL(compare_builders(g, cache, 1010)); /* expired CNAME */
+    ASSERT_EQ(0u, observed.lists); ASSERT_EQ(0u, observed.creates);
     mt_group_free(g); mt_cache_destroy(cache); PASS();
 }
 
@@ -558,6 +605,34 @@ TEST seeded_mixed_configs_match_the_rule_major_reference(void) {
     PASS();
 }
 
+TEST compaction_preserves_live_ttls_permanent_entries_and_order(void) {
+    mt_fake_ipset_nl_t *fake = mt_fake_ipset_nl_new(); ASSERT(fake);
+    mt_ipset_t *set = mt_ipset_new(mt_fake_ipset_nl_as_transport(fake), "compact"); ASSERT(set);
+    ASSERT_EQ(MT_OK, mt_ipset_enable(set));
+    mt_ruleset_t rs = {.ipset = set};
+    mt_ipset_entry4_t a[4] = {0};
+    mt_ipset_entry6_t b[4] = {0};
+    const uint32_t ttls[] = {10, 25, 5, 0};
+    for (size_t i = 0; i < 4; i++) {
+        a[i].subnet.addr[0] = 10;
+        b[i].subnet.addr[0] = 0x20;
+        a[i].subnet.addr[3] = b[i].subnet.addr[15] = (uint8_t)(i + 1);
+        a[i].has_timeout = b[i].has_timeout = ttls[i] != 0;
+        a[i].timeout = b[i].timeout = ttls[i];
+    }
+    new4_list_t v4 = {.items = a, .n = 4};
+    new6_list_t v6 = {.items = b, .n = 4};
+    ASSERT_EQ(MT_OK, sync_replace(&rs, &v4, &v6, 10));
+    ASSERT_EQ(2u, mt_fake_ipset_nl_entry_count(fake, mt_ipset_name4(set)));
+    ASSERT_EQ(2u, mt_fake_ipset_nl_entry_count(fake, mt_ipset_name6(set)));
+    ASSERT_EQ(2, a[0].subnet.addr[3]); ASSERT_EQ(2, b[0].subnet.addr[15]);
+    ASSERT_EQ(15u, a[0].timeout); ASSERT_EQ(15u, b[0].timeout);
+    ASSERT_EQ(4, a[1].subnet.addr[3]); ASSERT_EQ(4, b[1].subnet.addr[15]);
+    ASSERT_FALSE(a[1].has_timeout); ASSERT_FALSE(b[1].has_timeout);
+    mt_ipset_free(set);
+    PASS();
+}
+
 TEST public_sync_keeps_desired_state_and_host_write_order(void) {
     mt_group_t *g = mixed_group(); mt_cache_t *cache = mixed_cache(); ASSERT(g && cache);
     mt_fake_ipset_nl_t *fakes[2] = {mt_fake_ipset_nl_new(), mt_fake_ipset_nl_new()};
@@ -586,11 +661,11 @@ TEST public_sync_keeps_desired_state_and_host_write_order(void) {
     ASSERT_EQ(MT_OK, mt_ipset_disable(sets[0])); ASSERT_EQ(MT_OK, mt_ipset_enable(sets[0]));
     for (size_t i = 0; i < want4.n; i++) {
         ASSERT_EQ(MT_OK, mt_ipset_add4(sets[0], want4.items[i].subnet,
-                   want4.items[i].has_ttl ? &want4.items[i].ttl : NULL));
+                   want4.items[i].has_timeout ? &want4.items[i].timeout : NULL));
     }
     for (size_t i = 0; i < want6.n; i++) {
         ASSERT_EQ(MT_OK, mt_ipset_add6(sets[0], want6.items[i].subnet,
-                   want6.items[i].has_ttl ? &want6.items[i].ttl : NULL));
+                   want6.items[i].has_timeout ? &want6.items[i].timeout : NULL));
     }
     lists_clear(&want4, &want6);
     ASSERT_EQ(MT_OK, mt_ruleset_sync(&rs[1], cache, 1020));
@@ -638,10 +713,10 @@ TEST allocation_failure_after_a_complete_block_does_not_touch_ipsets(void) {
         case 2: observed.fail_add = 1; break;
         case 3: observed.fail_grow = 1; break;
         case 4: observed.fail_grow = 2; break;
-        case 5: observed.fail_read = 1; break;
+        case 5: observed.fail_put = 1; break;
         case 6: observed.fail_create = 2; break;
         case 7: observed.fail_add = 4097; break;
-        case 8: observed.fail_read = 2; break;
+        case 8: observed.fail_put = 3; break;
         case 9: observed.fail_single = 1; break;
         }
         ASSERT_EQ(MT_ERR_NOMEM, mt_ruleset_sync(&rs, cache, 1001));
@@ -700,8 +775,11 @@ int main(int argc, char **argv) {
     RUN_TEST(static_host_keys_keep_first_insertion_and_last_kernel_write_order);
     RUN_TEST(aggregate_blocks_are_bounded_and_merge_across_both_thresholds);
     RUN_TEST(empty_cache_skips_dynamic_compilation_but_keeps_static_rules);
+    RUN_TEST(subnet_only_group_skips_cache_enumeration);
+    RUN_TEST(exact_names_use_cache_keys_across_static_rules);
     RUN_TEST(disabled_groups_and_runtime_disabled_rulesets_are_noops);
     RUN_TEST(seeded_mixed_configs_match_the_rule_major_reference);
+    RUN_TEST(compaction_preserves_live_ttls_permanent_entries_and_order);
     RUN_TEST(public_sync_keeps_desired_state_and_host_write_order);
     RUN_TEST(allocation_failure_after_a_complete_block_does_not_touch_ipsets);
     RUN_TEST(membership_diagnostics_use_only_enabled_runtime_families_and_propagate_errors);

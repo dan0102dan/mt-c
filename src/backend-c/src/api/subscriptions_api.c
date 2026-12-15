@@ -9,7 +9,7 @@
 #include <cjson/cJSON.h>
 
 #include "magitrickle/id.h"
-#include "magitrickle/json.h"
+#include "magitrickle/rules_json.h"
 #include "magitrickle/lookup.h"
 #include "magitrickle/log.h"
 #include "magitrickle/sub_fetch.h"
@@ -311,60 +311,9 @@ static mt_err_t ensure_unique_subscription_rule_ids(mt_subscription_t *sub) {
     return mt_sub_rules_fix_ids(sub->rules, sub->n_rules);
 }
 
-/* ---- models -> response JSON ------------------------------------------------ */
-
-static cJSON *sub_rule_to_json(const mt_sub_rule_t *r) {
-    char id_buf[MT_ID_STR_LEN];
-    mt_id_format(r->id, id_buf);
-    cJSON *obj = cJSON_CreateObject();
-    cJSON_AddStringToObject(obj, "id", id_buf);
-    cJSON_AddStringToObject(obj, "rule", r->rule ? r->rule : "");
-    cJSON_AddStringToObject(obj, "type", r->type ? r->type : "");
-    cJSON_AddBoolToObject(obj, "enable", r->enable);
-    return obj;
-}
-
-static cJSON *sub_rules_to_json_array(mt_sub_rule_t **rules, size_t n) {
-    cJSON *arr = cJSON_CreateArray();
-    for (size_t i = 0; i < n; i++) { cJSON_AddItemToArray(arr, sub_rule_to_json(rules[i])); }
-    return arr;
-}
-
-/* Always includes "rules" (matches RespFromSubscription(sub, true), the
- * only call site Go's GetSubscriptions ever uses -- there is no
- * with_rules query param and no single-subscription GET endpoint). */
-static cJSON *subscription_to_json(const mt_subscription_t *s) {
-    char id_buf[MT_ID_STR_LEN];
-    mt_id_format(s->id, id_buf);
-    cJSON *obj = cJSON_CreateObject();
-    cJSON_AddStringToObject(obj, "id", id_buf);
-    cJSON_AddStringToObject(obj, "name", s->name ? s->name : "");
-    cJSON_AddStringToObject(obj, "interface", s->iface ? s->iface : "");
-    if (s->profile && *s->profile) { cJSON_AddStringToObject(obj, "profile", s->profile); }
-    if (s->fetch_iface && *s->fetch_iface) { cJSON_AddStringToObject(obj, "fetchInterface", s->fetch_iface); }
-    cJSON_AddBoolToObject(obj, "enable", s->enable);
-    cJSON_AddNumberToObject(obj, "priority", s->priority);
-    cJSON_AddStringToObject(obj, "url", s->url ? s->url : "");
-    cJSON_AddNumberToObject(obj, "interval", s->interval);
-    cJSON_AddNumberToObject(obj, "lastUpdate", s->last_update);
-    cJSON_AddItemToObject(obj, "rules", sub_rules_to_json_array(s->rules, s->n_rules));
-    if (s->n_overrides) {
-        cJSON *arr = cJSON_AddArrayToObject(obj, "overrides");
-        for (size_t i = 0; i < s->n_overrides; i++) {
-            const mt_sub_override_t *override = s->overrides[i];
-            cJSON *item = cJSON_CreateObject();
-            cJSON_AddStringToObject(item, "rule", override->rule);
-            if (override->type) cJSON_AddStringToObject(item, "type", override->type);
-            if (override->enable >= 0) cJSON_AddBoolToObject(item, "enable", override->enable != 0);
-            cJSON_AddItemToArray(arr, item);
-        }
-    }
-    return obj;
-}
-
 static cJSON *status_ok_json(void) {
     cJSON *obj = cJSON_CreateObject();
-    cJSON_AddStringToObject(obj, "status", "ok");
+    if (!obj || !cJSON_AddStringToObject(obj, "status", "ok")) { cJSON_Delete(obj); return NULL; }
     return obj;
 }
 
@@ -395,16 +344,29 @@ static cJSON *parse_body_json(mt_http_req_t *req) {
     return mt_json_parse_document((const char *)body, body_len);
 }
 
-static void handle_get_subscriptions(mt_http_req_t *req, mt_http_res_t *res, void *ud) {
-    (void)req;
-    mt_subs_ctx_t *ctx = ud;
+static cJSON *subscriptions_json(mt_subs_ctx_t *ctx, bool save_failed) {
     cJSON *out = cJSON_CreateObject();
+    if (!out) { return NULL; }
+    if (save_failed &&
+        (!cJSON_AddStringToObject(out, "error", "failed to save config file; changes are active only in memory") ||
+         !cJSON_AddStringToObject(out, "code", "PERSISTENCE_FAILED") ||
+         !cJSON_AddBoolToObject(out, "applied", true))) { goto fail; }
     cJSON *arr = cJSON_AddArrayToObject(out, "subscriptions");
+    if (!arr) { goto fail; }
     size_t n = mt_app_subscription_count(ctx->app);
     for (size_t i = 0; i < n; i++) {
-        cJSON_AddItemToArray(arr, subscription_to_json(mt_app_subscription_at(ctx->app, i)));
+        const mt_subscription_t *s = mt_app_subscription_at(ctx->app, i);
+        if (!mt_json_append(arr, mt_subscription_json(s))) { goto fail; }
     }
-    mt_http_res_write_json(res, 200, out);
+    return out;
+fail:
+    cJSON_Delete(out);
+    return NULL;
+}
+
+static void handle_get_subscriptions(mt_http_req_t *req, mt_http_res_t *res, void *ud) {
+    (void)req;
+    mt_http_res_write_json(res, 200, subscriptions_json(ud, false));
 }
 
 static void handle_put_subscriptions(mt_http_req_t *req, mt_http_res_t *res, void *ud) {
@@ -472,15 +434,7 @@ static void handle_put_subscriptions(mt_http_req_t *req, mt_http_res_t *res, voi
         return;
     }
     if (maybe_save(ctx, req) != MT_OK) {
-        cJSON *out = cJSON_CreateObject();
-        cJSON_AddStringToObject(out, "error", "failed to save config file; changes are active only in memory");
-        cJSON_AddStringToObject(out, "code", "PERSISTENCE_FAILED");
-        cJSON_AddBoolToObject(out, "applied", true);
-        cJSON *arr = cJSON_AddArrayToObject(out, "subscriptions");
-        for (size_t i = 0; i < mt_app_subscription_count(ctx->app); i++) {
-            cJSON_AddItemToArray(arr, subscription_to_json(mt_app_subscription_at(ctx->app, i)));
-        }
-        mt_http_res_write_json(res, 500, out);
+        mt_http_res_write_json(res, 500, subscriptions_json(ctx, true));
         return;
     }
     mt_http_res_write_json(res, 200, status_ok_json());
@@ -525,7 +479,10 @@ static void create_fetched(void *ud, mt_err_t err, mt_sub_rule_t **rules, size_t
     }
     const mt_subscription_t *sub = mt_app_find_subscription_by_id(p->ctx->app, id);
     cJSON *out = cJSON_CreateObject();
-    cJSON_AddItemToObject(out, "subscription", subscription_to_json(sub));
+    if (!out || !mt_json_add_static(out, "subscription", mt_subscription_json(sub))) {
+        cJSON_Delete(out);
+        out = NULL;
+    }
     mt_http_deferred_json(p->response, 200, out);
     free(p);
 }
@@ -665,26 +622,9 @@ static void sync_finished(void *ud, mt_id_t id, mt_err_t err, bool changed) {
         }
     }
     const mt_subscription_t *sub = mt_app_find_subscription_by_id(p->ctx->app, id);
-    cJSON *out = cJSON_CreateObject();
-    cJSON_AddItemToObject(out, "rules", sub_rules_to_json_array(sub->rules, sub->n_rules));
-    cJSON_AddNumberToObject(out, "lastUpdate", sub->last_update);
-    cJSON_AddStringToObject(out, "url", sub->url ? sub->url : "");
+    cJSON *out = mt_subscription_sync_json(sub);
     mt_http_deferred_json(p->response, 200, out);
     free(p);
-}
-
-static cJSON *preview_json(mt_sub_rule_t **rules, size_t n, bool summary) {
-    cJSON *out = cJSON_CreateObject();
-    if (!summary) { cJSON_AddItemToObject(out, "rules", sub_rules_to_json_array(rules, n)); return out; }
-    cJSON_AddNumberToObject(out, "count", (double)n);
-    cJSON *types = cJSON_AddObjectToObject(out, "types");
-    for (size_t i = 0; i < n; i++) {
-        const char *type = rules[i]->type ? rules[i]->type : "";
-        cJSON *count = cJSON_GetObjectItemCaseSensitive(types, type);
-        if (count) { cJSON_SetNumberValue(count, count->valuedouble + 1); }
-        else { cJSON_AddNumberToObject(types, type, 1); }
-    }
-    return out;
 }
 
 typedef struct pending_preview { mt_http_deferred_t *response; bool summary; } pending_preview_t;
@@ -694,7 +634,7 @@ static void preview_fetched(void *ud, mt_err_t err, mt_sub_rule_t **rules, size_
     if (err != MT_OK) {
         mt_http_deferred_error(p->response, err == MT_ERR_UPSTREAM ? 502 : err == MT_ERR_LIMIT ? 413 : 500,
                               err == MT_ERR_UPSTREAM ? "subscription fetch failed" : mt_err_str(err));
-    } else { mt_http_deferred_json(p->response, 200, preview_json(rules, n, p->summary)); }
+    } else { mt_http_deferred_json(p->response, 200, mt_sub_preview_json(rules, n, p->summary)); }
     mt_sub_rules_free(rules, n); free(p);
 }
 
@@ -787,10 +727,7 @@ static void handle_sync_subscription(mt_http_req_t *req, mt_http_res_t *res, voi
         mt_http_res_write_error(res, 500, "failed to save config file; changes are active only in memory"); return;
     }
     const mt_subscription_t *sub = mt_app_find_subscription_by_id(ctx->app, id);
-    cJSON *out = cJSON_CreateObject();
-    cJSON_AddItemToObject(out, "rules", sub_rules_to_json_array(sub->rules, sub->n_rules));
-    cJSON_AddNumberToObject(out, "lastUpdate", sub->last_update);
-    cJSON_AddStringToObject(out, "url", sub->url ? sub->url : "");
+    cJSON *out = mt_subscription_sync_json(sub);
     mt_http_res_write_json(res, 200, out);
 
 
@@ -844,11 +781,10 @@ static void handle_get_subscription_rules(mt_http_req_t *req, mt_http_res_t *res
         return;
     }
 
-    cJSON *out = preview_json(rules, n_rules, summary);
+    cJSON *out = mt_sub_preview_json(rules, n_rules, summary);
     mt_http_res_write_json(res, 200, out);
 
-    for (size_t i = 0; i < n_rules; i++) { mt_sub_rule_free(rules[i]); }
-    free(rules);
+    mt_sub_rules_free(rules, n_rules);
 }
 
 void mt_subs_register_routes(mt_httpd_t *h, mt_subs_ctx_t *ctx) {

@@ -1,0 +1,154 @@
+--- a/dnsload/main.go
++++ b/dnsload/main.go
+@@ -45,0 +46 @@
++	Timing      map[string]any `json:"timing,omitempty"`
+@@ -156,0 +158,4 @@
++	arrivals := make([][]observation, *concurrency)
++	for i := range arrivals {
++		arrivals[i] = make([]observation, 0, int(duration.Seconds()*(*rate)/float64(*concurrency))+32)
++	}
+@@ -180,0 +186,5 @@
++			var due time.Time
++			timer := newPacer()
++			if timer != nil {
++				defer timer.f.Close()
++			}
+@@ -184 +194 @@
+-					due := start.Add(time.Duration(float64(w+sequence*(*concurrency)) / *rate * float64(time.Second)))
++					due = start.Add(time.Duration(float64(w+sequence*(*concurrency)) / *rate * float64(time.Second)))
+@@ -188 +198 @@
+-					time.Sleep(time.Until(due))
++					timer.until(due)
+@@ -234 +244,3 @@
+-				local = append(local, time.Since(queryStart))
++				rtt = time.Since(queryStart)
++				local = append(local, rtt)
++				arrivals[w] = append(arrivals[w], observation{queryStart.Sub(start), due.Sub(start), rtt})
+@@ -256,0 +269 @@
++		Timing:      reportTiming(arrivals),
+--- /dev/null
++++ b/dnsload/timing.go
+@@ -0,0 +1,123 @@
++// Diagnostic builds only. Preserve dnsload's per-worker order and deadlines.
++package main
++
++import (
++	"golang.org/x/sys/unix"
++	"os"
++	"sort"
++	"time"
++)
++
++type pacer struct {
++	fd int
++	f  *os.File
++}
++
++func newPacer() *pacer {
++	if os.Getenv("MT_PACER") != "timerfd" {
++		return nil
++	}
++	fd, e := unix.TimerfdCreate(unix.CLOCK_MONOTONIC, unix.TFD_CLOEXEC|unix.TFD_NONBLOCK)
++	if e != nil {
++		panic(e)
++	}
++	return &pacer{fd, os.NewFile(uintptr(fd), "qps")}
++}
++func (p *pacer) until(due time.Time) {
++	if p == nil {
++		time.Sleep(time.Until(due))
++		return
++	}
++	wait := time.Until(due)
++	if wait <= 0 {
++		return
++	}
++	spec := unix.ItimerSpec{Value: unix.NsecToTimespec(int64(wait))}
++	if e := unix.TimerfdSettime(p.fd, 0, &spec, nil); e != nil {
++		panic(e)
++	}
++	var buf [8]byte
++	n, e := p.f.Read(buf[:])
++	if e != nil || n != 8 {
++		panic("timerfd read")
++	}
++}
++
++type observation struct{ start, due, rtt time.Duration }
++type samples []time.Duration
++
++func (a samples) summary() map[string]float64 {
++	sort.Slice(a, func(i, j int) bool { return a[i] < a[j] })
++	if len(a) == 0 {
++		return nil
++	}
++	get := func(p int) float64 { return float64(a[(len(a)-1)*p/100]) / 1000 }
++	var sum float64
++	for _, x := range a {
++		sum += float64(x)
++	}
++	return map[string]float64{"p10": get(10), "p50": get(50), "p95": get(95), "p99": get(99), "avg": sum / 1000 / float64(len(a)), "count": float64(len(a))}
++}
++func reportTiming(arrivals [][]observation) map[string]any {
++	if *rate <= 0 {
++		return nil
++	}
++	var points []observation
++	var lat, late, total, gaps, ends []time.Duration
++	for _, s := range arrivals {
++		points = append(points, s...)
++		for _, r := range s {
++			late = append(late, r.start-r.due)
++			total = append(total, r.start+r.rtt-r.due)
++			ends = append(ends, r.start+r.rtt)
++			lat = append(lat, r.rtt)
++		}
++	}
++	sort.Slice(points, func(i, j int) bool { return points[i].start < points[j].start })
++	sort.Slice(ends, func(i, j int) bool { return ends[i] < ends[j] })
++	outstanding := make([]samples, *concurrency)
++	var empty, low, mid, high samples
++	short, regular, long, ended := 0, 0, 0, 0
++	for i, pt := range points {
++		if i > 0 {
++			gap := pt.start - points[i-1].start
++			gaps = append(gaps, gap)
++			if gap < 30*time.Microsecond {
++				short++
++			}
++			relativeGap := float64(gap) * (*rate) / float64(time.Second)
++			if relativeGap >= 0.70 && relativeGap <= 1.30 {
++				regular++
++			}
++			if gap >= 750*time.Microsecond {
++				long++
++			}
++		}
++		for ended < len(ends) && ends[ended] <= pt.start {
++			ended++
++		}
++		inflight := i - ended
++		outstanding[inflight] = append(outstanding[inflight], pt.rtt)
++		switch {
++		case inflight == 0:
++			empty = append(empty, pt.rtt)
++		case inflight <= 2:
++			low = append(low, pt.rtt)
++		case inflight <= 5:
++			mid = append(mid, pt.rtt)
++		default:
++			high = append(high, pt.rtt)
++		}
++	}
++	mode := "sleep"
++	if os.Getenv("MT_PACER") == "timerfd" {
++		mode = "timerfd"
++	}
++	groups := make([]map[string]float64, *concurrency)
++	for k, s := range outstanding {
++		groups[k] = s.summary()
++	}
++	return map[string]any{"pacer": mode, "gaps": samples(gaps).summary(), "gaps_lt30": short, "gaps_within_30pct": regular, "gaps_ge750": long,
++		"client_latency": samples(lat).summary(), "delay_before_start": samples(late).summary(), "scheduled_to_complete": samples(total).summary(),
++		"latency_by_outstanding": groups, "pending0": empty.summary(), "pending1to2": low.summary(), "pending3to5": mid.summary(), "pending6plus": high.summary()}
++}

@@ -9,6 +9,80 @@ results: [router-raw](../../docs/c-rewrite/router-raw/2026-10-14/).
 Historical host methodology: `docs/c-rewrite/benchmark-methodology.md`.
 Frozen Go baseline: `docs/c-rewrite/baseline-raw/`.
 
+## Routing, cache and rule updates
+
+`python3 tools/bench/run_routing.py --smoke` checks both implementations
+against the same fixtures. For a paired run, select an available Linux CPU
+and a new output path, for example
+`python3 tools/bench/run_routing.py --cpu 2 --output /tmp/routing.json`.
+The driver builds the baseline from Git and the candidate from the working
+tree using GCC, PCRE2 and cJSON. It measures process CPU time, peak RSS,
+application allocations and requested bytes. The event loop tests use
+epoll and real kernel timers. An in-memory ipset transport exercises
+reconciliation without changing the host firewall.
+
+[cache_lifetime.c](cache_lifetime.c) measures bytes in allocations still
+owned by the DNS cache after insertion, partial expiry, full expiry and
+destruction. It excludes allocator overhead. The fixture runs two batches
+per workload and checks that each fully expired cache returns to its empty
+size. From the repository root, select a backend source tree and run
+
+```sh
+src=src/backend-c
+tmp=$(mktemp -d)
+gcc -std=c11 -D_POSIX_C_SOURCE=200809L -O2 -fno-builtin -I"$src/include" \
+    tools/bench/cache_lifetime.c "$src/src/dns_cache/cache.c" \
+    -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=strdup,--wrap=free \
+    -o "$tmp/cache-lifetime"
+"$tmp/cache-lifetime"
+```
+
+For separate allocation counts through the [DNS proxy](dns-comparison.md),
+pass `--count-allocations` to both the build and run commands of
+`run_dns_host_compare.py`. The counters cover the whole event loop,
+including probes and warmup. They exclude allocations inside shared
+libraries and count the full requested size of every `realloc`. Use
+uninstrumented binaries for throughput and latency comparisons.
+
+See the [measurements and workload definitions](results/routing-2026-12-15/README.md)
+for the baseline revision, loopback UDP/TCP comparison and limits of these
+measurements. The separate subscription fault test runs the full daemon
+and requires a disposable network and filesystem.
+
+## HTTP response allocations
+
+[http_static.c](http_static.c) serves one file over loopback through the
+daemon's HTTP server and static handler. The client checks the status and
+every byte. The counters cover application code in the event loop from
+accept until delivery, including headers and connection state. They
+exclude shared-library internals, the client and server setup. Requested
+bytes are cumulative allocation sizes, which can exceed peak live memory.
+
+To compare revisions, point `src` at each backend tree in turn. From the
+repository root with Bash, GCC, cJSON and Python 3, run
+
+```bash
+src=src/backend-c
+tmp=$(mktemp -d)
+gcc -std=c11 -O2 -fno-builtin -D_POSIX_C_SOURCE=200809L -DCOUNT_ALLOCATIONS \
+    -I"$src/include" tools/bench/http_static.c "$src"/src/api/{httpd,staticfiles,json}.c \
+    "$src"/src/platform/loop.c "$src"/src/util/{err,queue}.c -lcjson -pthread \
+    -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=strdup -o "$tmp/http-static"
+python3 - "$tmp/http-static" "$tmp/test.js" <<'PY'
+import http.client, pathlib, subprocess, sys
+asset = pathlib.Path(sys.argv[2])
+asset.write_bytes(bytes(range(256)) * 4096)
+with subprocess.Popen([sys.argv[1], asset.parent], stdout=subprocess.PIPE, text=True) as server:
+    client = http.client.HTTPConnection("127.0.0.1", int(server.stdout.readline()), timeout=10)
+    client.request("GET", "/" + asset.name, headers={"Connection": "close"})
+    response = client.getresponse()
+    assert response.status == 200 and response.read() == asset.read_bytes()
+    client.close()
+    assert server.wait(timeout=10) == 0
+    print(server.stdout.read().strip())
+PY
+```
+
 ## Components
 
 - `dnsstub` — fixed-answer upstream DNS (UDP+TCP; `-cname N` adds a CNAME

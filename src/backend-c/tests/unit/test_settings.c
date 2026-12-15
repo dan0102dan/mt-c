@@ -7,6 +7,7 @@
 #include <pthread.h>
 #include <stdatomic.h>
 #include <sys/time.h>
+#include <sys/uio.h>
 #include <unistd.h>
 
 #include "fake_iptables.h"
@@ -22,6 +23,7 @@ int mt_settings_test_main(int argc, char **argv);
 #include "../../src/main/main.c"
 #undef main
 
+static atomic_int snapshot_builds;
 static atomic_int fail_rename, fail_rtnl, fail_iptables, fail_iptables_save, fail_snapshot, starts;
 static atomic_int fail_queue_start, fail_queue_policy, queue_created, queue_started, queue_stopped, queue_destroyed;
 static atomic_int queue_stop_with_rules, queue_destroy_running;
@@ -218,6 +220,7 @@ mt_ruleset_snapshot_t *__real_mt_ruleset_snapshot_build(const mt_config_t *);
 mt_ruleset_snapshot_t *__wrap_mt_ruleset_snapshot_build(const mt_config_t *);
 mt_ruleset_snapshot_t *__wrap_mt_ruleset_snapshot_build(const mt_config_t *cfg)
 {
+    atomic_fetch_add(&snapshot_builds, 1);
     return atomic_exchange(&fail_snapshot, 0) ? NULL : __real_mt_ruleset_snapshot_build(cfg);
 }
 mt_ipset_nl_t *__wrap_mt_ipset_nl_real_new(void);
@@ -245,18 +248,20 @@ mt_err_t __wrap_mt_dnsproxy_resolve_upstream(const char *address, uint16_t port,
     return __real_mt_dnsproxy_resolve_upstream(address, port, out);
 }
 
-ssize_t __real_send(int fd, const void *data, size_t size, int flags);
-ssize_t __wrap_send(int fd, const void *data, size_t size, int flags);
-ssize_t __wrap_send(int fd, const void *data, size_t size, int flags)
+ssize_t __real_sendmsg(int fd, const struct msghdr *msg, int flags);
+ssize_t __wrap_sendmsg(int fd, const struct msghdr *msg, int flags);
+ssize_t __wrap_sendmsg(int fd, const struct msghdr *msg, int flags)
 {
-    if ((flags & MSG_NOSIGNAL) && atomic_load(&hold_send)) {
-        if (atomic_load(&held_fd) < 0 && size >= 32 && !memcmp(data, "HTTP/1.1 ", 9)) {
+    if ((flags & MSG_NOSIGNAL) && atomic_load(&hold_send) && msg->msg_iovlen) {
+        const struct iovec *head = &msg->msg_iov[0];
+        if (atomic_load(&held_fd) < 0 && head->iov_len >= 32 &&
+            !memcmp(head->iov_base, "HTTP/1.1 ", 9)) {
             atomic_store(&held_fd, fd);
-            return __real_send(fd, data, 32, flags); /* a real partial ACK */
+            return send(fd, head->iov_base, 32, flags); /* a real partial ACK */
         }
         if (fd == atomic_load(&held_fd)) { atomic_fetch_add(&held_sends, 1); errno = EAGAIN; return -1; }
     }
-    return __real_send(fd, data, size, flags);
+    return __real_sendmsg(fd, msg, flags);
 }
 
 static int bound_socket(int type, uint16_t *port)
@@ -518,9 +523,15 @@ static harness_t *harness_start_config(uint16_t upstream, bool enabled_group, bo
     if (mt_config_save_file(&h->config, MT_CONFIG_VERSION, h->path) != MT_OK) { goto fail; }
     h->settings = mt_settings_create(&h->config); h->cache = mt_cache_create(0);
     if (!h->settings || !h->cache) { goto fail; }
+    atomic_store(&snapshot_builds, 0);
     mt_err_t start = daemon_start_initial(&h->daemon, &h->config, h->path, h->settings, h->cache);
     if (start != MT_OK) {
         fprintf(stderr, "settings harness startup: %s: %s\n", h->daemon.failure_stage, mt_err_str(start));
+        goto fail;
+    }
+    int builds = atomic_load(&snapshot_builds);
+    if (builds != 1) {
+        fprintf(stderr, "expected one snapshot build at startup, got %d\n", builds);
         goto fail;
     }
     register_diagnostic(h);

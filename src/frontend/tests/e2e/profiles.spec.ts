@@ -243,6 +243,59 @@ test("draft survives tab navigation without a footer; invalid empty chain cannot
   expect(state.profiles[0].interfaces).toEqual(["tun1"]);
 });
 
+test("Settings shortcut shows the localized overlay and clears it on a rejected write", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.addInitScript(() => localStorage.setItem("locale", JSON.stringify({ value: "ru" })));
+  const state = await backend(page);
+  state.failure = "reject";
+  state.profiles = [
+    { id: "11223344", name: "Home", interfaces: ["tun0"], on_unavailable: "blackhole" },
+  ];
+  const write = Promise.withResolvers<void>();
+  await page.route("**/profiles", async (route) => {
+    if (route.request().method() === "PUT") await write.promise;
+    await route.fallback();
+  });
+  await page.goto("/");
+  await openMobileNavigation(page);
+  await page.getByRole("tab", { name: "Настройки", exact: true }).click();
+  const name = page.locator(".profile-name").first();
+  await name.fill("Office");
+  const reloads: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() === "GET" && /\/(profiles|system\/interfaces)$/.test(request.url()))
+      reloads.push(request.url());
+  });
+  const overlay = page.locator(".overlay");
+  try {
+    await name.press("Control+s");
+    await expect(overlay).toBeVisible();
+    await expect(overlay).toHaveText("сохранение изменений...");
+    await expect(overlay).toBeFocused();
+    // A centered flex item can still leave wrapped text at the screen edge.
+    const offsets = await overlay.locator(".content").evaluate(async (content) => {
+      await document.fonts.ready;
+      const text = document.createRange();
+      text.selectNodeContents(content);
+      return Array.from(text.getClientRects(), ({ left, right }) =>
+        Math.abs((left + right - window.innerWidth) / 2),
+      );
+    });
+    expect(offsets.length).toBeGreaterThan(0);
+    expect(Math.max(...offsets)).toBeLessThan(2);
+  } finally {
+    write.resolve();
+  }
+  await expect(overlay).toBeHidden();
+  await expect(name).toHaveValue("Office");
+  await expect(name).toBeFocused();
+  await expect(page.locator("#save-settings")).toBeEnabled();
+  expect(state.writes).toBe(1);
+  expect(reloads).toEqual([]);
+});
+
 test("server rejection retains draft; applied disk failure remains retryable", async ({ page }) => {
   const state = await backend(page);
   await page.goto("/");

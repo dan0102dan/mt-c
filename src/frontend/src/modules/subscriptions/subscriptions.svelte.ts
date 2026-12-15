@@ -443,27 +443,6 @@ export class SubscriptionsStore {
     this.#forcedRuleIdsBySubscription.delete(groupId);
   }
 
-  removeForcedRule(groupId: string, ruleId: string) {
-    const forced = this.#forcedRuleIdsBySubscription.get(groupId);
-    if (!forced) return;
-    forced.delete(ruleId);
-    if (!forced.size) this.#forcedRuleIdsBySubscription.delete(groupId);
-  }
-
-  moveForcedRule(sourceGroupId: string, targetGroupId: string, ruleId: string) {
-    if (sourceGroupId === targetGroupId) return;
-    const forced = this.#forcedRuleIdsBySubscription.get(sourceGroupId);
-    if (!forced?.has(ruleId)) return;
-    forced.delete(ruleId);
-    if (!forced.size) this.#forcedRuleIdsBySubscription.delete(sourceGroupId);
-    let targetForced = this.#forcedRuleIdsBySubscription.get(targetGroupId);
-    if (!targetForced) {
-      targetForced = new Set<string>();
-      this.#forcedRuleIdsBySubscription.set(targetGroupId, targetForced);
-    }
-    targetForced.add(ruleId);
-  }
-
   performSearch() {
     const query = this.normalizedSearch;
     this.#resetForcedVisibility(query);

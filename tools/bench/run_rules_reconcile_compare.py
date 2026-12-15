@@ -71,6 +71,7 @@ def build_binaries(directory):
         binary = directory / ("rules-reconcile-" + variant)
         command = list(common)
         if variant == "baseline":
+            command.insert(1, "-DMT_BENCH_LEGACY_RULESET")
             command.insert(1, '-DMT_BENCH_RULESET_SOURCE="' + str(baseline) + '"')
         command += ["-o", str(binary)]
         subprocess.run(command, cwd=ROOT, check=True)

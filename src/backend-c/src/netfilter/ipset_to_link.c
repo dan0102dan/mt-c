@@ -461,8 +461,7 @@ mt_err_t mt_ipset_to_link_on_link_up(mt_ipset_to_link_t *l) {
 }
 
 mt_err_t mt_ipset_to_link_on_addr_change(mt_ipset_to_link_t *l) {
-    if (!l->enabled) { return MT_OK; }
-    return insert_ip_route(l);
+    return mt_ipset_to_link_on_link_up(l);
 }
 
 bool mt_ipset_to_link_uses_interface(const mt_ipset_to_link_t *l, const char *name)

@@ -552,10 +552,10 @@ static void log_routing_address(routing_log_context_t *ctx, const uint8_t *addr,
                                  uint8_t addr_len, const char *domain, const char *kind)
 {
     int family = addr_len == 4 ? AF_INET : AF_INET6;
-    char address[INET6_ADDRSTRLEN];
-    if (inet_ntop(family, addr, address, sizeof(address)) == NULL) { return; }
     const routing_selection_t *selected = routing_selection(ctx, addr, addr_len);
     if (selected->ruleset == NULL) { return; }
+    char address[INET6_ADDRSTRLEN];
+    if (inet_ntop(family, addr, address, sizeof(address)) == NULL) { return; }
     const mt_group_t *group = mt_ruleset_group(selected->ruleset);
     if (selected->error != MT_OK) {
         /* A failed higher-priority lookup does not establish that a
@@ -606,7 +606,9 @@ static void log_routing_response(struct daemon *d, const mt_dns_msg_t *msg, int6
     }
     size_t capacity = users + subs;
     if (capacity == 0) { return; }
-    mt_ruleset_t **rulesets = malloc(capacity * sizeof(*rulesets));
+    mt_ruleset_t *local[32];
+    mt_ruleset_t **rulesets = capacity <= sizeof(local) / sizeof(local[0])
+        ? local : malloc(capacity * sizeof(*rulesets));
     if (rulesets == NULL) {
         MT_WARN("routing priority unavailable: %s", mt_err_str(MT_ERR_NOMEM));
         return;
@@ -621,7 +623,7 @@ static void log_routing_response(struct daemon *d, const mt_dns_msg_t *msg, int6
         }
     }
     if (count != 0) {
-        qsort(rulesets, count, sizeof(*rulesets), compare_routing_priority);
+        if (count > 1) { qsort(rulesets, count, sizeof(*rulesets), compare_routing_priority); }
         routing_log_context_t ctx = {.rulesets = rulesets, .count = count,
                                      .batch = d->routing_logs};
         for (size_t i = 0; i < msg->n_answers; i++) {
@@ -644,20 +646,16 @@ static void log_routing_response(struct daemon *d, const mt_dns_msg_t *msg, int6
                 if (mt_dns_name_to_string(rr->rdata, rr->rdata_len, target, sizeof(target)) != MT_OK) {
                     continue;
                 }
-                mt_cache_addr_t *addresses = NULL;
-                size_t n_addresses = 0;
-                if (mt_cache_get_addresses(d->cache, domain, now, &addresses, &n_addresses) != MT_OK) {
-                    continue;
+                mt_cache_addresses_t addresses = mt_cache_view_addresses(d->cache, domain, now);
+                for (size_t j = 0; j < addresses.n; j++) {
+                    const mt_cache_addr_t *item = &addresses.items[j];
+                    if (item->deadline <= now) { continue; }
+                    log_routing_address(&ctx, item->addr, item->addr_len, domain, "CNAME");
                 }
-                for (size_t j = 0; j < n_addresses; j++) {
-                    log_routing_address(&ctx, addresses[j].addr,
-                                        addresses[j].addr_len, domain, "CNAME");
-                }
-                free(addresses);
             }
         }
     }
-    free(rulesets);
+    if (rulesets != local) { free(rulesets); }
 }
 
 static void on_response(const mt_dns_msg_t *msg, const char *client_addr,
@@ -1187,6 +1185,7 @@ static mt_err_t daemon_start(struct daemon *d, mt_config_t *cfg, const char *con
         .cfg = cfg,
         .cache = d->cache,
         .pipeline = d->pipeline,
+        .pipeline_prepared = true,
         .ipt4 = d->ipt4,
         .ipt6 = d->ipt6,
         .rtnl = d->rtnl,

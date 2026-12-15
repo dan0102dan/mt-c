@@ -67,6 +67,7 @@ typedef struct mt_dns_rr {
 typedef struct mt_dns_msg {
     uint16_t id;
     uint16_t flags;
+    uint8_t inline_sections; /* private ownership mask for the decoder */
     mt_dns_question_t *questions;
     size_t n_questions;
     mt_dns_rr_t *answers;
@@ -77,7 +78,9 @@ typedef struct mt_dns_msg {
     size_t n_additional;
 } mt_dns_msg_t;
 
-/* Full parse. MT_ERR_PROTO on malformed input. */
+/* Full parse. MT_ERR_PROTO on malformed input. Section arrays belong to
+ * the message and must not be freed or resized separately. An absent
+ * section can still be filled with a separately allocated array. */
 mt_err_t mt_dns_msg_parse(const uint8_t *buf, size_t len,
                           mt_dns_msg_t **out);
 void mt_dns_msg_free(mt_dns_msg_t *msg);

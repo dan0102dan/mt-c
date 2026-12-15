@@ -35,6 +35,8 @@ typedef struct mt_match_action {
     const char *record_kind;   /* "A" | "AAAA" | "CNAME" */
 } mt_match_action_t;
 
+/* Synchronous on the loop thread. The action borrows its strings and
+ * address for this call. The sink must not mutate the cache or snapshot. */
 typedef void (*mt_match_sink_cb)(const mt_match_action_t *action, void *ud);
 
 typedef struct mt_dns_pipeline mt_dns_pipeline_t;

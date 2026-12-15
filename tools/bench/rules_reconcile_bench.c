@@ -3,6 +3,7 @@
  *
  * Compile this identical harness against the baseline and candidate ruleset.c
  * by defining MT_BENCH_RULESET_SOURCE to an absolute quoted source path.
+ * Define MT_BENCH_LEGACY_RULESET for the original private list entry type.
  * Use -ffunction-sections -fdata-sections -Wl,--gc-sections and link match.c,
  * wildcard.c, cache.c, models.c, lookup.c, err.c and logging/log.c. Unused
  * ruleset lifecycle/netfilter functions are discarded; no kernel I/O occurs.
@@ -87,10 +88,16 @@ int main(int argc, char **argv) {
         bool valid = err == MT_OK && a.n == domains && b.n == 0;
         uint64_t sum = 0;
         for (size_t j = 0; j < a.n && valid; j++) {
+#ifdef MT_BENCH_LEGACY_RULESET
             const new4_entry_t *e = &a.items[j];
+            bool valid_time = e->has_ttl && e->ttl == 60;
+#else
+            const mt_ipset_entry4_t *e = &a.items[j];
+            bool valid_time = e->has_timeout && e->timeout == 60;
+#endif
             uint32_t key = ((uint32_t)e->subnet.addr[1] << 16) |
                            ((uint32_t)e->subnet.addr[2] << 8) | e->subnet.addr[3];
-            valid = e->subnet.addr[0] == 10 && e->subnet.cidr == 0 && e->has_ttl && e->ttl == 60 &&
+            valid = e->subnet.addr[0] == 10 && e->subnet.cidr == 0 && valid_time &&
                     key > 0 && key <= domains;
             sum += key;
         }

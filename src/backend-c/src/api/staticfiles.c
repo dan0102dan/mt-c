@@ -103,6 +103,5 @@ void mt_static_handler(mt_http_req_t *req, mt_http_res_t *res, void *ud) {
         mt_http_res_write_error(res, 500, "failed to read file");
         return;
     }
-    mt_http_res_write(res, 200, content_type_for_ext(file_path), data, size);
-    free(data);
+    mt_http_res_write_owned(res, 200, content_type_for_ext(file_path), data, size);
 }

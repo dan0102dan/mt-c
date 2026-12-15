@@ -106,6 +106,7 @@
 
   .content {
     font-size: 2rem;
+    text-align: center;
     background: linear-gradient(90deg, var(--text) 0 50%, var(--text-2) 0 100%);
     background-size: 200% 100%;
     animation: textAnimation 3s ease-in-out infinite;

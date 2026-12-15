@@ -1,0 +1,52 @@
+{
+  "scope": "Application allocation calls and full byte requests over the event loop including readiness and warmup. Single-threaded DNS proxy with counting sink. Excludes shared library internals. No timings.",
+  "parameters": {
+    "baseline": "old-proxy",
+    "candidate": "new-proxy",
+    "count_allocations": true,
+    "build_only": false,
+    "dnsstub": "dnsstub",
+    "dnsload": "dnsload",
+    "repeats": 1,
+    "duration": 4.0,
+    "warmup": 1.0,
+    "rules": 10000,
+    "names": 32,
+    "concurrency": 10,
+    "proxy_cpu": 17,
+    "stub_cpu": 15,
+    "loader_cpu": 16,
+    "port": 23553,
+    "upstream_port": 25399,
+    "tcp_only": false,
+    "udp_only": false,
+    "qps": 2000.0
+  },
+  "sha256": {
+    "old-proxy": "73db2ad3e5121796c07195486a0c41036fc5886627e642b46d5ebf2c3131cebe",
+    "new-proxy": "5ee905f5fe1fa78014fc4d4cd8ed7d1d29d5c480e0ddf5fd823d1c7912ce9f8e",
+    "dnsstub": "52ccd99d4a25ab131c38272f9528cb997bf86cc9f46d6666ccce08f8acdd0a81",
+    "dnsload": "e463310d7cdfb37bb9fe1b61118be43199c382175f723b65d58382288cd19d33",
+    "config.yaml": "c154a1d61efe13cb158bff718958fe72b40ac25ef0fa16d3d5d4f4d0cd3d31e7",
+    "dns_compare.py": "245e864fe3ee39c8f5523693490d8b7c6ed753d51251c44a100d1f0acdcf3524",
+    "dns-proxy-host.c": "8c16bd93c322b0854e6e423291074202121f4da47072110b92b599719a7062db",
+    "run_dns_host_compare.py": "73c18b8c31449279643799b3b31db531af9d451ec9e4d900a63fff67ee060b29",
+    "bench_allocations.h": "6d3b3b2424caf01b8a9534e55a1c30f780893fe690ca6e6705b921952da8b435"
+  },
+  "start_unix": 1797315966.2378526,
+  "clock_ticks_per_second": 100,
+  "system": "Linux",
+  "kernel": "7.0.0-44-generic",
+  "arch": "x86_64",
+  "baseline_commit": "591663f6b17bb603e89a4bdd14c4a04e3379c5ad",
+  "runs": [
+    {"proto": "udp", "cnames": 0, "addresses": 1, "variant": "baseline", "sent": 8000, "ok": 8000, "errors": 0, "timeouts": 0, "invalid": 0, "pipeline_stats": {"responses": 10001, "sink_calls": 10001, "dropped": 0, "allocation_calls": 110119, "requested_bytes": 14898841}},
+    {"proto": "udp", "cnames": 0, "addresses": 1, "variant": "candidate", "sent": 8000, "ok": 8000, "errors": 0, "timeouts": 0, "invalid": 0, "pipeline_stats": {"responses": 10001, "sink_calls": 10001, "dropped": 0, "allocation_calls": 50049, "requested_bytes": 12124308}},
+    {"proto": "udp", "cnames": 0, "addresses": 4, "variant": "baseline", "sent": 8000, "ok": 8000, "errors": 0, "timeouts": 0, "invalid": 0, "pipeline_stats": {"responses": 10001, "sink_calls": 40004, "dropped": 0, "allocation_calls": 200130, "requested_bytes": 26360099}},
+    {"proto": "udp", "cnames": 0, "addresses": 4, "variant": "candidate", "sent": 8000, "ok": 8000, "errors": 0, "timeouts": 0, "invalid": 0, "pipeline_stats": {"responses": 10001, "sink_calls": 40004, "dropped": 0, "allocation_calls": 80116, "requested_bytes": 20891328}},
+    {"proto": "udp", "cnames": 2, "addresses": 4, "variant": "baseline", "sent": 8000, "ok": 8000, "errors": 0, "timeouts": 0, "invalid": 0, "pipeline_stats": {"responses": 10001, "sink_calls": 40004, "dropped": 0, "allocation_calls": 470224, "requested_bytes": 42839163}},
+    {"proto": "udp", "cnames": 2, "addresses": 4, "variant": "candidate", "sent": 8000, "ok": 8000, "errors": 0, "timeouts": 0, "invalid": 0, "pipeline_stats": {"responses": 10001, "sink_calls": 40004, "dropped": 0, "allocation_calls": 100246, "requested_bytes": 27261308}},
+    {"proto": "tcp", "cnames": 0, "addresses": 1, "variant": "baseline", "sent": 8000, "ok": 8000, "errors": 0, "timeouts": 0, "invalid": 0, "pipeline_stats": {"responses": 10001, "sink_calls": 10001, "dropped": 0, "allocation_calls": 210117, "requested_bytes": 34710190}},
+    {"proto": "tcp", "cnames": 0, "addresses": 1, "variant": "candidate", "sent": 8000, "ok": 8000, "errors": 0, "timeouts": 0, "invalid": 0, "pipeline_stats": {"responses": 10001, "sink_calls": 10001, "dropped": 0, "allocation_calls": 110212, "requested_bytes": 29352990}}
+  ]
+}

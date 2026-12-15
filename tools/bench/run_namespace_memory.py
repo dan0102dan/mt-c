@@ -47,7 +47,8 @@ def main():
     out.mkdir(parents=True, exist_ok=False)
     candidate = BACKEND / "src/rules/match.c"
     sources = [ROOT / "tools/bench/namespace_memory.c", candidate,
-               BACKEND / "src/rules/wildcard.c", BACKEND / "src/util/lookup.c", BACKEND / "src/logging/log.c"]
+               BACKEND / "src/rules/wildcard.c", BACKEND / "src/util/lookup.c",
+               BACKEND / "src/logging/log.c", BACKEND / "src/util/rand.c"]
     metadata = dict(started_at=datetime.now(timezone.utc).isoformat(), baseline_ref=BASE_REF, baseline_git_blob=blob, cpu=cpu, platform=platform.platform(),
         compiler=subprocess.check_output([args.cc, "--version"], text=True).splitlines()[0],
         parameters={k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
@@ -66,7 +67,7 @@ def main():
             command = [args.cc, "-std=c11", "-O2", "-D_POSIX_C_SOURCE=200809L", "-Wall", "-Wextra", "-Werror",
                        "-I" + str(BACKEND / "include"), '-DMATCH_SOURCE="' + str(source) + '"']
             if variant == "candidate": command.append("-DCOMPACT_NAMESPACE")
-            command += [str(sources[0]), str(sources[2]), str(sources[3]), str(sources[4]), "-lpcre2-8", "-o", str(binary)]
+            command += [str(sources[0]), *map(str, sources[2:]), "-lpcre2-8", "-o", str(binary)]
             metadata["commands"].append(command)
             subprocess.run(command, check=True)
             binaries[variant] = binary
