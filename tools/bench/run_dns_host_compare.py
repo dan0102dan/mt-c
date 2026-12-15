@@ -55,7 +55,7 @@ def production_objects(backend, build_name):
     return sorted(objects)
 
 
-def build(source, binary, build_name, loop_object=None, proxy_object=None):
+def build(source, binary, build_name, loop_object=None, proxy_object=None, count_allocations=False):
     backend = source / "src/backend-c"
     clean_directory = clear_host_build(backend, build_name)
     binary.parent.mkdir(parents=True, exist_ok=True)
@@ -70,12 +70,14 @@ def build(source, binary, build_name, loop_object=None, proxy_object=None):
         cmd = ["gcc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-D_POSIX_C_SOURCE=200809L",
                "-I" + str(backend / "include"), str(HERE / "dns-proxy-host.c"),
                *map(str, objects), "-lpthread", "-latomic", "-lyaml", "-lpcre2-8", "-lmnl", "-lcjson", "-lm", "-lcurl", "-o", str(binary)]
+        if count_allocations:
+            cmd[1:1] = ["-DCOUNT_ALLOCATIONS", "-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=strdup"]
         log.write(shlex.join(cmd) + "\n"); log.flush()
         subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT, check=True)
     manifest = {str(p.relative_to(source)): sha256(p) for p in (backend / "src").rglob("*.c")}
     manifest.update({str(p.relative_to(source)):sha256(p) for p in (backend / "include").rglob("*.h")})
     binary.with_suffix(".metadata.json").write_text(json.dumps(dict(binary_sha256=sha256(binary),
-        source_sha256=manifest, object_selection="Makefile LIB_OBJS", clean_build_directory=str(clean_directory), clean_build_verified=True, source_commit=subprocess.check_output(["git","rev-parse","HEAD"],cwd=source,text=True).strip(),
+        count_allocations=count_allocations, source_sha256=manifest, object_selection="Makefile LIB_OBJS", clean_build_directory=str(clean_directory), clean_build_verified=True, source_commit=subprocess.check_output(["git","rev-parse","HEAD"],cwd=source,text=True).strip(),
         loop_override_sha256=sha256(loop_object) if loop_object else None,
         proxy_override_sha256=sha256(proxy_object) if proxy_object else None), indent=2) + "\n")
 
@@ -119,6 +121,10 @@ def run(a):
                         parameters={k:str(v) if isinstance(v,Path) else v for k,v in vars(a).items()},
                         sha256={str(p):sha256(p) for p in (a.baseline,a.candidate,a.dnsstub,a.dnsload,config_path,HERE/"dns_compare.py",HERE/"dns-proxy-host.c",Path(__file__))},
                         start_unix=time.time(), clock_ticks_per_second=os.sysconf("SC_CLK_TCK"), uname=list(os.uname()))
+        if a.count_allocations:
+            header = HERE / "bench_allocations.h"
+            metadata["sha256"][str(header)] = sha256(header)
+            metadata["scope"] += ", allocation counters enabled, exclude timings"
         (out / "metadata.json").write_text(json.dumps(metadata,indent=2)+"\n")
         cases = [("tcp",0,1)] if a.tcp_only else [("udp",0,1),("udp",0,4),("udp",2,4)] + ([] if a.udp_only else [("tcp",0,1)])
         for proto, cnames, addresses in cases:
@@ -154,6 +160,8 @@ def run(a):
                                     stats = [json.loads(line) for line in Path(proxy_log.name).read_text().splitlines() if line.startswith("{")]
                                     if len(stats) != 1 or stats[0]["dropped"] or stats[0]["responses"] < warm["ok"] + row["ok"] or stats[0]["sink_calls"] < stats[0]["responses"]:
                                         raise RuntimeError(f"production pipeline/sink gate failed: {stats}")
+                                    if ("allocation_calls" in stats[0]) != a.count_allocations:
+                                        raise RuntimeError("use --count-allocations consistently at build and run time")
                                     row.update(variant=variant,rep=rep,cnames=cnames,addresses=addresses,before=before,after=after,
                                                cpu_ticks_per_query=(after["cpu_ticks"]-before["cpu_ticks"])/row["ok"],pipeline_stats=stats[0])
                                     raw.write(json.dumps(row)+"\n"); raw.flush(); rows.append(row)
@@ -169,6 +177,8 @@ def main():
     p.add_argument("--baseline-source",type=Path); p.add_argument("--candidate-source",type=Path)
     p.add_argument("--candidate-loop-object",type=Path)
     p.add_argument("--candidate-proxy-object",type=Path)
+    p.add_argument("--count-allocations", action="store_true",
+                   help="instrument both builds and check counters at run time (exclude from timings)")
     p.add_argument("--build-only",action="store_true")
     p.add_argument("--dnsstub",type=Path); p.add_argument("--dnsload",type=Path); p.add_argument("--output",type=Path)
     p.add_argument("--repeats",type=int,default=5); p.add_argument("--duration",type=float,default=8); p.add_argument("--warmup",type=float,default=1)
@@ -181,8 +191,8 @@ def main():
         if getattr(a,name) is not None: setattr(a,name,getattr(a,name).resolve())
     if a.build_only:
         if a.baseline_source is None or a.candidate_source is None: p.error("build needs both source directories")
-        build(a.baseline_source,a.baseline,"perf-compare")
-        build(a.candidate_source,a.candidate,"perf-compare",a.candidate_loop_object,a.candidate_proxy_object)
+        build(a.baseline_source,a.baseline,"perf-compare",count_allocations=a.count_allocations)
+        build(a.candidate_source,a.candidate,"perf-compare",a.candidate_loop_object,a.candidate_proxy_object,a.count_allocations)
         return
     if a.output is None or a.dnsstub is None or a.dnsload is None: p.error("run needs --output --dnsstub --dnsload")
     if min(a.repeats,a.duration,a.warmup,a.rules,a.names,a.concurrency) <= 0 or a.names > a.rules or a.qps < 0 or (a.tcp_only and a.udp_only):

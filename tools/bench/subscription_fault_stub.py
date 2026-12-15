@@ -48,6 +48,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+            print("served /good", flush=True)
         elif self.path == "/loopA":
             self._redirect("/loopB")
         elif self.path == "/loopB":

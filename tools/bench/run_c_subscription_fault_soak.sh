@@ -3,29 +3,16 @@
 # "end-to-end: full daemon ... stub upstream + stub subscription server
 # ... fault injection ... Exit: e2e suite green; 24h host soak flat").
 #
-# Runs the real magitrickled-c binary against a stub DNS upstream
-# (dnsstub, Phase 3/4 tooling) AND a stub subscription-list HTTP server
-# (subscription_fault_stub.py) that deliberately exercises every
-# mt_sub_fetch_list/mt_app_sync_due_subscriptions failure mode on a
-# short auto-update interval (4s) for the whole run: a redirect loop, a
-# non-2xx status, an oversized body, and a connection-refused target,
-# alongside one subscription whose content genuinely changes every
-# fetch (forcing a real rebuild of the subscription-ruleset array and a
-# DNS-snapshot republish on every other tick). Concurrently, sustained
-# DNS load (dnsload) exercises the cache/matching path, and a few
-# SIGHUPs are sent mid-run to test config reload under load.
+# Run inside a disposable VM. The daemon performs real network setup.
+# MT_BENCH_PREBUILT=1 uses the supplied daemon and .build/bench tools.
+# Exercise a changing subscription along with redirects, a non-2xx reply,
+# an oversized body and a refused connection during DNS load and SIGHUPs.
+# The 4s interval makes these subscriptions due at each minute tick.
+# The bounded worker queue may defer some of the five simultaneous jobs.
 #
-# All subscriptions and the DNS group are enable:false (mirrors
-# tools/bench/run_c_soak.sh's convention): this test's job is to prove
-# the fetch/sync/rebuild/reload code survives sustained fault
-# conditions without crashing or leaking, not to re-exercise the
-# already-covered (Phase 5) real-netfilter ipset-to-link path.
-#
-# Bounded duration stands in for the plan's 24h host soak (documented,
-# not silently substituted -- see decisions.md D-36): this sandbox has
-# no facility for an unattended 24h run, so DURATION defaults to a much
-# shorter but still meaningful window (enough for ~20+ real fetch
-# cycles per stub endpoint at the 4s interval above).
+# Subscriptions are enabled for fetching, with empty interfaces so their
+# runtime rulesets stay disabled. The DNS group is disabled too. This is
+# a bounded fault test (D-36). Record the actual duration and fetch counts.
 set -u
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="$REPO/.build/bench"
@@ -38,16 +25,12 @@ DNS_PORT=3557
 UPSTREAM_PORT=5397
 STUB_SUB_PORT=18300
 HTTP_PORT=18301
-CFG=/tmp/mt-c-subscription-fault-soak.yaml
+CFG=$(mktemp /tmp/mt-c-subscription-fault-soak.XXXXXX) || exit 1
+trap 'rm -f "$CFG"' EXIT
 
 mkdir -p "$OUT_DIR"
 RSS_CSV="$OUT_DIR/rss.csv"
 echo "sec,rss_kb" > "$RSS_CSV"
-
-pkill -9 -f magitrickled-c 2>/dev/null
-pkill -9 -x dnsstub 2>/dev/null
-pkill -9 -f subscription_fault_stub.py 2>/dev/null
-sleep 1
 
 cat > "$CFG" <<EOF
 configVersion: 0.7.0
@@ -135,9 +118,11 @@ subscriptions:
     interval: 4
 EOF
 
-echo "== building bench tools + daemon"
-( cd "$REPO/tools/bench" && go build -o "$BIN/dnsstub" ./dnsstub && go build -o "$BIN/dnsload" ./dnsload )
-( cd "$BACKEND_C_DIR" && make build/host/magitrickled-c >/dev/null )
+if [ "${MT_BENCH_PREBUILT:-0}" != 1 ]; then
+    echo "== building bench tools + daemon"
+    ( cd "$REPO/tools/bench" && go build -o "$BIN/dnsstub" ./dnsstub && go build -o "$BIN/dnsload" ./dnsload ) || exit 1
+    ( cd "$BACKEND_C_DIR" && make build/host/magitrickled-c >/dev/null ) || exit 1
+fi
 
 "$BIN/dnsstub" -listen "127.0.0.1:$UPSTREAM_PORT" -cname 2 >"$OUT_DIR/dnsstub.log" 2>&1 &
 STUB_DNS=$!
@@ -155,6 +140,11 @@ while [ "$j" -lt 50 ]; do
     j=$((j + 1))
     sleep 0.1
 done
+if [ "$j" -eq 50 ] || ! kill -0 "$STUB_DNS" || ! kill -0 "$STUB_SUB"; then
+    echo "bench stubs failed to start" >&2
+    kill "$STUB_DNS" "$STUB_SUB" 2>/dev/null
+    exit 1
+fi
 
 "$DAEMON" --config "$CFG" >"$OUT_DIR/daemon.log" 2>&1 &
 DP=$!
@@ -193,7 +183,12 @@ while [ "$i" -lt "$DURATION" ]; do
     i=$((i + SAMPLE_INTERVAL))
 done
 
-wait "$LOAD" 2>/dev/null
+load_ok=no
+if wait "$LOAD" && python3 -c '
+import json, sys
+row = json.load(sys.stdin)
+sys.exit(0 if row["sent"] == row["ok"] > 0 and not row["errors"] else 1)
+' < "$OUT_DIR/load_udp.json"; then load_ok=yes; fi
 final_rss=$(awk '/VmRSS/{print $2}' "/proc/$DP/status" 2>/dev/null || echo 0)
 final_hwm=$(awk '/VmHWM/{print $2}' "/proc/$DP/status" 2>/dev/null || echo 0)
 echo "$DURATION,$final_rss" >> "$RSS_CSV"
@@ -201,14 +196,17 @@ echo "$DURATION,$final_rss" >> "$RSS_CSV"
 alive="no"
 kill -0 "$DP" 2>/dev/null && alive="yes"
 
-sync_errors=$(grep -c "failed to fetch subscription" "$OUT_DIR/daemon.log" 2>/dev/null || echo 0)
-reloads=$(grep -c "config reloaded" "$OUT_DIR/daemon.log" 2>/dev/null || echo 0)
+sync_errors=$(grep -cE "failed to (fetch|sync) subscription:" "$OUT_DIR/daemon.log")
+scheduled_errors=$(grep -c "failed to schedule subscription sync:" "$OUT_DIR/daemon.log")
+good_fetches=$(grep -c "^served /good" "$OUT_DIR/stub_sub.log")
+reloads=$(grep -c "config reloaded" "$OUT_DIR/daemon.log")
 
 kill -TERM "$DP" 2>/dev/null
 sleep 1
 terminated_cleanly="no"
 if ! kill -0 "$DP" 2>/dev/null; then
-    terminated_cleanly="yes"
+    # LeakSanitizer may exit non-zero after the daemon logged a clean stop.
+    if wait "$DP"; then terminated_cleanly="yes"; fi
 else
     kill -9 "$DP" 2>/dev/null
 fi
@@ -222,7 +220,10 @@ kill -9 "$STUB_DNS" "$STUB_SUB" 2>/dev/null
     echo "peak_rss_kb (VmHWM): $final_hwm"
     echo "sighup_reloads_sent: $hup_count"
     echo "sighup_reloads_logged: $reloads"
-    echo "subscription_fetch_failures_logged (expected: loop/404/oversized/refused, every ~4s each): $sync_errors"
+    echo "changing_subscription_responses: $good_fetches"
+    echo "subscription_fetch_failures_logged: $sync_errors"
+    echo "subscription_scheduling_failures_logged: $scheduled_errors"
+    echo "dns_load_validated: $load_ok"
     echo "dns_load: $(cat "$OUT_DIR/load_udp.json" 2>/dev/null)"
 } > "$OUT_DIR/summary.txt"
 
@@ -230,7 +231,8 @@ cat "$OUT_DIR/summary.txt"
 echo "raw daemon log: $OUT_DIR/daemon.log" >&2
 echo "raw rss samples: $RSS_CSV" >&2
 
-if [ "$alive" != "yes" ] || [ "$terminated_cleanly" != "yes" ]; then
+if [ "$alive" != yes ] || [ "$terminated_cleanly" != yes ] || [ "$load_ok" != yes ] ||
+   [ "$good_fetches" -lt 1 ] || [ "$sync_errors" -lt 1 ] || [ "$reloads" -ne "$hup_count" ]; then
     exit 1
 fi
 exit 0

@@ -11,6 +11,10 @@
 #include <stdio.h>
 #include <time.h>
 
+#ifdef COUNT_ALLOCATIONS
+#include "bench_allocations.h"
+#endif
+
 static uint64_t actions;
 static uint64_t responses;
 
@@ -71,10 +75,17 @@ int main(int argc, char **argv)
     if (mt_loop_add_signals(loop, &signals, stopped, NULL) != MT_OK ||
         mt_dnsproxy_create(&options, loop, response, pipeline, &proxy) != MT_OK ||
         mt_dnsproxy_start(proxy) != MT_OK) return 3;
+#ifdef COUNT_ALLOCATIONS
+    allocation_calls = requested_bytes = 0;
+#endif
     mt_err_t status = mt_loop_run(loop);
     printf("{\"responses\":%" PRIu64 ",\"sink_calls\":%" PRIu64
-           ",\"dropped\":%" PRIu64 "}\n", responses, actions,
-           mt_dnsproxy_dropped(proxy));
+           ",\"dropped\":%" PRIu64, responses, actions, mt_dnsproxy_dropped(proxy));
+#ifdef COUNT_ALLOCATIONS
+    printf(",\"allocation_calls\":%" PRIu64 ",\"requested_bytes\":%" PRIu64,
+           allocation_calls, requested_bytes);
+#endif
+    puts("}");
     mt_dnsproxy_destroy(proxy);
     mt_dns_pipeline_destroy(pipeline);
     mt_cache_destroy(cache);

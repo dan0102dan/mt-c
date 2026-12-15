@@ -28,7 +28,7 @@ static size_t old_tree_payload(const trie_node_t *node)
     total += node->child_index.cap * sizeof(*node->child_index.entries);
     for (size_t i = 0; i < node->child_index.cap; i++) {
         const mt_lookup_entry_t *entry = &node->child_index.entries[i];
-        if (entry->key) { total += entry->key_len ? entry->key_len : 1; }
+        if (entry->key_len > sizeof(entry->small)) { total += entry->key_len; }
     }
     for (size_t i = 0; i < node->n_children; i++) {
         total += sizeof(*node->children[i]) + old_tree_payload(node->children[i]);
