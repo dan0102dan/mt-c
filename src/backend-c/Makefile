@@ -325,6 +325,14 @@ $(BUILDDIR)/tests/test_hosts_dns: tests/unit/test_hosts_dns.c src/dns/proxy.c $(
 	$(CC) $(CFLAGS) -Itests/vendor -Itests/unit $(LDFLAGS) -Wl,--wrap=sendmsg \
 	    -o $@ $< $(filter-out $(BUILDDIR)/src/dns/proxy.o,$(LIB_OBJS)) $(TEST_SUPPORT_OBJS) $(LDLIBS) $(DEP_LIBS)
 
+# Interpose only calls from linked objects. Defining the PCRE2 symbols
+# themselves would collide with a static build of the library.
+$(BUILDDIR)/tests/test_native_no_regex: tests/unit/test_native_no_regex.c $(LIB_OBJS) $(TEST_SUPPORT_OBJS)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -Itests/vendor -Itests/unit $(LDFLAGS) \
+	    -Wl,--wrap=pcre2_compile_8 -Wl,--wrap=pcre2_match_8 \
+	    -o $@ $< $(LIB_OBJS) $(TEST_SUPPORT_OBJS) $(LDLIBS) $(DEP_LIBS)
+
 # Exercise real queue dispatch/lifecycle with a local datagram transport and
 # injected kernel ACK/errors; ordinary unit tests need no CAP_NET_ADMIN.
 $(BUILDDIR)/tests/test_dnsqueue: tests/unit/test_dnsqueue.c src/platform/dnsqueue.c $(LIB_OBJS) $(TEST_SUPPORT_OBJS)

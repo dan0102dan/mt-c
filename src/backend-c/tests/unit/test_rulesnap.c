@@ -1,6 +1,7 @@
 #include "greatest.h"
 
 #include "magitrickle/rulesnap.h"
+#include "magitrickle/sub_runtime.h"
 
 static mt_config_t make_cfg(void)
 {
@@ -143,6 +144,54 @@ TEST subscription_included_when_enabled_with_interface(void)
     PASS();
 }
 
+TEST subscription_snapshot_owns_the_same_patterns_as_runtime(void)
+{
+    mt_config_t cfg = make_cfg();
+    mt_subscription_t *sub = make_sub((mt_id_t){{0xde, 0xad, 0xbe, 0xef}}, "", "eth0", true);
+    const struct {
+        const char *type, *source, *match, *miss;
+    } cases[] = {
+        {MT_RULE_DOMAIN, "DOMAIN,host.test", "host.test", "sub.host.test"},
+        {MT_RULE_NAMESPACE, "DOMAIN-SUFFIX,zone.test", "a.zone.test", "badzone.test"},
+        {MT_RULE_WILDCARD, "DOMAIN-KEYWORD,Ad*id", "preAD*id.test", "preADxid.test"},
+        {MT_RULE_WILDCARD, "DOMAIN-WILDCARD,foo?.test", "FOO2.test", "foo12.test"},
+        {MT_RULE_WILDCARD, "old?.test", "oldA.test", "OLDA.test"},
+        {MT_RULE_REGEX, "DOMAIN-REGEX,^r[0-9]+[.]test$", "R7.test", "rx.test"},
+        /* A user override changes the type, keeping the source payload. */
+        {MT_RULE_DOMAIN, "DOMAIN-KEYWORD,plain", "plain", "xplain"},
+    };
+    size_t n = sizeof(cases) / sizeof(cases[0]);
+    for (size_t i = 0; i < n; i++) {
+        mt_id_t id = {{(uint8_t)(i + 1)}};
+        ASSERT_EQ(MT_OK, mt_subscription_add_rule(sub,
+            make_sub_rule(id, cases[i].type, cases[i].source, true)));
+    }
+    ASSERT_EQ(MT_OK, mt_subscription_add_rule(sub,
+        make_sub_rule((mt_id_t){{99}}, MT_RULE_WILDCARD, "*", false)));
+    ASSERT_EQ(MT_OK, mt_config_add_subscription(&cfg, sub));
+    mt_group_t *runtime = mt_sub_runtime_group(sub);
+    mt_ruleset_snapshot_t *snap = mt_ruleset_snapshot_build(&cfg);
+    mt_config_clear(&cfg);
+    ASSERT(runtime && snap);
+    ASSERT_EQ(1u, snap->n_groups);
+    ASSERT_STR_EQ("subscription:deadbeef", snap->groups[0]->name);
+    ASSERT_STR_EQ(runtime->name, snap->groups[0]->name);
+    ASSERT(mt_id_equal(runtime->id, snap->groups[0]->id));
+    for (size_t i = 0; i < n; i++) {
+        mt_rule_t *r = runtime->rules[i];
+        mt_rule_matcher_t *single = mt_rule_matcher_new(r->type, r->rule);
+        ASSERT(single);
+        ASSERT(mt_rule_matcher_match(single, cases[i].match));
+        ASSERT_FALSE(mt_rule_matcher_match(single, cases[i].miss));
+        mt_rule_matcher_free(single);
+        ASSERT(mt_matcher_match(snap->groups[0]->matcher, cases[i].match));
+        ASSERT_FALSE(mt_matcher_match(snap->groups[0]->matcher, cases[i].miss));
+    }
+    mt_group_free(runtime);
+    mt_ruleset_snapshot_free(snap);
+    PASS();
+}
+
 TEST subscription_excluded_without_interface(void)
 {
     /* enable=true but no interface -- matches Go's
@@ -226,6 +275,7 @@ int main(int argc, char **argv)
     RUN_TEST(disabled_rule_excluded_from_matcher);
     RUN_TEST(multiple_groups_independently_match);
     RUN_TEST(subscription_included_when_enabled_with_interface);
+    RUN_TEST(subscription_snapshot_owns_the_same_patterns_as_runtime);
     RUN_TEST(subscription_excluded_without_interface);
     RUN_TEST(subscription_excluded_when_disabled);
     RUN_TEST(groups_and_subscriptions_both_participate);

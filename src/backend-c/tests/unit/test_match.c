@@ -172,12 +172,78 @@ TEST wildcard_exhaustive_short_patterns(void)
     for (size_t p = 0; p < 781; p++) {
         char pattern[5];
         short_word(p, "ab.*?", pattern);
+        mt_rule_matcher_t *compiled = mt_rule_matcher_new(MT_RULE_WILDCARD, pattern);
+        ASSERT(compiled);
+        char imported[10] = "@mtc:";
+        memcpy(imported + 5, pattern, strlen(pattern) + 1);
+        mt_matcher_t *index = mt_matcher_new();
+        ASSERT(index);
+        ASSERT_EQ(MT_OK, mt_matcher_add(index, MT_RULE_WILDCARD, imported));
         for (size_t n = 0; n < 121; n++) {
-            char name[5];
+            char name[5], upper[5];
             short_word(n, "ab.", name);
-            ASSERT_EQ(wildcard_reference(pattern, name), mt_wildcard_match(pattern, name));
+            short_word(n, "AB.", upper);
+            bool expected = wildcard_reference(pattern, name);
+            ASSERT_EQ(expected, mt_wildcard_match(pattern, name));
+            ASSERT_EQ(expected, mt_rule_matcher_match(compiled, name));
+            /* The empty imported pattern is invalid, even on an empty name. */
+            ASSERT_EQ(p != 0 && expected, mt_matcher_match(index, upper));
         }
+        mt_rule_matcher_free(compiled);
+        mt_matcher_free(index);
     }
+    PASS();
+}
+
+TEST wildcard_imported_literals(void)
+{
+    ASSERT(m1(MT_RULE_WILDCARD, "@mtc:AB*.ExAmPle", "ab.EXAMPLE"));
+    ASSERT(m1(MT_RULE_WILDCARD, "@mtc:AB*.ExAmPle", "Ab.c.d.example"));
+    ASSERT_FALSE(m1(MT_RULE_WILDCARD, "@mtc:AB*.ExAmPle", "abXexample"));
+    ASSERT_FALSE(m1(MT_RULE_WILDCARD, "@mtc:ab*bc", "abc"));
+    ASSERT(m1(MT_RULE_WILDCARD, "@mtc:AB\\*cd", "ab*CD"));
+    ASSERT_FALSE(m1(MT_RULE_WILDCARD, "@mtc:AB\\*cd", "abXYZcd"));
+    ASSERT(m1(MT_RULE_WILDCARD, "AB\\*cd", "AB\\xyzcd"));
+    ASSERT_FALSE(m1(MT_RULE_WILDCARD, "AB\\*cd", "ab\\xyzcd"));
+    PASS();
+}
+
+TEST keyword_boundaries_and_case_are_local_to_one_lookup(void)
+{
+    mt_matcher_t *m = mt_matcher_new();
+    ASSERT(m != NULL);
+    ASSERT_EQ(MT_OK, mt_matcher_add(m, MT_RULE_WILDCARD, "@mtc:*missing*"));
+    ASSERT_EQ(MT_OK, mt_matcher_add(m, MT_RULE_WILDCARD, "*Manual*"));
+    ASSERT_EQ(MT_OK, mt_matcher_add(m, MT_RULE_WILDCARD, "@mtc:*AaB.*"));
+    ASSERT(mt_matcher_match(m, "aaab.Example"));
+    ASSERT_FALSE(mt_matcher_match(m, "AAABXexample"));
+    ASSERT(mt_matcher_match(m, "prefix.Manual.test"));
+    ASSERT_FALSE(mt_matcher_match(m, "prefix.manual.test"));
+    ASSERT(mt_matcher_match(m, "AAB."));
+    ASSERT_FALSE(mt_matcher_match(m, "aab"));
+    ASSERT_FALSE(mt_matcher_match(m, ""));
+
+    /* Escaping can expand the presentation form beyond a wire name.
+     * Exercise both paths with a match at the very end of the name. */
+    char name[1025];
+    const size_t lengths[] = {255, 256, 257, 1024};
+    for (size_t i = 0; i < sizeof(lengths) / sizeof(lengths[0]); i++) {
+        size_t n = lengths[i];
+        memset(name, 'z', n);
+        memcpy(name + n - 4, "aAB.", 5);
+        ASSERT(mt_matcher_match(m, name));
+        ASSERT(m1(MT_RULE_WILDCARD, "@mtc:*AaB.*", name));
+        name[n - 1] = 'X';
+        ASSERT_FALSE(mt_matcher_match(m, name));
+    }
+    mt_matcher_free(m);
+
+    ASSERT(m1(MT_RULE_WILDCARD, "@mtc:*a\\*B*", "X.A*b.y"));
+    ASSERT_FALSE(m1(MT_RULE_WILDCARD, "@mtc:*a\\*B*", "X.AZZb.y"));
+    ASSERT(m1(MT_RULE_WILDCARD, "@mtc:*a?b*", "xa.b"));
+    ASSERT_FALSE(m1(MT_RULE_WILDCARD, "@mtc:*a?b*", "xab"));
+    ASSERT(m1(MT_RULE_WILDCARD, "*a\\b*", "aa\\bc"));
+    ASSERT_FALSE(m1(MT_RULE_WILDCARD, "*a\\b*", "AA\\BC"));
     PASS();
 }
 
@@ -239,6 +305,31 @@ TEST group_index_matches_like_rules(void)
     PASS();
 }
 
+TEST regex_workspace_preserves_captures_between_different_rules(void)
+{
+    mt_matcher_t *m = mt_matcher_new();
+    ASSERT(m);
+    const char *patterns[] = {
+        "^first$", "^([a-z]+)\\.\\1$", "[", "^(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)\\10$",
+        "^(?<part>foo|bar)-\\k<part>\\.test$", "^(?=([a-z]+)\\.)\\1\\.end$",
+    };
+    for (size_t i = 0; i < sizeof(patterns) / sizeof(patterns[0]); i++) {
+        ASSERT_EQ(MT_OK, mt_matcher_add(m, MT_RULE_REGEX, patterns[i]));
+    }
+    for (int i = 0; i < 4; i++) {
+        ASSERT(mt_matcher_match(m, "first"));
+        ASSERT(mt_matcher_match(m, "dns.DNS"));
+        ASSERT(mt_matcher_match(m, "abcdefghijj"));
+        ASSERT_FALSE(mt_matcher_match(m, "abcdefghiji"));
+        ASSERT(mt_matcher_match(m, "foo-FOO.test"));
+        ASSERT_FALSE(mt_matcher_match(m, "foo-bar.test"));
+        ASSERT(mt_matcher_match(m, "dns.end"));
+        ASSERT_FALSE(mt_matcher_match(m, "dns.example"));
+    }
+    mt_matcher_free(m);
+    PASS();
+}
+
 GREATEST_MAIN_DEFS();
 
 int main(int argc, char **argv)
@@ -249,7 +340,10 @@ int main(int argc, char **argv)
     RUN_TEST(wildcard_go_corpus);
     RUN_TEST(wildcard_literal_dots_and_exact_questions);
     RUN_TEST(wildcard_exhaustive_short_patterns);
+    RUN_TEST(wildcard_imported_literals);
+    RUN_TEST(keyword_boundaries_and_case_are_local_to_one_lookup);
     RUN_TEST(regex_pcre2);
+    RUN_TEST(regex_workspace_preserves_captures_between_different_rules);
     RUN_TEST(invalid_regex_never_matches);
     RUN_TEST(subnet_types_never_match);
     RUN_TEST(group_index_matches_like_rules);

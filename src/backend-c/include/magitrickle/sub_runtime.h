@@ -18,6 +18,11 @@
 
 #include "magitrickle/models.h"
 
+/* Shared projection for netfilter groups and independent DNS snapshots.
+ * The name is owned by the caller, including the fallback for unnamed lists. */
+bool mt_sub_runtime_enabled(const mt_subscription_t *sub);
+char *mt_sub_runtime_name(const mt_subscription_t *sub);
+
 /* Builds a new mt_group_t (caller owns, mt_group_free) from `sub`:
  * id/name/interface copied; enable = sub->enable && sub->iface is
  * non-empty (matches Go's `enable := sub.Enable; if sub.Interface == ""

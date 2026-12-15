@@ -6,6 +6,7 @@
 #include "fake_ipset_nl.h"
 #include "magitrickle/app.h"
 #include "magitrickle/subparse.h"
+#include "magitrickle/sub_runtime.h"
 #include <errno.h>
 #include <pthread.h>
 #include <stdlib.h>
@@ -21,11 +22,18 @@ static void observed_publish(mt_dns_pipeline_t *pipeline, mt_ruleset_snapshot_t 
     published_snapshots++;
     mt_dns_pipeline_set_snapshot(pipeline, snapshot);
 }
+static unsigned runtime_builds;
+static mt_group_t *observed_runtime_build(const mt_subscription_t *sub) {
+    runtime_builds++;
+    return mt_sub_runtime_group(sub);
+}
+#define mt_sub_runtime_group observed_runtime_build
 #define mt_ruleset_snapshot_build observed_snapshot_build
 #define mt_dns_pipeline_set_snapshot observed_publish
 #include "../../src/api/app.c"
 #undef mt_dns_pipeline_set_snapshot
 #undef mt_ruleset_snapshot_build
+#undef mt_sub_runtime_group
 
 typedef struct fixture {
     mt_config_t cfg;
@@ -72,7 +80,7 @@ static mt_fake_ipset_nl_t *attach_set(mt_ruleset_t *rs, const char *name, mt_cac
     return f;
 }
 
-static bool fixture_init(fixture_t *f) {
+static bool fixture_init_extra(fixture_t *f, mt_subscription_t *extra) {
     memset(f, 0, sizeof(*f));
     if (mt_config_init_defaults(&f->cfg) != MT_OK) { return false; }
     mt_group_t *g = group_model(1);
@@ -80,6 +88,7 @@ static bool fixture_init(fixture_t *f) {
     if (!g || !s || !other) { return false; }
     if (mt_config_add_group(&f->cfg, g) != MT_OK || mt_config_add_subscription(&f->cfg, s) != MT_OK ||
         mt_config_add_subscription(&f->cfg, other) != MT_OK) { return false; }
+    if (extra && mt_config_add_subscription(&f->cfg, extra) != MT_OK) { return false; }
     f->cache = mt_cache_create(0); if (!f->cache) { return false; }
     mt_app_deps_t deps = {.cfg = &f->cfg, .cache = f->cache};
     f->app = mt_app_create(&deps); if (!f->app) { return false; }
@@ -89,6 +98,8 @@ static bool fixture_init(fixture_t *f) {
     mt_app_set_running(f->app, true);
     return f->group && f->sub && f->unchanged;
 }
+static bool fixture_init(fixture_t *f) { return fixture_init_extra(f, NULL); }
+
 static void fixture_clear(fixture_t *f) {
     mt_app_destroy(f->app); mt_cache_destroy(f->cache); mt_config_clear(&f->cfg);
 }
@@ -136,6 +147,8 @@ TEST fetched_subscription_changes_only_its_contents_and_keeps_unrelated_set(void
     fixture_t f; ASSERT(fixture_init(&f));
     mt_ruleset_t *old = mt_app_subscription_ruleset_at(f.app, 0);
     mt_ruleset_t *other = mt_app_subscription_ruleset_at(f.app, 1);
+    const mt_group_t *other_model = mt_ruleset_group(other);
+    runtime_builds = 0;
     size_t before, unchanged_before; (void)mt_fake_ipset_nl_calls(f.sub, &before);
     (void)mt_fake_ipset_nl_calls(f.unchanged, &unchanged_before);
     mt_sub_rule_t **fresh; size_t n;
@@ -145,6 +158,8 @@ TEST fetched_subscription_changes_only_its_contents_and_keeps_unrelated_set(void
                                               f.cfg.subscriptions[0]->url, fresh, n, &changed));
     ASSERT(changed); ASSERT(old == mt_app_subscription_ruleset_at(f.app, 0));
     ASSERT(other == mt_app_subscription_ruleset_at(f.app, 1));
+    ASSERT(other_model == mt_ruleset_group(other));
+    ASSERT_EQ(1u, runtime_builds);
     CHECK_CALL(expect_address(old, 2)); CHECK_CALL(no_live_teardown(f.sub, before, "sub"));
     size_t after; (void)mt_fake_ipset_nl_calls(f.unchanged, &after); ASSERT_EQ(unchanged_before, after);
     ASSERT_EQ(2000u, f.cfg.subscriptions[0]->last_update);
@@ -165,6 +180,36 @@ TEST failed_subscription_fill_preserves_live_model_and_old_rules(void) {
     ASSERT(old_rules == f.cfg.subscriptions[0]->rules); ASSERT(model == mt_ruleset_group(rs));
     ASSERT_EQ(0u, f.cfg.subscriptions[0]->last_update); CHECK_CALL(expect_address(rs, 1));
     ASSERT_EQ(2u, mt_fake_ipset_nl_set_count(f.sub));
+    fixture_clear(&f); PASS();
+}
+
+TEST batch_retry_preserves_the_unchanged_middle_subscription(void) {
+    fixture_t f;
+    mt_subscription_t *extra = subscription_model("99aaccee", 5); ASSERT(extra);
+    ASSERT(fixture_init_extra(&f, extra));
+    mt_ruleset_t *first = mt_app_subscription_ruleset_at(f.app, 0);
+    mt_ruleset_t *middle = mt_app_subscription_ruleset_at(f.app, 1);
+    mt_ruleset_t *last = mt_app_subscription_ruleset_at(f.app, 2);
+    mt_fake_ipset_nl_t *third = attach_set(last, "third", f.cache); ASSERT(third);
+    const mt_group_t *unchanged = mt_ruleset_group(middle);
+    size_t before, after;
+    (void)mt_fake_ipset_nl_calls(f.unchanged, &before);
+    /* Stage two edits as a batch. Force rollback after the first swap. */
+    mt_subscription_free(f.cfg.subscriptions[0]);
+    mt_subscription_free(f.cfg.subscriptions[2]);
+    f.cfg.subscriptions[0] = subscription_model("11223344", 2);
+    f.cfg.subscriptions[2] = subscription_model("99aaccee", 6);
+    ASSERT(f.cfg.subscriptions[0] && f.cfg.subscriptions[2]);
+    mt_fake_ipset_nl_fail_after(third, FAKE_IPSET_CALL_ADD, 1, MT_ERR_IO);
+    ASSERT_EQ(MT_ERR_IO, rebuild_subscription_rulesets(f.app, NULL));
+    CHECK_CALL(expect_address(first, 1));
+    CHECK_CALL(expect_address(last, 5));
+    ASSERT_EQ(MT_OK, rebuild_subscription_rulesets(f.app, NULL));
+    CHECK_CALL(expect_address(first, 2));
+    CHECK_CALL(expect_address(last, 6));
+    ASSERT(unchanged == mt_ruleset_group(middle));
+    (void)mt_fake_ipset_nl_calls(f.unchanged, &after); ASSERT_EQ(before, after);
+    CHECK_CALL(expect_address(middle, 9));
     fixture_clear(&f); PASS();
 }
 
@@ -251,5 +296,6 @@ int main(int argc, char **argv) {
     RUN_TEST(failed_group_fill_keeps_old_model_and_sets);
     RUN_TEST(fetched_subscription_changes_only_its_contents_and_keeps_unrelated_set);
     RUN_TEST(failed_subscription_fill_preserves_live_model_and_old_rules);
+    RUN_TEST(batch_retry_preserves_the_unchanged_middle_subscription);
     GREATEST_MAIN_END();
 }

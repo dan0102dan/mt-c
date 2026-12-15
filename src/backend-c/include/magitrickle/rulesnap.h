@@ -19,9 +19,8 @@
  * the ipset call multiple times for one CNAME event when several rules in
  * a group match; this collapses it to once).
  *
- * Subscription-derived entries participate too (Phase 7): one synthesized
- * mt_group_t per enabled subscription (mt_sub_runtime_group), matched
- * exactly like a real config group; see snapshot.c.
+ * An enabled subscription with an interface contributes one independent
+ * matcher with the same runtime name and pattern projection as netfilter.
  *
  * Concurrency: single-threaded today (everything runs on the loop thread,
  * decisions.md D-17), so "atomic swap" here is just a pointer store from

@@ -4,9 +4,28 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "magitrickle/id.h"
 #include "magitrickle/subparse.h"
+
+bool mt_sub_runtime_enabled(const mt_subscription_t *sub)
+{
+    return sub->enable && sub->iface && sub->iface[0] != '\0';
+}
+
+char *mt_sub_runtime_name(const mt_subscription_t *sub)
+{
+    const char *name = sub->name;
+    char fallback[16 + MT_ID_STR_LEN];
+    if (!name || name[0] == '\0') {
+        char id_buf[MT_ID_STR_LEN];
+        mt_id_format(sub->id, id_buf);
+        snprintf(fallback, sizeof(fallback), "subscription:%s", id_buf);
+        name = fallback;
+    }
+    return strdup(name);
+}
 
 mt_group_t *mt_sub_runtime_group(const mt_subscription_t *sub) {
     mt_group_t *g = mt_group_new();
@@ -16,27 +35,13 @@ mt_group_t *mt_sub_runtime_group(const mt_subscription_t *sub) {
     g->priority = sub->priority;
     g->from_subscription = true;
 
-    const char *name = sub->name;
-    char fallback[16 + MT_ID_STR_LEN];
-    if (!name || name[0] == '\0') {
-        char id_buf[MT_ID_STR_LEN];
-        mt_id_format(sub->id, id_buf);
-        snprintf(fallback, sizeof(fallback), "subscription:%s", id_buf);
-        name = fallback;
-    }
-    if (mt_strset(&g->name, name) != MT_OK) {
+    g->name = mt_sub_runtime_name(sub);
+    if (!g->name || mt_strset(&g->iface, sub->iface) != MT_OK ||
+        mt_strset(&g->profile, sub->profile) != MT_OK) {
         mt_group_free(g);
         return NULL;
     }
-    if (mt_strset(&g->iface, sub->iface) != MT_OK) {
-        mt_group_free(g);
-        return NULL;
-    }
-    if (mt_strset(&g->profile, sub->profile) != MT_OK) {
-        mt_group_free(g);
-        return NULL;
-    }
-    g->enable = sub->enable && sub->iface != NULL && sub->iface[0] != '\0';
+    g->enable = mt_sub_runtime_enabled(sub);
 
     for (size_t i = 0; i < sub->n_rules; i++) {
         const mt_sub_rule_t *sr = sub->rules[i];

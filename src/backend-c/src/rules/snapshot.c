@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "magitrickle/sub_runtime.h"
+#include "magitrickle/subparse.h"
 
 static void group_snapshot_free(mt_group_snapshot_t *g)
 {
@@ -15,33 +16,19 @@ static void group_snapshot_free(mt_group_snapshot_t *g)
     free(g);
 }
 
-static mt_err_t append_snapshot_entry(mt_ruleset_snapshot_t *snap, mt_id_t id,
-                                      const char *name, mt_rule_t **rules,
-                                      size_t n_rules)
+/* The snapshot owns the entry immediately so that all partial builds use
+ * the same cleanup path. Take ownership of name even on failure. */
+static mt_matcher_t *append_snapshot_entry(mt_ruleset_snapshot_t *snap, mt_id_t id,
+                                            char *name)
 {
+    if (!name) { return NULL; }
     mt_group_snapshot_t *gs = calloc(1, sizeof(*gs));
-    if (gs == NULL) {
-        return MT_ERR_NOMEM;
-    }
+    if (!gs) { free(name); return NULL; }
     gs->id = id;
-    gs->name = strdup(name != NULL ? name : "");
+    gs->name = name;
     gs->matcher = mt_matcher_new();
-    if (gs->name == NULL || gs->matcher == NULL) {
-        group_snapshot_free(gs);
-        return MT_ERR_NOMEM;
-    }
-    for (size_t j = 0; j < n_rules; j++) {
-        const mt_rule_t *r = rules[j];
-        if (!r->enable) {
-            continue;
-        }
-        if (mt_matcher_add(gs->matcher, r->type, r->rule) != MT_OK) {
-            group_snapshot_free(gs);
-            return MT_ERR_NOMEM;
-        }
-    }
     snap->groups[snap->n_groups++] = gs;
-    return MT_OK;
+    return gs->matcher;
 }
 
 mt_ruleset_snapshot_t *mt_ruleset_snapshot_build(const mt_config_t *cfg)
@@ -50,6 +37,7 @@ mt_ruleset_snapshot_t *mt_ruleset_snapshot_build(const mt_config_t *cfg)
     if (snap == NULL) {
         return NULL;
     }
+    if (cfg->n_groups > SIZE_MAX - cfg->n_subscriptions) { goto fail; }
     size_t cap = cfg->n_groups + cfg->n_subscriptions;
     if (cap == 0) {
         return snap;
@@ -65,38 +53,44 @@ mt_ruleset_snapshot_t *mt_ruleset_snapshot_build(const mt_config_t *cfg)
         if (!g->enable) {
             continue; /* disabled groups can never emit an action */
         }
-        if (append_snapshot_entry(snap, g->id, g->name, g->rules, g->n_rules) !=
-            MT_OK) {
-            mt_ruleset_snapshot_free(snap);
-            return NULL;
+        mt_matcher_t *m = append_snapshot_entry(snap, g->id, strdup(g->name ? g->name : ""));
+        if (!m) { goto fail; }
+        for (size_t j = 0; j < g->n_rules; j++) {
+            const mt_rule_t *r = g->rules[j];
+            if (r->enable && mt_matcher_add(m, r->type, r->rule) != MT_OK) { goto fail; }
         }
     }
 
-    /* Subscription-derived entries: synthesize a runtime mt_group_t per
-     * subscription (mt_sub_runtime_group already applies the same
-     * enable-gating -- sub.Enable && interface non-empty -- as Go's
-     * subscriptionAsRuntimeRuleSet), feed it through the same
-     * append_snapshot_entry path as a real config group, then discard the
-     * synthesized shell -- only its id/name/matcher survive into the
-     * snapshot, exactly as for a real group. */
+    /* The matcher owns its pattern data. Borrow typed payloads directly
+     * while building it, without cloning an entire temporary group. Only
+     * wildcard inputs can require conversion to the imported dialect. */
     for (size_t i = 0; i < cfg->n_subscriptions; i++) {
-        mt_group_t *synth = mt_sub_runtime_group(cfg->subscriptions[i]);
-        if (synth == NULL) {
-            mt_ruleset_snapshot_free(snap);
-            return NULL;
-        }
-        mt_err_t err = MT_OK;
-        if (synth->enable) {
-            err = append_snapshot_entry(snap, synth->id, synth->name,
-                                        synth->rules, synth->n_rules);
-        }
-        mt_group_free(synth);
-        if (err != MT_OK) {
-            mt_ruleset_snapshot_free(snap);
-            return NULL;
+        const mt_subscription_t *sub = cfg->subscriptions[i];
+        if (!mt_sub_runtime_enabled(sub)) { continue; }
+        mt_matcher_t *m = append_snapshot_entry(snap, sub->id, mt_sub_runtime_name(sub));
+        if (!m) { goto fail; }
+        for (size_t j = 0; j < sub->n_rules; j++) {
+            const mt_sub_rule_t *r = sub->rules[j];
+            if (!r->enable) { continue; }
+            char *converted = NULL;
+            const char *pattern;
+            if (strcmp(r->type, MT_RULE_WILDCARD) == 0) {
+                converted = mt_sub_rule_runtime_pattern(r->rule, r->type);
+                pattern = converted;
+            } else {
+                pattern = mt_sub_rule_pattern(r->rule);
+            }
+            if (!pattern) { goto fail; }
+            mt_err_t err = mt_matcher_add(m, r->type, pattern);
+            free(converted);
+            if (err != MT_OK) { goto fail; }
         }
     }
     return snap;
+
+fail:
+    mt_ruleset_snapshot_free(snap);
+    return NULL;
 }
 
 void mt_ruleset_snapshot_free(mt_ruleset_snapshot_t *snap)

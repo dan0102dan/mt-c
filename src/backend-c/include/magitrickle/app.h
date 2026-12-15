@@ -63,6 +63,9 @@ typedef struct mt_app_deps {
     mt_rtnl_t *rtnl;
     mt_dns_pipeline_t *pipeline;
     uint32_t start_idx;
+    /* daemon_start already installed the snapshot for this configuration
+     * before touching the kernel. Other callers can leave this false. */
+    bool pipeline_prepared;
 } mt_app_deps_t;
 
 /* Rebuilds and republishes the DNS-matching snapshot (mt_ruleset_snapshot_build

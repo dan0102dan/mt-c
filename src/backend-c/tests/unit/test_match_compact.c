@@ -326,10 +326,10 @@ static void failure_sweep(void)
 
 static void checked_arithmetic(void)
 {
-    CHECK(ns_capacity(0, 1, UINT32_MAX, 4) == 4);
-    CHECK(ns_capacity(16, 17, 31, 4) == 31);
-    CHECK(ns_capacity(16, 32, 31, 4) == 0);
-    CHECK(ns_capacity(SIZE_MAX / 2 + 1, SIZE_MAX, SIZE_MAX, 4) == SIZE_MAX);
+    CHECK(checked_capacity(0, 1, UINT32_MAX, 4) == 4);
+    CHECK(checked_capacity(16, 17, 31, 4) == 31);
+    CHECK(checked_capacity(16, 32, 31, 4) == 0);
+    CHECK(checked_capacity(SIZE_MAX / 2 + 1, SIZE_MAX, SIZE_MAX, 4) == SIZE_MAX);
     ns_trie_t current = {.n_nodes = UINT32_MAX};
     uint32_t id = 0;
     CHECK(ns_child(&current, 0, "x", 1, &id) == MT_ERR_NOMEM);
@@ -368,6 +368,44 @@ static void mixed_rules_keep_their_semantics(void)
     CHECK(live_blocks == 0 && live_bytes == 0);
 }
 
+static void scan_growth_and_retry(void)
+{
+    /* Move every vector growth and fail each vector or wildcard allocation
+     * in turn. PCRE2 owns the compiled patterns and its shared workspace. */
+    size_t calls = 0;
+    for (size_t fail = 0; fail == 0 || fail <= calls; fail++) {
+        mt_matcher_t *m = compact_matcher_new();
+        CHECK(m != NULL);
+        allocation_calls = 0;
+        fail_at = fail;
+        for (size_t i = 0; i < 33; i++) {
+            char pattern[64], name[64];
+            bool regex = i % 2 == 0;
+            const char *type = regex ? MT_RULE_REGEX : MT_RULE_WILDCARD;
+            snprintf(pattern, sizeof(pattern), regex ? "^host%zu[.]test$" : "@mtc:host%zu.test", i);
+            snprintf(name, sizeof(name), "HOST%zu.test", i);
+            mt_err_t err = compact_matcher_add(m, type, pattern);
+            if (err != MT_OK) {
+                CHECK(err == MT_ERR_NOMEM && fail_at && allocation_calls == fail_at);
+                CHECK(!compact_matcher_match(m, name));
+                fail_at = 0;
+                CHECK(compact_matcher_add(m, type, pattern) == MT_OK);
+            }
+            CHECK(compact_matcher_match(m, name));
+        }
+        if (fail == 0) { calls = allocation_calls; }
+        CHECK(fail_at == 0);
+        for (size_t i = 0; i < 33; i++) {
+            char name[64];
+            snprintf(name, sizeof(name), "host%zu.test", i);
+            CHECK(compact_matcher_match(m, name));
+        }
+        CHECK(!compact_matcher_match(m, "host33.test"));
+        compact_matcher_free(m);
+        CHECK(live_blocks == 0 && live_bytes == 0);
+    }
+}
+
 static void compact_storage_bound(void)
 {
     ns_trie_t current = {0};
@@ -395,7 +433,8 @@ int main(void)
     failure_sweep();
     checked_arithmetic();
     mixed_rules_keep_their_semantics();
+    scan_growth_and_retry();
     compact_storage_bound();
-    printf("PASS: 9 compact matcher test groups, %zu checks\n", checks);
+    printf("PASS: 10 compact matcher test groups, %zu checks\n", checks);
     return 0;
 }

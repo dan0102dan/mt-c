@@ -22,6 +22,7 @@ int mt_settings_test_main(int argc, char **argv);
 #include "../../src/main/main.c"
 #undef main
 
+static atomic_int snapshot_builds;
 static atomic_int fail_rename, fail_rtnl, fail_iptables, fail_iptables_save, fail_snapshot, starts;
 static atomic_int fail_queue_start, fail_queue_policy, queue_created, queue_started, queue_stopped, queue_destroyed;
 static atomic_int queue_stop_with_rules, queue_destroy_running;
@@ -218,6 +219,7 @@ mt_ruleset_snapshot_t *__real_mt_ruleset_snapshot_build(const mt_config_t *);
 mt_ruleset_snapshot_t *__wrap_mt_ruleset_snapshot_build(const mt_config_t *);
 mt_ruleset_snapshot_t *__wrap_mt_ruleset_snapshot_build(const mt_config_t *cfg)
 {
+    atomic_fetch_add(&snapshot_builds, 1);
     return atomic_exchange(&fail_snapshot, 0) ? NULL : __real_mt_ruleset_snapshot_build(cfg);
 }
 mt_ipset_nl_t *__wrap_mt_ipset_nl_real_new(void);
@@ -518,9 +520,15 @@ static harness_t *harness_start_config(uint16_t upstream, bool enabled_group, bo
     if (mt_config_save_file(&h->config, MT_CONFIG_VERSION, h->path) != MT_OK) { goto fail; }
     h->settings = mt_settings_create(&h->config); h->cache = mt_cache_create(0);
     if (!h->settings || !h->cache) { goto fail; }
+    atomic_store(&snapshot_builds, 0);
     mt_err_t start = daemon_start_initial(&h->daemon, &h->config, h->path, h->settings, h->cache);
     if (start != MT_OK) {
         fprintf(stderr, "settings harness startup: %s: %s\n", h->daemon.failure_stage, mt_err_str(start));
+        goto fail;
+    }
+    int builds = atomic_load(&snapshot_builds);
+    if (builds != 1) {
+        fprintf(stderr, "expected one snapshot build at startup, got %d\n", builds);
         goto fail;
     }
     register_diagnostic(h);
