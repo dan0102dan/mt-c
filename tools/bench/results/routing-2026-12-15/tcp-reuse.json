@@ -1,0 +1,73 @@
+{
+  "scope": "Loopback TCP lifecycle checks. Per client send one framed IN question (rotate A, AAAA, CNAME, vary the name and ID), compare the echoed QR response and require EOF. Fragment the two-byte prefix of every 31st response. The local upstream closes after the indicated number of answers with the given delay. Count the requests actually read by that stub. All clients have one outstanding question. The fixture allows 10 idle upstream sockets. Check /proc/PID/fd 50 ms after the last client and terminate with SIGTERM. No throughput measurements.",
+  "builds": {
+    "new-proxy": {
+      "sha256": "02838ad15d3b55901655bd1d2e7b46982dbbf34edfa6c929e6b80f406c44a93e",
+      "answers": 28000,
+      "runs": [
+        {"listen": "127.0.0.1", "upstream": "127.0.0.1", "clients": 1, "upstream_limit": 128, "delay_us": 0, "answers": 1000, "upstream_requests": 1000, "connections": 8, "idle": 1},
+        {"listen": "127.0.0.1", "upstream": "127.0.0.1", "clients": 1, "upstream_limit": 1, "delay_us": 0, "answers": 1000, "upstream_requests": 1000, "connections": 1000, "idle": 0},
+        {"listen": "127.0.0.1", "upstream": "127.0.0.1", "clients": 1, "upstream_limit": 1, "delay_us": 500, "answers": 1000, "upstream_requests": 1000, "connections": 1000, "idle": 0},
+        {"listen": "127.0.0.1", "upstream": "127.0.0.1", "clients": 16, "upstream_limit": 1, "delay_us": 100, "answers": 1000, "upstream_requests": 1000, "connections": 1000, "idle": 0},
+        {"listen": "127.0.0.1", "upstream": "127.0.0.1", "clients": 16, "upstream_limit": 2, "delay_us": 0, "answers": 1000, "upstream_requests": 1000, "connections": 508, "idle": 4},
+        {"listen": "127.0.0.1", "upstream": "127.0.0.1", "clients": 16, "upstream_limit": 7, "delay_us": 500, "answers": 1000, "upstream_requests": 1000, "connections": 163, "idle": 8},
+        {"listen": "127.0.0.1", "upstream": "127.0.0.1", "clients": 16, "upstream_limit": 128, "delay_us": 0, "answers": 1000, "upstream_requests": 1000, "connections": 45, "idle": 10},
+        {"listen": "::1", "upstream": "::1", "clients": 1, "upstream_limit": 128, "delay_us": 0, "answers": 1000, "upstream_requests": 1000, "connections": 8, "idle": 1},
+        {"listen": "::1", "upstream": "::1", "clients": 1, "upstream_limit": 1, "delay_us": 0, "answers": 1000, "upstream_requests": 1000, "connections": 1000, "idle": 0},
+        {"listen": "::1", "upstream": "::1", "clients": 1, "upstream_limit": 1, "delay_us": 500, "answers": 1000, "upstream_requests": 1000, "connections": 1000, "idle": 0},
+        {"listen": "::1", "upstream": "::1", "clients": 16, "upstream_limit": 1, "delay_us": 100, "answers": 1000, "upstream_requests": 1000, "connections": 1000, "idle": 0},
+        {"listen": "::1", "upstream": "::1", "clients": 16, "upstream_limit": 2, "delay_us": 0, "answers": 1000, "upstream_requests": 1000, "connections": 508, "idle": 1},
+        {"listen": "::1", "upstream": "::1", "clients": 16, "upstream_limit": 7, "delay_us": 500, "answers": 1000, "upstream_requests": 1000, "connections": 181, "idle": 8},
+        {"listen": "::1", "upstream": "::1", "clients": 16, "upstream_limit": 128, "delay_us": 0, "answers": 1000, "upstream_requests": 1000, "connections": 100, "idle": 10},
+        {"listen": "127.0.0.1", "upstream": "::1", "clients": 1, "upstream_limit": 128, "delay_us": 0, "answers": 1000, "upstream_requests": 1000, "connections": 8, "idle": 1},
+        {"listen": "127.0.0.1", "upstream": "::1", "clients": 1, "upstream_limit": 1, "delay_us": 0, "answers": 1000, "upstream_requests": 1000, "connections": 1000, "idle": 0},
+        {"listen": "127.0.0.1", "upstream": "::1", "clients": 1, "upstream_limit": 1, "delay_us": 500, "answers": 1000, "upstream_requests": 1000, "connections": 1000, "idle": 0},
+        {"listen": "127.0.0.1", "upstream": "::1", "clients": 16, "upstream_limit": 1, "delay_us": 100, "answers": 1000, "upstream_requests": 1000, "connections": 1000, "idle": 0},
+        {"listen": "127.0.0.1", "upstream": "::1", "clients": 16, "upstream_limit": 2, "delay_us": 0, "answers": 1000, "upstream_requests": 1000, "connections": 510, "idle": 0},
+        {"listen": "127.0.0.1", "upstream": "::1", "clients": 16, "upstream_limit": 7, "delay_us": 500, "answers": 1000, "upstream_requests": 1000, "connections": 178, "idle": 7},
+        {"listen": "127.0.0.1", "upstream": "::1", "clients": 16, "upstream_limit": 128, "delay_us": 0, "answers": 1000, "upstream_requests": 1000, "connections": 110, "idle": 10},
+        {"listen": "::1", "upstream": "127.0.0.1", "clients": 1, "upstream_limit": 128, "delay_us": 0, "answers": 1000, "upstream_requests": 1000, "connections": 8, "idle": 1},
+        {"listen": "::1", "upstream": "127.0.0.1", "clients": 1, "upstream_limit": 1, "delay_us": 0, "answers": 1000, "upstream_requests": 1000, "connections": 1000, "idle": 0},
+        {"listen": "::1", "upstream": "127.0.0.1", "clients": 1, "upstream_limit": 1, "delay_us": 500, "answers": 1000, "upstream_requests": 1000, "connections": 1000, "idle": 0},
+        {"listen": "::1", "upstream": "127.0.0.1", "clients": 16, "upstream_limit": 1, "delay_us": 100, "answers": 1000, "upstream_requests": 1000, "connections": 1000, "idle": 0},
+        {"listen": "::1", "upstream": "127.0.0.1", "clients": 16, "upstream_limit": 2, "delay_us": 0, "answers": 1000, "upstream_requests": 1000, "connections": 508, "idle": 2},
+        {"listen": "::1", "upstream": "127.0.0.1", "clients": 16, "upstream_limit": 7, "delay_us": 500, "answers": 1000, "upstream_requests": 1000, "connections": 212, "idle": 10},
+        {"listen": "::1", "upstream": "127.0.0.1", "clients": 16, "upstream_limit": 128, "delay_us": 0, "answers": 1000, "upstream_requests": 1000, "connections": 80, "idle": 10}
+      ]
+    },
+    "sanitized-proxy": {
+      "sha256": "2bf5345b8fc84cb5e157381c02ce785272a117e3d939f5ac10048b690a28830a",
+      "answers": 28000,
+      "runs": [
+        {"listen": "127.0.0.1", "upstream": "127.0.0.1", "clients": 1, "upstream_limit": 128, "delay_us": 0, "answers": 1000, "upstream_requests": 1000, "connections": 8, "idle": 1},
+        {"listen": "127.0.0.1", "upstream": "127.0.0.1", "clients": 1, "upstream_limit": 1, "delay_us": 0, "answers": 1000, "upstream_requests": 1000, "connections": 1000, "idle": 0},
+        {"listen": "127.0.0.1", "upstream": "127.0.0.1", "clients": 1, "upstream_limit": 1, "delay_us": 500, "answers": 1000, "upstream_requests": 1000, "connections": 1000, "idle": 0},
+        {"listen": "127.0.0.1", "upstream": "127.0.0.1", "clients": 16, "upstream_limit": 1, "delay_us": 100, "answers": 1000, "upstream_requests": 1000, "connections": 1000, "idle": 0},
+        {"listen": "127.0.0.1", "upstream": "127.0.0.1", "clients": 16, "upstream_limit": 2, "delay_us": 0, "answers": 1000, "upstream_requests": 1000, "connections": 507, "idle": 1},
+        {"listen": "127.0.0.1", "upstream": "127.0.0.1", "clients": 16, "upstream_limit": 7, "delay_us": 500, "answers": 1000, "upstream_requests": 1000, "connections": 160, "idle": 6},
+        {"listen": "127.0.0.1", "upstream": "127.0.0.1", "clients": 16, "upstream_limit": 128, "delay_us": 0, "answers": 1000, "upstream_requests": 1000, "connections": 23, "idle": 10},
+        {"listen": "::1", "upstream": "::1", "clients": 1, "upstream_limit": 128, "delay_us": 0, "answers": 1000, "upstream_requests": 1000, "connections": 8, "idle": 1},
+        {"listen": "::1", "upstream": "::1", "clients": 1, "upstream_limit": 1, "delay_us": 0, "answers": 1000, "upstream_requests": 1000, "connections": 1000, "idle": 0},
+        {"listen": "::1", "upstream": "::1", "clients": 1, "upstream_limit": 1, "delay_us": 500, "answers": 1000, "upstream_requests": 1000, "connections": 1000, "idle": 0},
+        {"listen": "::1", "upstream": "::1", "clients": 16, "upstream_limit": 1, "delay_us": 100, "answers": 1000, "upstream_requests": 1000, "connections": 1000, "idle": 0},
+        {"listen": "::1", "upstream": "::1", "clients": 16, "upstream_limit": 2, "delay_us": 0, "answers": 1000, "upstream_requests": 1000, "connections": 520, "idle": 0},
+        {"listen": "::1", "upstream": "::1", "clients": 16, "upstream_limit": 7, "delay_us": 500, "answers": 1000, "upstream_requests": 1000, "connections": 210, "idle": 9},
+        {"listen": "::1", "upstream": "::1", "clients": 16, "upstream_limit": 128, "delay_us": 0, "answers": 1000, "upstream_requests": 1000, "connections": 24, "idle": 10},
+        {"listen": "127.0.0.1", "upstream": "::1", "clients": 1, "upstream_limit": 128, "delay_us": 0, "answers": 1000, "upstream_requests": 1000, "connections": 8, "idle": 1},
+        {"listen": "127.0.0.1", "upstream": "::1", "clients": 1, "upstream_limit": 1, "delay_us": 0, "answers": 1000, "upstream_requests": 1000, "connections": 1000, "idle": 0},
+        {"listen": "127.0.0.1", "upstream": "::1", "clients": 1, "upstream_limit": 1, "delay_us": 500, "answers": 1000, "upstream_requests": 1000, "connections": 1000, "idle": 0},
+        {"listen": "127.0.0.1", "upstream": "::1", "clients": 16, "upstream_limit": 1, "delay_us": 100, "answers": 1000, "upstream_requests": 1000, "connections": 1000, "idle": 0},
+        {"listen": "127.0.0.1", "upstream": "::1", "clients": 16, "upstream_limit": 2, "delay_us": 0, "answers": 1000, "upstream_requests": 1000, "connections": 512, "idle": 1},
+        {"listen": "127.0.0.1", "upstream": "::1", "clients": 16, "upstream_limit": 7, "delay_us": 500, "answers": 1000, "upstream_requests": 1000, "connections": 167, "idle": 7},
+        {"listen": "127.0.0.1", "upstream": "::1", "clients": 16, "upstream_limit": 128, "delay_us": 0, "answers": 1000, "upstream_requests": 1000, "connections": 28, "idle": 10},
+        {"listen": "::1", "upstream": "127.0.0.1", "clients": 1, "upstream_limit": 128, "delay_us": 0, "answers": 1000, "upstream_requests": 1000, "connections": 8, "idle": 1},
+        {"listen": "::1", "upstream": "127.0.0.1", "clients": 1, "upstream_limit": 1, "delay_us": 0, "answers": 1000, "upstream_requests": 1000, "connections": 1000, "idle": 0},
+        {"listen": "::1", "upstream": "127.0.0.1", "clients": 1, "upstream_limit": 1, "delay_us": 500, "answers": 1000, "upstream_requests": 1000, "connections": 1000, "idle": 0},
+        {"listen": "::1", "upstream": "127.0.0.1", "clients": 16, "upstream_limit": 1, "delay_us": 100, "answers": 1000, "upstream_requests": 1000, "connections": 1000, "idle": 0},
+        {"listen": "::1", "upstream": "127.0.0.1", "clients": 16, "upstream_limit": 2, "delay_us": 0, "answers": 1000, "upstream_requests": 1000, "connections": 508, "idle": 6},
+        {"listen": "::1", "upstream": "127.0.0.1", "clients": 16, "upstream_limit": 7, "delay_us": 500, "answers": 1000, "upstream_requests": 1000, "connections": 162, "idle": 3},
+        {"listen": "::1", "upstream": "127.0.0.1", "clients": 16, "upstream_limit": 128, "delay_us": 0, "answers": 1000, "upstream_requests": 1000, "connections": 44, "idle": 10}
+      ]
+    }
+  }
+}

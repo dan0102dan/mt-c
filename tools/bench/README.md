@@ -9,6 +9,46 @@ results: [router-raw](../../docs/c-rewrite/router-raw/2026-10-14/).
 Historical host methodology: `docs/c-rewrite/benchmark-methodology.md`.
 Frozen Go baseline: `docs/c-rewrite/baseline-raw/`.
 
+## Routing, cache and rule updates
+
+`python3 tools/bench/run_routing.py --smoke` checks both implementations
+against the same fixtures. For a paired run, select an available Linux CPU
+and a new output path, for example
+`python3 tools/bench/run_routing.py --cpu 2 --output /tmp/routing.json`.
+The driver builds the baseline from Git and the candidate from the working
+tree using GCC, PCRE2 and cJSON. It measures process CPU time, peak RSS,
+application allocations and requested bytes. The event loop tests use
+epoll and real kernel timers. An in-memory ipset transport exercises
+reconciliation without changing the host firewall.
+
+[cache_lifetime.c](cache_lifetime.c) measures bytes in allocations still
+owned by the DNS cache after insertion, partial expiry, full expiry and
+destruction. It excludes allocator overhead. The fixture runs two batches
+per workload and checks that each fully expired cache returns to its empty
+size. From the repository root, select a backend source tree and run
+
+```sh
+src=src/backend-c
+tmp=$(mktemp -d)
+gcc -std=c11 -D_POSIX_C_SOURCE=200809L -O2 -fno-builtin -I"$src/include" \
+    tools/bench/cache_lifetime.c "$src/src/dns_cache/cache.c" \
+    -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=strdup,--wrap=free \
+    -o "$tmp/cache-lifetime"
+"$tmp/cache-lifetime"
+```
+
+For separate allocation counts through the [DNS proxy](dns-comparison.md),
+pass `--count-allocations` to both the build and run commands of
+`run_dns_host_compare.py`. The counters cover the whole event loop,
+including probes and warmup. They exclude allocations inside shared
+libraries and count the full requested size of every `realloc`. Use
+uninstrumented binaries for throughput and latency comparisons.
+
+See the [measurements and workload definitions](results/routing-2026-12-15/README.md)
+for the baseline revision, loopback UDP/TCP comparison and limits of these
+measurements. The separate subscription fault test runs the full daemon
+and requires a disposable network and filesystem.
+
 ## Components
 
 - `dnsstub` — fixed-answer upstream DNS (UDP+TCP; `-cname N` adds a CNAME

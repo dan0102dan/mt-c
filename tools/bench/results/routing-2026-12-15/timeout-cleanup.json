@@ -1,0 +1,52 @@
+{
+  "scope": "Loopback proxy fixture, 100 concurrent slots and 1 s deadlines. Count /proc/PID/fd symlink targets while 96 exchanges are pending and after timeout. No timings. Each wave has 32 incomplete TCP length prefixes, 32 partial upstream TCP replies and 32 upstream UDP queries without a reply. Stop during the sixth wave.",
+  "baseline_commit": "591663f6b17bb603e89a4bdd14c4a04e3379c5ad",
+  "asan_options": "detect_leaks=1:halt_on_error=1:quarantine_size_mb=32",
+  "runs": {
+    "baseline": {
+      "sha256": "a9a7fbb5e434af8a54387739c94ba9d3cda274d1e36daf0267625dcdb828c30c",
+      "waves": [
+        {"active": {"sockets": 130, "timers": 96}, "action": "deadline expiry", "after": {"sockets": 2, "timers": 32}},
+        {"active": {"sockets": 130, "timers": 96}, "action": "deadline expiry", "after": {"sockets": 2, "timers": 32}},
+        {"active": {"sockets": 130, "timers": 96}, "action": "deadline expiry", "after": {"sockets": 2, "timers": 32}},
+        {"active": {"sockets": 130, "timers": 96}, "action": "deadline expiry", "after": {"sockets": 2, "timers": 32}},
+        {"active": {"sockets": 130, "timers": 96}, "action": "deadline expiry", "after": {"sockets": 2, "timers": 32}},
+        {"active": {"sockets": 130, "timers": 96}, "action": "SIGTERM with outstanding exchanges"}
+      ],
+      "idle": {"sockets": 2, "timers": 0},
+      "on_shutdown": {"responses": 0, "sink_calls": 0, "dropped": 0},
+      "exit_code": 0,
+      "stderr_bytes": 0
+    },
+    "candidate": {
+      "sha256": "02838ad15d3b55901655bd1d2e7b46982dbbf34edfa6c929e6b80f406c44a93e",
+      "waves": [
+        {"active": {"sockets": 130, "timers": 96}, "action": "deadline expiry", "after": {"sockets": 2, "timers": 32}},
+        {"active": {"sockets": 130, "timers": 96}, "action": "deadline expiry", "after": {"sockets": 2, "timers": 32}},
+        {"active": {"sockets": 130, "timers": 96}, "action": "deadline expiry", "after": {"sockets": 2, "timers": 32}},
+        {"active": {"sockets": 130, "timers": 96}, "action": "deadline expiry", "after": {"sockets": 2, "timers": 32}},
+        {"active": {"sockets": 130, "timers": 96}, "action": "deadline expiry", "after": {"sockets": 2, "timers": 32}},
+        {"active": {"sockets": 130, "timers": 96}, "action": "SIGTERM with outstanding exchanges"}
+      ],
+      "idle": {"sockets": 2, "timers": 0},
+      "on_shutdown": {"responses": 0, "sink_calls": 0, "dropped": 0},
+      "exit_code": 0,
+      "stderr_bytes": 0
+    },
+    "candidate_sanitized": {
+      "sha256": "2bf5345b8fc84cb5e157381c02ce785272a117e3d939f5ac10048b690a28830a",
+      "waves": [
+        {"active": {"sockets": 130, "timers": 96}, "action": "deadline expiry", "after": {"sockets": 2, "timers": 32}},
+        {"active": {"sockets": 130, "timers": 96}, "action": "deadline expiry", "after": {"sockets": 2, "timers": 32}},
+        {"active": {"sockets": 130, "timers": 96}, "action": "deadline expiry", "after": {"sockets": 2, "timers": 32}},
+        {"active": {"sockets": 130, "timers": 96}, "action": "deadline expiry", "after": {"sockets": 2, "timers": 32}},
+        {"active": {"sockets": 130, "timers": 96}, "action": "deadline expiry", "after": {"sockets": 2, "timers": 32}},
+        {"active": {"sockets": 130, "timers": 96}, "action": "SIGTERM with outstanding exchanges"}
+      ],
+      "idle": {"sockets": 2, "timers": 0},
+      "on_shutdown": {"responses": 0, "sink_calls": 0, "dropped": 0},
+      "exit_code": 0,
+      "stderr_bytes": 0
+    }
+  }
+}

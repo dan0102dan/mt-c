@@ -1,0 +1,96 @@
+{
+  "scope": "QEMU user mode, MIPS ELF32 big endian with dynamic target glibc. Run the same routing.c cases, one iteration in a fresh process twice per build. Calls and requested sizes must agree. Timing and RSS are deliberately omitted, as those would include emulation. libpcre2-8 and libcjson were linked as archives and their direct allocation calls are counted. Shared glibc internals are excluded. These figures are allocation traffic, not live or retained memory.",
+  "baseline_commit": "591663f6b17bb603e89a4bdd14c4a04e3379c5ad",
+  "harness_sha256": "7c7713be4494afcacd962e7763ddc66e9b08b793707165efcba14e8accfe7c94",
+  "allocation_header_sha256": "6d3b3b2424caf01b8a9534e55a1c30f780893fe690ca6e6705b921952da8b435",
+  "compiler": "mips-linux-gnu-gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04) 13.3.0",
+  "emulator": "qemu-mips version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.20)",
+  "binary_sha256": {
+    "baseline": "74450a184af88c2427699255f59a6c2e56878e1620a786e10ca1c54d525135ef",
+    "candidate": "a8c2eb73544620b9a6666371a4737805c4d5380e03487449f35e4e76378d4487"
+  },
+  "archives": {
+    "libpcre2-8.a": "2a548e7fb00e1a30a0d4509387cfcf8b0efcceac5072a14c3d82dafd5a107419",
+    "libcjson.a": "c3e29b57572869e47de77928cf9272160409e579d0acec28321b68a6e4165a01"
+  },
+  "repeats": 2,
+  "iterations": 1,
+  "cases": {
+    "watch1": {"baseline": {"allocations": 1, "requested_bytes": 36}, "candidate": {"allocations": 1, "requested_bytes": 28}},
+    "watch10": {"baseline": {"allocations": 1, "requested_bytes": 36}, "candidate": {"allocations": 1, "requested_bytes": 28}},
+    "watch100": {"baseline": {"allocations": 1, "requested_bytes": 36}, "candidate": {"allocations": 1, "requested_bytes": 28}},
+    "wire": {"baseline": {"allocations": 6, "requested_bytes": 880}, "candidate": {"allocations": 3, "requested_bytes": 888}},
+    "name": {"baseline": {"allocations": 0, "requested_bytes": 0}, "candidate": {"allocations": 0, "requested_bytes": 0}},
+    "escaped": {"baseline": {"allocations": 0, "requested_bytes": 0}, "candidate": {"allocations": 0, "requested_bytes": 0}},
+    "a": {"baseline": {"allocations": 2, "requested_bytes": 44}, "candidate": {"allocations": 0, "requested_bytes": 0}},
+    "miss": {"baseline": {"allocations": 2, "requested_bytes": 44}, "candidate": {"allocations": 0, "requested_bytes": 0}},
+    "multi": {"baseline": {"allocations": 8, "requested_bytes": 176}, "candidate": {"allocations": 0, "requested_bytes": 0}},
+    "multiglob": {"baseline": {"allocations": 8, "requested_bytes": 176}, "candidate": {"allocations": 0, "requested_bytes": 0}},
+    "multiregex": {"baseline": {"allocations": 8, "requested_bytes": 176}, "candidate": {"allocations": 0, "requested_bytes": 0}},
+    "chain": {"baseline": {"allocations": 33, "requested_bytes": 765}, "candidate": {"allocations": 0, "requested_bytes": 0}},
+    "rotate": {"baseline": {"allocations": 33, "requested_bytes": 891}, "candidate": {"allocations": 0, "requested_bytes": 0}},
+    "fanin": {
+      "baseline": {"allocations": 521, "requested_bytes": 15742},
+      "candidate": {"allocations": 7, "requested_bytes": 8128}
+    },
+    "cache": {
+      "baseline": {"allocations": 180000, "requested_bytes": 11502230},
+      "candidate": {"allocations": 60000, "requested_bytes": 3822230}
+    },
+    "aliases": {
+      "baseline": {"allocations": 300000, "requested_bytes": 10374460},
+      "candidate": {"allocations": 90003, "requested_bytes": 4846026}
+    },
+    "snapshot": {
+      "baseline": {"allocations": 200067, "requested_bytes": 8056031},
+      "candidate": {"allocations": 50, "requested_bytes": 5242838}
+    },
+    "json": {
+      "baseline": {"allocations": 600040, "requested_bytes": 35106943},
+      "candidate": {"allocations": 300033, "requested_bytes": 32168024}
+    },
+    "regex": {"baseline": {"allocations": 0, "requested_bytes": 0}, "candidate": {"allocations": 0, "requested_bytes": 0}},
+    "wildcard": {"baseline": {"allocations": 0, "requested_bytes": 0}, "candidate": {"allocations": 0, "requested_bytes": 0}},
+    "manual": {"baseline": {"allocations": 0, "requested_bytes": 0}, "candidate": {"allocations": 0, "requested_bytes": 0}},
+    "keyword": {"baseline": {"allocations": 0, "requested_bytes": 0}, "candidate": {"allocations": 0, "requested_bytes": 0}},
+    "sync": {
+      "baseline": {"allocations": 200160, "requested_bytes": 22170368},
+      "candidate": {"allocations": 134, "requested_bytes": 14817848}
+    },
+    "exact": {
+      "baseline": {"allocations": 90082, "requested_bytes": 6616420},
+      "candidate": {"allocations": 25, "requested_bytes": 3191552}
+    },
+    "static": {
+      "baseline": {"allocations": 70050, "requested_bytes": 5904812},
+      "candidate": {"allocations": 25, "requested_bytes": 3191552}
+    }
+  },
+  "domain_hash_loop": {
+    "scope": "Cross-compiled src/dns_cache/cache.c using GCC with -std=c11 -O2 -g -ffunction-sections -fdata-sections. Disassembled with mips-linux-gnu-objdump -dr. Static instruction sequence per nonzero input byte, including branch delay slot. No device throughput or cycle measurement.",
+    "baseline": {
+      "symbol": "dom_find",
+      "loop_start_offset": "0x40",
+      "last_offset": "0x68",
+      "assembly": [
+        "xor\tv1,a3,t3",
+        "lbu\ta3,1(t0)",
+        "mul\tv0,a1,t2",
+        "multu\tv1,a1",
+        "sll\ta2,v1,0x8",
+        "addiu\tt0,t0,1",
+        "mfhi\tt2",
+        "mflo\tt3",
+        "addu\ta2,v0,a2",
+        "bnez\ta3,40 <dom_find+0x40>",
+        "addu\tt2,a2,t2"
+      ]
+    },
+    "candidate": {
+      "symbol": "dom_find_or_create",
+      "loop_start_offset": "0x50",
+      "last_offset": "0x60",
+      "assembly": ["addiu\ta0,a0,1", "xor\tv0,v1,v0", "lbu\tv1,0(a0)", "bnez\tv1,50 <dom_find_or_create+0x50>", "mul\tv0,v0,a1"]
+    }
+  }
+}

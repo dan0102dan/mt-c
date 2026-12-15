@@ -1,0 +1,441 @@
+{
+  "utc": "2026-12-15T06:58:40.525569+00:00",
+  "baseline": "591663f6b17bb603e89a4bdd14c4a04e3379c5ad",
+  "os": "Linux",
+  "arch": "x86_64",
+  "kernel": "7.0.0-44-generic",
+  "cpu": 17,
+  "pairs": 7,
+  "libc": ["glibc", "2.39"],
+  "compiler": "gcc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0",
+  "harness_sha256": "7c7713be4494afcacd962e7763ddc66e9b08b793707165efcba14e8accfe7c94",
+  "allocation_header_sha256": "6d3b3b2424caf01b8a9534e55a1c30f780893fe690ca6e6705b921952da8b435",
+  "backend_inputs_sha256": {
+    "baseline": "b913ff30ae39d71b582a2dc03a075212f8fe08ef4c3e150d1af7bd7ebe04214f",
+    "candidate": "2c9d2a5675f6cf272adce3241f711b285a96918c8c3a9e46c4cdc98cceb8716e"
+  },
+  "scope": "Linux host, process CPU, VmHWM including setup, fake netfilter transport",
+  "cases": {
+    "watch1": {
+      "iterations": 85000,
+      "samples": {
+        "baseline": {
+          "cpu_ns": [100115845, 102117143, 101040916, 101384146, 103860905, 99260881, 101819954],
+          "peak_kib": [1808, 1808, 1788, 1808, 1812, 1808, 1808],
+          "backend_allocations_per_op": 1,
+          "backend_requested_bytes_per_op": 56
+        },
+        "candidate": {
+          "cpu_ns": [102748972, 103323866, 100836647, 103390970, 103806760, 101602066, 98393884],
+          "peak_kib": [1816, 1816, 1816, 1812, 1816, 1816, 1812],
+          "backend_allocations_per_op": 1,
+          "backend_requested_bytes_per_op": 40
+        }
+      }
+    },
+    "watch10": {
+      "iterations": 85000,
+      "samples": {
+        "baseline": {
+          "cpu_ns": [112711213, 112455816, 114382714, 114157946, 113808445, 113520461, 111775575],
+          "peak_kib": [1800, 1808, 1800, 1808, 1804, 1808, 1808],
+          "backend_allocations_per_op": 1,
+          "backend_requested_bytes_per_op": 56
+        },
+        "candidate": {
+          "cpu_ns": [110954503, 112230760, 105684597, 107895872, 109113472, 108638939, 111123997],
+          "peak_kib": [1816, 1816, 1816, 1816, 1812, 1812, 1816],
+          "backend_allocations_per_op": 1,
+          "backend_requested_bytes_per_op": 40
+        }
+      }
+    },
+    "watch100": {
+      "iterations": 85000,
+      "samples": {
+        "baseline": {
+          "cpu_ns": [219697123, 236911881, 222228447, 223174144, 225468759, 224129807, 219871984],
+          "peak_kib": [1820, 1820, 1824, 1824, 1824, 1824, 1820],
+          "backend_allocations_per_op": 1,
+          "backend_requested_bytes_per_op": 56
+        },
+        "candidate": {
+          "cpu_ns": [121547460, 120775484, 119820875, 120139449, 132289950, 124873935, 124096233],
+          "peak_kib": [1820, 1820, 1820, 1820, 1820, 1824, 1820],
+          "backend_allocations_per_op": 1,
+          "backend_requested_bytes_per_op": 40
+        }
+      }
+    },
+    "wire": {
+      "iterations": 1000000,
+      "samples": {
+        "baseline": {
+          "cpu_ns": [253900456, 255791315, 257448385, 254444731, 255463645, 253942233, 259251285],
+          "peak_kib": [1804, 1804, 1808, 1804, 1808, 1808, 1808],
+          "backend_allocations_per_op": 6,
+          "backend_requested_bytes_per_op": 980
+        },
+        "candidate": {
+          "cpu_ns": [126910262, 131114037, 126545146, 125792937, 127329134, 126533435, 128135987],
+          "peak_kib": [1816, 1816, 1812, 1812, 1812, 1812, 1812],
+          "backend_allocations_per_op": 3,
+          "backend_requested_bytes_per_op": 980
+        }
+      }
+    },
+    "name": {
+      "iterations": 2000000,
+      "samples": {
+        "baseline": {
+          "cpu_ns": [69304672, 69511298, 69696367, 70190830, 68477170, 68450792, 68841024],
+          "peak_kib": [1800, 1804, 1800, 1804, 1804, 1800, 1800],
+          "backend_allocations_per_op": 0,
+          "backend_requested_bytes_per_op": 0
+        },
+        "candidate": {
+          "cpu_ns": [51118560, 51271319, 51320146, 52391178, 50903133, 51447392, 52115482],
+          "peak_kib": [1808, 1804, 1804, 1804, 1808, 1804, 1804],
+          "backend_allocations_per_op": 0,
+          "backend_requested_bytes_per_op": 0
+        }
+      }
+    },
+    "escaped": {
+      "iterations": 15000,
+      "samples": {
+        "baseline": {
+          "cpu_ns": [172540914, 174644743, 170211366, 172296947, 173784728, 170368031, 169940569],
+          "peak_kib": [1864, 1868, 1864, 1864, 1864, 1868, 1864],
+          "backend_allocations_per_op": 0,
+          "backend_requested_bytes_per_op": 0
+        },
+        "candidate": {
+          "cpu_ns": [7662203, 7773012, 7665292, 7666469, 7573852, 7623380, 7683596],
+          "peak_kib": [1804, 1808, 1804, 1804, 1808, 1808, 1808],
+          "backend_allocations_per_op": 0,
+          "backend_requested_bytes_per_op": 0
+        }
+      }
+    },
+    "a": {
+      "iterations": 1500000,
+      "samples": {
+        "baseline": {
+          "cpu_ns": [152656880, 155181793, 154999678, 154108890, 153590505, 152607636, 153222392],
+          "peak_kib": [1848, 1852, 1852, 1848, 1852, 1840, 1848],
+          "backend_allocations_per_op": 2,
+          "backend_requested_bytes_per_op": 76
+        },
+        "candidate": {
+          "cpu_ns": [96329721, 95334448, 97336461, 95364816, 93075006, 95471298, 93909244],
+          "peak_kib": [1904, 1896, 1896, 1904, 1908, 1896, 1896],
+          "backend_allocations_per_op": 0,
+          "backend_requested_bytes_per_op": 0
+        }
+      }
+    },
+    "miss": {
+      "iterations": 1500000,
+      "samples": {
+        "baseline": {
+          "cpu_ns": [146955127, 144592960, 146151203, 143896172, 146622429, 148551915, 147193551],
+          "peak_kib": [1852, 1848, 1852, 1852, 1848, 1852, 1852],
+          "backend_allocations_per_op": 2,
+          "backend_requested_bytes_per_op": 76
+        },
+        "candidate": {
+          "cpu_ns": [75837310, 74541857, 75714106, 74853551, 75774866, 74910932, 78644248],
+          "peak_kib": [1904, 1896, 1900, 1928, 1900, 1908, 1900],
+          "backend_allocations_per_op": 0,
+          "backend_requested_bytes_per_op": 0
+        }
+      }
+    },
+    "multi": {
+      "iterations": 300000,
+      "samples": {
+        "baseline": {
+          "cpu_ns": [159666974, 161056525, 157744740, 158197118, 158365155, 161147496, 161630934],
+          "peak_kib": [1852, 1852, 1852, 1848, 1848, 1844, 1848],
+          "backend_allocations_per_op": 8,
+          "backend_requested_bytes_per_op": 304
+        },
+        "candidate": {
+          "cpu_ns": [60543780, 61762081, 62371286, 61952565, 59696690, 60109755, 63758104],
+          "peak_kib": [1912, 1904, 1896, 1892, 1892, 1908, 1904],
+          "backend_allocations_per_op": 0,
+          "backend_requested_bytes_per_op": 0
+        }
+      }
+    },
+    "multiglob": {
+      "iterations": 4000,
+      "samples": {
+        "baseline": {
+          "cpu_ns": [318879947, 322801334, 323009654, 318530864, 317575148, 323641793, 323534568],
+          "peak_kib": [2064, 2068, 2072, 2064, 2072, 2068, 2068],
+          "backend_allocations_per_op": 8,
+          "backend_requested_bytes_per_op": 304
+        },
+        "candidate": {
+          "cpu_ns": [14512826, 14518771, 14975967, 14507173, 15076700, 14457222, 15379733],
+          "peak_kib": [2020, 2020, 2020, 2024, 2036, 2024, 2028],
+          "backend_allocations_per_op": 0,
+          "backend_requested_bytes_per_op": 0
+        }
+      }
+    },
+    "multiregex": {
+      "iterations": 700,
+      "samples": {
+        "baseline": {
+          "cpu_ns": [110816735, 113468370, 111546166, 113415572, 110301991, 114807337, 111179225],
+          "peak_kib": [7036, 6984, 7044, 7000, 6928, 6880, 6984],
+          "backend_allocations_per_op": 8,
+          "backend_requested_bytes_per_op": 304
+        },
+        "candidate": {
+          "cpu_ns": [25520457, 25883868, 26502482, 26316038, 26301843, 26495778, 26819997],
+          "peak_kib": [2432, 2392, 2384, 2424, 2376, 2384, 2384],
+          "backend_allocations_per_op": 0,
+          "backend_requested_bytes_per_op": 0
+        }
+      }
+    },
+    "chain": {
+      "iterations": 100000,
+      "samples": {
+        "baseline": {
+          "cpu_ns": [180777793, 183616405, 184897686, 178702806, 181165997, 182294186, 185147384],
+          "peak_kib": [1848, 1848, 1852, 1848, 1848, 1852, 1852],
+          "backend_allocations_per_op": 33,
+          "backend_requested_bytes_per_op": 1029
+        },
+        "candidate": {
+          "cpu_ns": [75441264, 74768369, 74792884, 73260180, 72974052, 71999607, 71886006],
+          "peak_kib": [1892, 1892, 1896, 1904, 1900, 1896, 1904],
+          "backend_allocations_per_op": 0,
+          "backend_requested_bytes_per_op": 0
+        }
+      }
+    },
+    "rotate": {
+      "iterations": 32768,
+      "samples": {
+        "baseline": {
+          "cpu_ns": [371561872, 364522400, 374299672, 256926967, 291755077, 274951051, 284469245],
+          "peak_kib": [14908, 14904, 14904, 14908, 14904, 14904, 14908],
+          "backend_allocations_per_op": 33,
+          "backend_requested_bytes_per_op": 1155
+        },
+        "candidate": {
+          "cpu_ns": [95782352, 96136847, 102532889, 74860354, 77431912, 79139185, 74038804],
+          "peak_kib": [10856, 10872, 10868, 10856, 10868, 10856, 10860],
+          "backend_allocations_per_op": 0,
+          "backend_requested_bytes_per_op": 0
+        }
+      }
+    },
+    "fanin": {
+      "iterations": 1200,
+      "samples": {
+        "baseline": {
+          "cpu_ns": [466214710, 470382165, 473330472, 481007348, 468984208, 475016981, 462474401],
+          "peak_kib": [2040, 2044, 2044, 2044, 2040, 2044, 2044],
+          "backend_allocations_per_op": 521,
+          "backend_requested_bytes_per_op": 23902
+        },
+        "candidate": {
+          "cpu_ns": [15330409, 15271686, 14760089, 14896050, 14969145, 15154034, 14901867],
+          "peak_kib": [2032, 2016, 2016, 2016, 2032, 2016, 2008],
+          "backend_allocations_per_op": 7,
+          "backend_requested_bytes_per_op": 16256
+        }
+      }
+    },
+    "cache": {
+      "iterations": 5,
+      "samples": {
+        "baseline": {
+          "cpu_ns": [214927075, 198034283, 220070893, 233066504, 200779157, 198416280, 218478639],
+          "peak_kib": [15968, 15964, 15964, 15960, 15964, 15964, 15968],
+          "backend_allocations_per_op": 180000,
+          "backend_requested_bytes_per_op": 12462230
+        },
+        "candidate": {
+          "cpu_ns": [115541494, 100875907, 94373967, 100840793, 97532577, 91805894, 107117911],
+          "peak_kib": [7532, 7528, 7532, 7528, 7532, 7528, 7532],
+          "backend_allocations_per_op": 60000,
+          "backend_requested_bytes_per_op": 4782230
+        }
+      }
+    },
+    "aliases": {
+      "iterations": 4,
+      "samples": {
+        "baseline": {
+          "cpu_ns": [361864004, 372107952, 354842113, 344573849, 329100866, 385171964, 362636367],
+          "peak_kib": [17372, 17372, 17376, 17368, 17376, 17372, 17372],
+          "backend_allocations_per_op": 300000,
+          "backend_requested_bytes_per_op": 12414460
+        },
+        "candidate": {
+          "cpu_ns": [134060383, 126770462, 107424137, 120182940, 121811035, 130531528, 117430871],
+          "peak_kib": [8956, 8960, 8960, 8892, 8956, 8956, 8956],
+          "backend_allocations_per_op": 90003,
+          "backend_requested_bytes_per_op": 6372042
+        }
+      }
+    },
+    "snapshot": {
+      "iterations": 15,
+      "samples": {
+        "baseline": {
+          "cpu_ns": [215184103, 224321231, 224402632, 235263799, 235873201, 235280616, 243111298],
+          "peak_kib": [19604, 19608, 19604, 19608, 19604, 19604, 19604],
+          "backend_allocations_per_op": 200067,
+          "backend_requested_bytes_per_op": 9580395
+        },
+        "candidate": {
+          "cpu_ns": [113305908, 117522407, 116865906, 113646482, 122625211, 123777829, 116280873],
+          "peak_kib": [12016, 12020, 11956, 12020, 11956, 11956, 12020],
+          "backend_allocations_per_op": 50,
+          "backend_requested_bytes_per_op": 5242926
+        }
+      }
+    },
+    "json": {
+      "iterations": 4,
+      "samples": {
+        "baseline": {
+          "cpu_ns": [161023702, 160050708, 159637307, 162443102, 160776704, 160733563, 157732080],
+          "peak_kib": [48236, 48236, 48296, 48232, 48296, 48232, 48236]
+        },
+        "candidate": {
+          "cpu_ns": [128821021, 128654389, 130577527, 131980855, 129810819, 130323026, 130570828],
+          "peak_kib": [38148, 38084, 38080, 38080, 38144, 38080, 38080]
+        }
+      }
+    },
+    "regex": {
+      "iterations": 1500,
+      "samples": {
+        "baseline": {
+          "cpu_ns": [222151005, 225893996, 223402093, 222583773, 224326863, 224464087, 220443788],
+          "peak_kib": [7200, 7216, 7312, 7312, 7304, 7204, 7216],
+          "backend_allocations_per_op": 0,
+          "backend_requested_bytes_per_op": 0
+        },
+        "candidate": {
+          "cpu_ns": [188238623, 186797257, 186813458, 186392301, 187709857, 187397035, 184555771],
+          "peak_kib": [2264, 2408, 2408, 2260, 2312, 2256, 2264],
+          "backend_allocations_per_op": 0,
+          "backend_requested_bytes_per_op": 0
+        }
+      }
+    },
+    "wildcard": {
+      "iterations": 5000,
+      "samples": {
+        "baseline": {
+          "cpu_ns": [159353845, 157280407, 159038311, 159550933, 158720129, 162473183, 158188898],
+          "peak_kib": [2008, 2004, 1984, 2004, 2008, 2008, 2004],
+          "backend_allocations_per_op": 0,
+          "backend_requested_bytes_per_op": 0
+        },
+        "candidate": {
+          "cpu_ns": [28681532, 28773081, 28708751, 28749282, 29254021, 28993524, 28725591],
+          "peak_kib": [1980, 1976, 1992, 1980, 1992, 1988, 1992],
+          "backend_allocations_per_op": 0,
+          "backend_requested_bytes_per_op": 0
+        }
+      }
+    },
+    "manual": {
+      "iterations": 5000,
+      "samples": {
+        "baseline": {
+          "cpu_ns": [181929932, 182162922, 183397112, 182518468, 181076649, 182718096, 181473431],
+          "peak_kib": [2004, 2004, 2004, 2000, 1952, 2004, 2004],
+          "backend_allocations_per_op": 0,
+          "backend_requested_bytes_per_op": 0
+        },
+        "candidate": {
+          "cpu_ns": [31363064, 32087434, 32528806, 31920553, 31688931, 31487420, 30790132],
+          "peak_kib": [1980, 1988, 1976, 1984, 1992, 1972, 1976],
+          "backend_allocations_per_op": 0,
+          "backend_requested_bytes_per_op": 0
+        }
+      }
+    },
+    "keyword": {
+      "iterations": 5000,
+      "samples": {
+        "baseline": {
+          "cpu_ns": [148601640, 148780445, 147975007, 148322675, 148883134, 148997771, 150250672],
+          "peak_kib": [1992, 2004, 2004, 2004, 2008, 2008, 2004],
+          "backend_allocations_per_op": 0,
+          "backend_requested_bytes_per_op": 0
+        },
+        "candidate": {
+          "cpu_ns": [52809889, 51646379, 52426590, 52186964, 53112906, 52287830, 52333800],
+          "peak_kib": [1992, 1984, 1984, 1976, 1976, 1984, 1988],
+          "backend_allocations_per_op": 0,
+          "backend_requested_bytes_per_op": 0
+        }
+      }
+    },
+    "sync": {
+      "iterations": 6,
+      "samples": {
+        "baseline": {
+          "cpu_ns": [400443752, 398768992, 411428304, 403121375, 395687985, 395018594, 406647673],
+          "peak_kib": [33984, 33980, 33984, 34044, 33980, 34048, 34044],
+          "backend_allocations_per_op": 200160,
+          "backend_requested_bytes_per_op": 26888572
+        },
+        "candidate": {
+          "cpu_ns": [272884322, 248393064, 279901777, 267053019, 254079154, 256877560, 258472575],
+          "peak_kib": [16588, 16588, 16584, 16652, 16648, 16584, 16588],
+          "backend_allocations_per_op": 134,
+          "backend_requested_bytes_per_op": 18163512
+        }
+      }
+    },
+    "exact": {
+      "iterations": 10,
+      "samples": {
+        "baseline": {
+          "cpu_ns": [281844233, 282446296, 258522987, 249692955, 252803196, 254233931, 272744098],
+          "peak_kib": [20160, 20156, 20156, 20224, 20164, 20220, 20228],
+          "backend_allocations_per_op": 90082,
+          "backend_requested_bytes_per_op": 8352544
+        },
+        "candidate": {
+          "cpu_ns": [66921474, 68720196, 54097723, 55250312, 55932172, 57834541, 56636059],
+          "peak_kib": [9760, 9644, 9760, 9760, 9824, 9764, 9824],
+          "backend_allocations_per_op": 25,
+          "backend_requested_bytes_per_op": 3977728
+        }
+      }
+    },
+    "static": {
+      "iterations": 25,
+      "samples": {
+        "baseline": {
+          "cpu_ns": [362817006, 356154528, 355226936, 367944850, 369109472, 364810134, 349434537],
+          "peak_kib": [20388, 20392, 20388, 20452, 20388, 20388, 20392],
+          "backend_allocations_per_op": 70050,
+          "backend_requested_bytes_per_op": 7477132
+        },
+        "candidate": {
+          "cpu_ns": [66002761, 68318808, 66799445, 79613914, 66393493, 67336077, 66710633],
+          "peak_kib": [10244, 10308, 10236, 10304, 10244, 10304, 10244],
+          "backend_allocations_per_op": 25,
+          "backend_requested_bytes_per_op": 3977728
+        }
+      }
+    }
+  }
+}

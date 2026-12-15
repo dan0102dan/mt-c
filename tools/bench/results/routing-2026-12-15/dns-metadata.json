@@ -1,0 +1,41 @@
+{
+  "scope": "host production transport/pipeline with counting sink, no kernel writes",
+  "parameters": {
+    "baseline": "old-proxy",
+    "candidate": "new-proxy",
+    "count_allocations": false,
+    "build_only": false,
+    "dnsstub": "dnsstub",
+    "dnsload": "dnsload",
+    "repeats": 7,
+    "duration": 10.0,
+    "warmup": 1.0,
+    "rules": 10000,
+    "names": 1024,
+    "concurrency": 10,
+    "proxy_cpu": 17,
+    "stub_cpu": 15,
+    "loader_cpu": 16,
+    "port": 23553,
+    "upstream_port": 25399,
+    "tcp_only": false,
+    "udp_only": false,
+    "qps": 0
+  },
+  "sha256": {
+    "old-proxy": "a9a7fbb5e434af8a54387739c94ba9d3cda274d1e36daf0267625dcdb828c30c",
+    "new-proxy": "02838ad15d3b55901655bd1d2e7b46982dbbf34edfa6c929e6b80f406c44a93e",
+    "dnsstub": "52ccd99d4a25ab131c38272f9528cb997bf86cc9f46d6666ccce08f8acdd0a81",
+    "dnsload": "e463310d7cdfb37bb9fe1b61118be43199c382175f723b65d58382288cd19d33",
+    "config.yaml": "c154a1d61efe13cb158bff718958fe72b40ac25ef0fa16d3d5d4f4d0cd3d31e7",
+    "dns_compare.py": "245e864fe3ee39c8f5523693490d8b7c6ed753d51251c44a100d1f0acdcf3524",
+    "dns-proxy-host.c": "8c16bd93c322b0854e6e423291074202121f4da47072110b92b599719a7062db",
+    "run_dns_host_compare.py": "73c18b8c31449279643799b3b31db531af9d451ec9e4d900a63fff67ee060b29"
+  },
+  "start_unix": 1797318457.5449955,
+  "clock_ticks_per_second": 100,
+  "system": "Linux",
+  "kernel": "7.0.0-44-generic",
+  "arch": "x86_64",
+  "baseline_commit": "591663f6b17bb603e89a4bdd14c4a04e3379c5ad"
+}
