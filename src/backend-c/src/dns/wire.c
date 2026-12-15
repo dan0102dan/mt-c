@@ -1,6 +1,5 @@
 #include "magitrickle/dnswire.h"
 
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -195,7 +194,6 @@ static bool canonicalize_rdata(reader_t *r, size_t rd_end, uint16_t rtype,
 
 static bool parse_rr(reader_t *r, mt_dns_rr_t *rr)
 {
-    memset(rr, 0, sizeof(*rr));
     if (!rd_name(r, rr->name, &rr->name_len)) {
         return false;
     }
@@ -226,28 +224,22 @@ static bool parse_rr(reader_t *r, mt_dns_rr_t *rr)
     return true;
 }
 
-static bool parse_rr_section(reader_t *r, size_t count, mt_dns_rr_t **out)
-{
-    if (count == 0) {
-        *out = NULL;
-        return true;
-    }
-    mt_dns_rr_t *rrs = calloc(count, sizeof(mt_dns_rr_t));
-    if (rrs == NULL) {
-        return false;
-    }
-    for (size_t i = 0; i < count; i++) {
-        if (!parse_rr(r, &rrs[i])) {
-            for (size_t j = 0; j <= i; j++) {
-                free(rrs[j].rdata);
-            }
-            free(rrs);
-            return false;
-        }
-    }
-    *out = rrs;
-    return true;
-}
+/* The counts are 16-bit and bounded by the wire length. Keep the decoded
+ * header and all its section arrays in one allocation. RDATA remains
+ * independently owned, so stripping or replacing records is unchanged. */
+_Static_assert(sizeof(mt_dns_msg_t) % _Alignof(mt_dns_question_t) == 0 &&
+               sizeof(mt_dns_msg_t) % _Alignof(mt_dns_rr_t) == 0 &&
+               sizeof(mt_dns_question_t) % _Alignof(mt_dns_rr_t) == 0,
+               "DNS section alignment");
+
+/* A caller can extend a parsed query with separately allocated answers.
+ * Only the sections actually decoded here belong to the header block. */
+enum {
+    INLINE_QUESTIONS = 1,
+    INLINE_ANSWERS = 2,
+    INLINE_AUTHORITY = 4,
+    INLINE_ADDITIONAL = 8
+};
 
 mt_err_t mt_dns_msg_parse(const uint8_t *buf, size_t len, mt_dns_msg_t **out)
 {
@@ -255,86 +247,76 @@ mt_err_t mt_dns_msg_parse(const uint8_t *buf, size_t len, mt_dns_msg_t **out)
         return MT_ERR_PROTO;
     }
     reader_t r = {buf, len, 0};
-
-    mt_dns_msg_t *msg = calloc(1, sizeof(*msg));
-    if (msg == NULL) {
-        return MT_ERR_NOMEM;
-    }
-
-    uint16_t qd, an, ns, ar;
-    if (!rd_u16(&r, &msg->id) || !rd_u16(&r, &msg->flags) ||
-        !rd_u16(&r, &qd) || !rd_u16(&r, &an) || !rd_u16(&r, &ns) ||
-        !rd_u16(&r, &ar)) {
-        free(msg);
+    uint16_t id, flags, qd, an, ns, ar;
+    if (!rd_u16(&r, &id) || !rd_u16(&r, &flags) || !rd_u16(&r, &qd) ||
+        !rd_u16(&r, &an) || !rd_u16(&r, &ns) || !rd_u16(&r, &ar)) {
         return MT_ERR_PROTO;
     }
 
-    /* miekg/dns leniency: "if we are at the end of the message we should
-     * return *just* the header" — a header-only message (some servers send
-     * these on REFUSED) parses successfully with empty sections regardless
-     * of the counts. */
-    if (r.pos == len) {
-        *out = msg;
-        return MT_OK;
-    }
-
-    mt_err_t err = MT_ERR_PROTO;
-    if (qd > 0) {
-        msg->questions = calloc(qd, sizeof(mt_dns_question_t));
-        if (msg->questions == NULL) {
-            err = MT_ERR_NOMEM;
-            goto fail;
-        }
+    /* miekg accepts a bare header regardless of its counts (e.g. REFUSED).
+     * Otherwise even a root name needs one byte, followed by at least four
+     * question bytes or ten RR bytes. Reject impossible counts up front. */
+    if (r.pos == len) { qd = an = ns = ar = 0; }
+    size_t records = (size_t)an + ns + ar;
+    if ((size_t)qd * 5 + records * 11 > len - r.pos) { return MT_ERR_PROTO; }
+    size_t qbytes = (size_t)qd * sizeof(mt_dns_question_t);
+    mt_dns_msg_t *msg = calloc(1, sizeof(*msg) + qbytes + records * sizeof(mt_dns_rr_t));
+    if (!msg) { return MT_ERR_NOMEM; }
+    msg->id = id;
+    msg->flags = flags;
+    if (qd) {
+        msg->inline_sections |= INLINE_QUESTIONS;
+        msg->questions = (mt_dns_question_t *)(msg + 1);
+        msg->n_questions = qd;
         for (size_t i = 0; i < qd; i++) {
             mt_dns_question_t *q = &msg->questions[i];
             if (!rd_name(&r, q->name, &q->name_len) ||
                 !rd_u16(&r, &q->qtype) || !rd_u16(&r, &q->qclass)) {
-                goto fail;
+                free(msg);
+                return MT_ERR_PROTO;
             }
-            msg->n_questions = i + 1;
         }
     }
-
-    if (!parse_rr_section(&r, an, &msg->answers)) {
-        goto fail;
+    if (records) {
+        mt_dns_rr_t *rr = (mt_dns_rr_t *)((uint8_t *)(msg + 1) + qbytes);
+        for (size_t i = 0; i < records; i++) {
+            if (!parse_rr(&r, &rr[i])) {
+                for (size_t j = 0; j < i; j++) { free(rr[j].rdata); }
+                free(msg);
+                return MT_ERR_PROTO;
+            }
+        }
+        if (an) {
+            msg->inline_sections |= INLINE_ANSWERS;
+            msg->answers = rr;
+            msg->n_answers = an;
+        }
+        if (ns) {
+            msg->inline_sections |= INLINE_AUTHORITY;
+            msg->authority = rr + an;
+            msg->n_authority = ns;
+        }
+        if (ar) {
+            msg->inline_sections |= INLINE_ADDITIONAL;
+            msg->additional = rr + an + ns;
+            msg->n_additional = ar;
+        }
     }
-    msg->n_answers = an;
-    if (!parse_rr_section(&r, ns, &msg->authority)) {
-        goto fail;
-    }
-    msg->n_authority = ns;
-    if (!parse_rr_section(&r, ar, &msg->additional)) {
-        goto fail;
-    }
-    msg->n_additional = ar;
-
     /* miekg tolerates trailing bytes after the last section; so do we. */
     *out = msg;
     return MT_OK;
-
-fail:
-    mt_dns_msg_free(msg);
-    return err;
 }
 
 void mt_dns_msg_free(mt_dns_msg_t *msg)
 {
-    if (msg == NULL) {
-        return;
-    }
-    free(msg->questions);
-    for (size_t i = 0; i < msg->n_answers; i++) {
-        free(msg->answers[i].rdata);
-    }
-    free(msg->answers);
-    for (size_t i = 0; i < msg->n_authority; i++) {
-        free(msg->authority[i].rdata);
-    }
-    free(msg->authority);
-    for (size_t i = 0; i < msg->n_additional; i++) {
-        free(msg->additional[i].rdata);
-    }
-    free(msg->additional);
+    if (!msg) { return; }
+    for (size_t i = 0; i < msg->n_answers; i++) { free(msg->answers[i].rdata); }
+    for (size_t i = 0; i < msg->n_authority; i++) { free(msg->authority[i].rdata); }
+    for (size_t i = 0; i < msg->n_additional; i++) { free(msg->additional[i].rdata); }
+    if (msg->questions && !(msg->inline_sections & INLINE_QUESTIONS)) { free(msg->questions); }
+    if (msg->answers && !(msg->inline_sections & INLINE_ANSWERS)) { free(msg->answers); }
+    if (msg->authority && !(msg->inline_sections & INLINE_AUTHORITY)) { free(msg->authority); }
+    if (msg->additional && !(msg->inline_sections & INLINE_ADDITIONAL)) { free(msg->additional); }
     free(msg);
 }
 
@@ -741,50 +723,49 @@ mt_err_t mt_dns_make_fake_ptr_response(const uint8_t *req, size_t len,
 mt_err_t mt_dns_name_to_string(const uint8_t *name, size_t name_len,
                                char *buf, size_t buf_len)
 {
+    /* These printable bytes need a leading backslash. Other octets
+     * outside the printable range use a backslash and three digits. */
+    static const uint8_t quoted[127] = {
+        ['.'] = 1, ['('] = 1, [')'] = 1, [';'] = 1,
+        [' '] = 1, ['@'] = 1, ['"'] = 1, ['\\'] = 1,
+    };
     size_t w = 0;
     size_t pos = 0;
-    bool any_label = false;
-
-#define PUTC(c)                          \
-    do {                                 \
-        if (w + 1 >= buf_len) {          \
-            return MT_ERR_LIMIT;         \
-        }                                \
-        buf[w++] = (c);                  \
-    } while (0)
 
     while (pos < name_len) {
         uint8_t len8 = name[pos++];
         if (len8 == 0) {
             break;
         }
-        if (pos + len8 > name_len) {
+        if (len8 > name_len - pos) {
             return MT_ERR_PROTO;
         }
-        any_label = true;
+        /* Reserve the literal label, dot and NUL once. Only escaped
+         * bytes can need more space during this label. */
+        if (buf_len - w < (size_t)len8 + 2) { return MT_ERR_LIMIT; }
+        size_t room = buf_len - w - len8 - 2;
         for (size_t i = 0; i < len8; i++) {
             uint8_t b = name[pos + i];
-            if (b == '.' || b == '(' || b == ')' || b == ';' || b == ' ' ||
-                b == '@' || b == '"' || b == '\\') {
-                PUTC('\\');
-                PUTC((char)b);
-            } else if (b < 32 || b >= 127) {
-                char esc[5];
-                snprintf(esc, sizeof(esc), "\\%03u", b);
-                for (int k = 0; k < 4; k++) {
-                    PUTC(esc[k]);
+            size_t extra = b < 32 || b >= 127 ? 3u : quoted[b];
+            if (extra) {
+                if (room < extra) { return MT_ERR_LIMIT; }
+                room -= extra;
+                buf[w++] = '\\';
+                if (extra == 3) {
+                    buf[w++] = (char)('0' + b / 100);
+                    buf[w++] = (char)('0' + b / 10 % 10);
+                    b = (uint8_t)('0' + b % 10);
                 }
-            } else {
-                PUTC((char)b);
             }
+            buf[w++] = (char)b;
         }
         pos += len8;
-        PUTC('.');
+        buf[w++] = '.';
     }
-    if (!any_label) {
-        PUTC('.');
+    if (w == 0) {
+        if (buf_len < 2) { return MT_ERR_LIMIT; }
+        buf[w++] = '.';
     }
     buf[w] = '\0';
     return MT_OK;
-#undef PUTC
 }
