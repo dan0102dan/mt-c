@@ -1,17 +1,24 @@
 /* Exercise the production local-response path, including UDP/TCP framing.
  * Only UDP sendmsg is captured; parsing, lookup, packing and loop are real. */
+/* On 32-bit glibc, sendmsg can be redirected to __sendmsg64. Intercept
+ * the source call after including the system declaration on either ABI. */
+#define _GNU_SOURCE
+#include <sys/socket.h>
+static ssize_t capture_sendmsg(int fd, const struct msghdr *msg, int flags);
+#undef sendmsg
+#define sendmsg capture_sendmsg
 #include "../../src/dns/proxy.c"
+#undef sendmsg
 #include "greatest.h"
 #include "magitrickle/hosts.h"
 
-ssize_t __wrap_sendmsg(int fd, const struct msghdr *msg, int flags);
 static uint8_t sent[MT_DNS_MAX_MSG];
 static size_t sent_len, observed_answers;
 static uint16_t observed_type;
 static unsigned observations;
 static bool fail_send;
 
-ssize_t __wrap_sendmsg(int fd, const struct msghdr *msg, int flags)
+static ssize_t capture_sendmsg(int fd, const struct msghdr *msg, int flags)
 {
     (void)fd; (void)flags;
     if (fail_send) { errno = EIO; return -1; }
@@ -35,7 +42,7 @@ static mt_err_t resolve(const mt_dns_msg_t *request, mt_dns_msg_t **reply, void 
     return mt_hosts_answer(ud, request, reply);
 }
 
-static request_disp_t request_with_logs(mt_dnsproxy_t *proxy, exchange_t *ex,
+static request_disp_t request_with_logs(exchange_t *ex,
                                         char *log, size_t capacity)
 {
     int fds[2];
@@ -43,7 +50,7 @@ static request_disp_t request_with_logs(mt_dnsproxy_t *proxy, exchange_t *ex,
     mt_log_level_t previous = mt_log_level();
     mt_log_set_level(MT_LOG_INFO);
     mt_log_set_fd(fds[1]);
-    request_disp_t result = handle_request_common(proxy, ex);
+    request_disp_t result = handle_request_common(ex, ex->req, ex->req_len);
     mt_log_set_fd(STDOUT_FILENO);
     mt_log_set_level(previous);
     close(fds[1]);
@@ -211,18 +218,18 @@ static greatest_test_res transport_answer(mt_hosts_snapshot_t *snapshot,
     proxy.cfg.disable_drop_aaaa = false;
     mt_dnsproxy_set_local_resolver(&proxy, resolve, snapshot);
     exchange_t *ex = calloc(1, sizeof(*ex)); ASSERT(ex);
-    ex->p = &proxy; ex->is_tcp = tcp;
+    ex->is_tcp = tcp;
     ex->client_fd = ex->upstream_fd = -1;
     if (tcp) {
-        struct sockaddr_in6 *client = (struct sockaddr_in6 *)&ex->client;
+        struct sockaddr_in6 *client = &ex->client.v6;
         client->sin6_family = AF_INET6;
         ASSERT_EQ(1, inet_pton(AF_INET6, "2001:db8::99", &client->sin6_addr));
     } else {
-        struct sockaddr_in *client = (struct sockaddr_in *)&ex->client;
+        struct sockaddr_in *client = &ex->client.v4;
         client->sin_family = AF_INET;
         ASSERT_EQ(1, inet_pton(AF_INET, "192.0.2.99", &client->sin_addr));
     }
-    proxy.exchanges = ex; atomic_store(&proxy.inflight, 1);
+    exchange_link(&proxy, ex);
     int pair[2] = {-1, -1};
     if (tcp) {
         ASSERT_EQ(0, socketpair(AF_UNIX, SOCK_STREAM, 0, pair));
@@ -244,7 +251,7 @@ static greatest_test_res transport_answer(mt_hosts_snapshot_t *snapshot,
     sent_len = observed_answers = observations = 0;
     observed_type = 0;
     char log[2048];
-    request_disp_t disposition = request_with_logs(&proxy, ex, log, sizeof(log));
+    request_disp_t disposition = request_with_logs(ex, log, sizeof(log));
     ASSERT_EQ(tcp ? REQ_REPLIED_ASYNC : REQ_DROP, disposition);
     ASSERT_EQ(-1, ex->upstream_fd);
     ASSERT(strstr(log, " INF dns local response: source=hosts upstream_query=false ") != NULL);
@@ -337,19 +344,19 @@ TEST absent_and_unmatched_resolvers_keep_forwarding_but_failures_do_not_bypass(v
     ASSERT_EQ(MT_OK, mt_dns_msg_pack(&request, &ex.req, &ex.req_len));
     release_query(&request);
     char log[2048];
-    ASSERT_EQ(REQ_FORWARD, request_with_logs(&proxy, &ex, log, sizeof(log)));
+    ASSERT_EQ(REQ_FORWARD, request_with_logs(&ex, log, sizeof(log)));
     ASSERT_EQ('\0', log[0]);
     mt_hosts_config_t config = {0};
     mt_hosts_snapshot_t *snapshot = NULL;
     ASSERT_EQ(MT_OK, mt_hosts_snapshot_build(&config, &snapshot));
     mt_dnsproxy_set_local_resolver(&proxy, resolve, snapshot);
-    ASSERT_EQ(REQ_FORWARD, request_with_logs(&proxy, &ex, log, sizeof(log)));
+    ASSERT_EQ(REQ_FORWARD, request_with_logs(&ex, log, sizeof(log)));
     ASSERT_EQ('\0', log[0]);
     mt_dnsproxy_set_local_resolver(&proxy, failed_lookup, NULL);
-    ASSERT_EQ(REQ_DROP, request_with_logs(&proxy, &ex, log, sizeof(log)));
+    ASSERT_EQ(REQ_DROP, request_with_logs(&ex, log, sizeof(log)));
     ASSERT_EQ('\0', log[0]);
     mt_dnsproxy_set_local_resolver(&proxy, NULL, NULL);
-    ASSERT_EQ(REQ_FORWARD, request_with_logs(&proxy, &ex, log, sizeof(log)));
+    ASSERT_EQ(REQ_FORWARD, request_with_logs(&ex, log, sizeof(log)));
     ASSERT_EQ('\0', log[0]);
     mt_hosts_snapshot_free(snapshot);
     free(ex.req);
@@ -374,7 +381,7 @@ TEST failed_local_udp_delivery_does_not_log_a_success(void)
     sent_len = observations = 0;
     fail_send = true;
     char log[2048];
-    request_disp_t result = request_with_logs(&proxy, &ex, log, sizeof(log));
+    request_disp_t result = request_with_logs(&ex, log, sizeof(log));
     fail_send = false;
     ASSERT_EQ(REQ_DROP, result);
     ASSERT_EQ(-1, ex.upstream_fd);

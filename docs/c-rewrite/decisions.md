@@ -5351,3 +5351,137 @@ Native tests, sanitizer cases, kernel regression and reproducible paired
 benchmarks accompany the change. Benchmark process CPU excludes kernel work
 charged elsewhere and cannot establish physical-router performance.
 See [usage and measurement boundaries](../dns-upstream-observation.md).
+
+## D-100 — Keep routing state and rule responses consistent on allocation failure (2026-12-15)
+
+On a failed cache insertion, count a drop and remove any newly created
+empty domain. Reserve the new CNAME edge before detaching the old edge,
+so both directions and the old deadline survive a failed replacement.
+Keep the existing reverse traversal order, TTL asymmetry and forward
+depth bound. Under D-17 the event loop may borrow names and addresses
+until the next cache mutation. Matching and action delivery consume
+them synchronously.
+
+When PCRE2 reports a heap allocation failure during compilation, fail the
+new matcher build. Invalid expressions retain their logged, never-match
+behaviour. A group shares a match workspace across its serial regex tests.
+Only the match result is consumed, including a successful match whose
+capture offsets did not all fit.
+
+For wildcard rules a single star between literals fixes both ends of
+the comparison. A nonempty literal between two boundary stars is a
+substring test. Imported rules fold ASCII case only. Manual rules stay
+case-sensitive. Escapes in imported patterns, question marks and other
+star placements still use the original glob logic. Long presentation
+names are matched in full, including beyond the small folding buffer.
+
+Rule, group and subscription JSON builders release incomplete trees on
+allocation failure. Send the existing HTTP 500 encoding error instead of
+a partial successful representation. Borrow model strings only through
+synchronous encoding and transfer the encoded buffer to the response.
+Successful API payloads, routes, YAML and golden files are unchanged.
+
+For reconciliation, an enabled exact-domain rule can use the cache key
+directly. Both comparisons are case-sensitive. D-89 still applies to
+pattern blocks, maximum remaining TTL, static-prefix ordering and failure
+before kernel apply. Enabled static-only groups skip cache enumeration.
+
+The DNS decoder checks the minimum possible wire size before allocating
+section arrays. Preserve D-86's bare-header exception. The message owns
+its decoded arrays in one block and records which sections it contains.
+A later locally supplied section and each record's RDATA still have their
+own lifetimes. Removing AAAA records only compacts the answer section.
+
+Index live loop watches by descriptor or timer ID within a fixed set of
+chains. A descriptor and a timer can share the same number, so both the
+kind and the key participate in lookup. Keep D-88's timer ownership,
+ID wrap handling and deferred release across an epoll batch. A TCP socket
+keeps the same watch as its interest mask changes. A failed transition
+to client writes now releases the exchange immediately. UDP can borrow
+its listener buffer for the initial send and owns a copy if it must retry.
+TCP retains the received frame through a partial write. Dedicated streams
+release it once the upstream send completes. D-101 covers reusable streams.
+Preserve D-86's TCP encoding rules.
+
+Retain D-31's 8 MiB subscription ceiling. An announced length above the
+ceiling now returns the same limit error before allocating the body,
+including when the server would have truncated the oversized response.
+The write callback still bounds transfers without a known length. Exactly
+8 MiB remains acceptable.
+
+## D-101 — Reuse idle DNS upstream TCP connections (2026-12-15)
+
+Section 4 of the compatibility contract and the old Go implementation
+have independent UDP and TCP upstream pools. The C proxy had a UDP pool
+but opened a new upstream TCP stream for every client. Restore bounded
+upstream reuse for ordinary lookups. Each client connection still handles
+one framed request and closes after the reply. Each upstream TCP stream
+handles at most one request at a time.
+
+Share only uncompressed single-question IN A, AAAA, CNAME and forwarded
+PTR lookups, optionally carrying an empty OPT. Permit only RD, AD and CD
+query flags. Updates, transfers, authentication records, EDNS options and
+other requests keep a dedicated connection. Forward the original bytes
+in both cases. Retain an eligible request until the response is checked
+(at most 282 bytes plus two length bytes). No request frame is kept idle.
+Keep at most `MaxIdleConns` idle sockets per transport. Zero disables
+reuse. Allocation failure can fall back to a dedicated stream.
+
+Idle TCP sockets stay registered for reads. Discard a socket on unexpected
+data, closure or error. Check again before sending. Reuse requires an
+answer matching the transaction, opcode, class, type and name (ignoring
+ASCII case). On a reused stream, reject mismatches before the cache,
+routing and client callbacks. Preserve D-86 for a matching bare response
+header, then discard that stream. A dedicated or first-use connection
+keeps its existing response behaviour.
+
+A peer can finish a response and close while the next query is being
+sent. Allow one fresh connection under the original processing deadline
+if no byte has been written, or if a fully written eligible lookup on a
+reused stream gets EOF or reset before any response byte. The upstream
+might see that read-only lookup twice. A partial request write, a partial
+or malformed reply, a timeout or failure on a fresh socket ends the
+exchange without another attempt. Retain D-88's distinct client-read
+and processing deadlines and ordinary TCP timer ownership.
+
+## D-102 — Match consecutive DNS addresses for one owner once (2026-12-15)
+
+Within a single answer section, consecutive A and AAAA records with
+byte-identical owner names share the result of each group's first
+matching alias, including misses. Cache each address and compute its
+own TTL in wire order. Keep the existing action order, duplicate handling
+and retry budget. A different spelling, an invalid address or any other
+record ends the run. In particular, a CNAME can change reverse traversal
+order even if the next address has the same owner.
+
+Under D-17 the snapshot and the reverse alias graph remain stable during
+these address insertions. The names view owns only its pointer array.
+Releasing it and adding addresses leave the individual strings valid.
+The caller owns the initial name and the cache owns the reverse names
+until an alias change, cleanup or destruction. Keep up to 32 results on
+the stack. Larger snapshots use the per-record path.
+
+DNS presentation names still escape the same printable characters and
+encode other nonprintable octets as a backslash and three decimal digits.
+Reserve room for each label, its dot and the terminating NUL, then charge
+the extra escape bytes as needed. Consumers use the output only on success.
+
+## D-103 — Keep one DNS address in its domain node (2026-12-15)
+
+One A or AAAA record without an outgoing CNAME uses the space otherwise
+occupied by the address list and alias metadata. A second address or an
+outgoing CNAME moves the first address to a list. Preserve its bytes and
+deadline on either allocation failure. Cleanup can move a single live
+address back into the node. The node and its name stay in place. Clear the
+last address insertion's cached node pointer before cleanup removes nodes.
+
+The reverse CNAME table grows with the number of distinct targets, with
+256 embedded buckets and a ceiling of 16,384 buckets. Cleanup can shrink
+the table. Resizing only relinks targets and never changes the order of
+sources for a target. If allocating buckets fails, keep the previous table
+and the new edge. D-100 still applies if the edge itself cannot be stored.
+
+The domain table and exact matcher share the original hash calculation.
+Their power-of-two bucket counts consume only the low bits. Unsigned
+arithmetic at the width of `size_t` preserves every used bit on 32-bit
+and 64-bit targets, including the order of domain enumeration.

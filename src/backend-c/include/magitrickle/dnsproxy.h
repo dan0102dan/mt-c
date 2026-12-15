@@ -7,7 +7,11 @@
  * original destination as source address (IP_PKTINFO / IPV6_PKTINFO), same
  * as the Go backend. TCP accepts connections, reads exactly one length-
  * prefixed query per connection, forwards, writes the length-prefixed
- * answer, and closes (one query per connection — the contract).
+ * answer, and closes the client connection. The separate upstream TCP
+ * pool can reuse an idle stream for a single ordinary IN address, CNAME
+ * or PTR lookup. Only one query is outstanding on each stream. Idle
+ * sockets remain watched for EOF, errors or unsolicited data. Both
+ * pools grow on demand up to max_idle_conns each.
  *
  * Backpressure: a bounded in-flight budget (max_concurrent) caps
  * outstanding upstream exchanges; when full, new datagrams are dropped
