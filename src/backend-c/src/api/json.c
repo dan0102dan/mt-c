@@ -31,6 +31,18 @@ cJSON *mt_json_error(const char *msg) {
     return obj;
 }
 
+bool mt_json_add_static(cJSON *object, const char *key, cJSON *item) {
+    if (object && item && cJSON_AddItemToObjectCS(object, key, item)) { return true; }
+    cJSON_Delete(item);
+    return false;
+}
+
+bool mt_json_append(cJSON *array, cJSON *item) {
+    if (array && item && cJSON_AddItemToArray(array, item)) { return true; }
+    cJSON_Delete(item);
+    return false;
+}
+
 char *mt_json_dump(const cJSON *obj) {
     return cJSON_PrintUnformatted(obj);
 }

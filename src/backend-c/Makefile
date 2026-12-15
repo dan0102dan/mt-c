@@ -144,6 +144,7 @@ NETFILTER_SRCS := \
 # cJSON for claims (de)serialization, even though it's a "crypto" file.
 API_SRCS := \
     src/api/json.c \
+    src/api/rules_json.c \
     src/api/httpd.c \
     src/api/auth.c \
     src/api/app.c \

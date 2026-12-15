@@ -261,9 +261,13 @@ static void handle_config_snapshot(mt_http_req_t *req, mt_http_res_t *res, void 
     mt_err_t err = snapshot_json(ctx, &config, revision);
     if (err != MT_OK) { mt_http_res_write_error(res, 500, mt_err_str(err)); return; }
     cJSON *out = cJSON_CreateObject();
-    if (!out) { cJSON_Delete(config); mt_http_res_write_error(res, 500, "out of memory"); return; }
-    cJSON_AddStringToObject(out, "revision", revision);
-    cJSON_AddItemToObject(out, "config", config);
+    if (!out || !cJSON_AddStringToObject(out, "revision", revision)) {
+        cJSON_Delete(config); cJSON_Delete(out);
+        mt_http_res_write_error(res, 500, "out of memory"); return;
+    }
+    if (!mt_json_add_static(out, "config", config)) {
+        cJSON_Delete(out); mt_http_res_write_error(res, 500, "out of memory"); return;
+    }
     mt_http_res_write_json(res, 200, out);
 }
 

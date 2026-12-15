@@ -127,9 +127,8 @@ void mt_http_res_set_header(mt_http_res_t *res, const char *name, const char *va
  * previously set body. */
 void mt_http_res_write(mt_http_res_t *res, int status, const char *content_type,
                        const uint8_t *data, size_t len);
-/* Convenience: status + application/json body from a cJSON value (which
- * this call deletes). */
-/* Returns false when encoding/copying the response failed. */
+/* Consumes the JSON tree synchronously. NULL or an encoding failure
+ * produces a 500 response and returns false. */
 bool mt_http_res_write_json(mt_http_res_t *res, int status, cJSON *obj);
 /* Convenience: {"error": msg} via mt_json_error, matching
  * api/utils.WriteError. */

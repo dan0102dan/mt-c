@@ -1,9 +1,8 @@
 /* GET/PUT/POST/DELETE /api/v1/groups[...]  and the nested
  * /api/v1/groups/{groupID}/rules[...] routes — port of api/v1/handlers.go's
  * group+rule handlers and api/v1/converters.go (compatibility-contract.md
- * §2's groups/rules row). DTO JSON is built/parsed directly with cJSON
- * inside groups.c (mirrors converters.go living in the same Go package as
- * handlers.go) — nothing outside this module needs the wire shape.
+ * §2's groups/rules row). Requests are parsed in groups.c and response
+ * builders shared with the routing tests live in rules_json.c.
  */
 #ifndef MAGITRICKLE_GROUPS_H
 #define MAGITRICKLE_GROUPS_H

@@ -121,6 +121,9 @@ mt_err_t mt_sub_fetch_list_cancel(const char *url, const char *iface, char **out
     SET(CURLOPT_FOLLOWLOCATION, 1L);
     SET(CURLOPT_MAXREDIRS, (long)MT_SUB_FETCH_MAX_REDIRECTS);
     SET(CURLOPT_TIMEOUT, (long)MT_SUB_FETCH_TIMEOUT_SECONDS);
+    /* Reject a known oversized body before buffering it. Keep write_cb's
+     * byte limit for chunked transfers and sources with no declared size. */
+    SET(CURLOPT_MAXFILESIZE_LARGE, (curl_off_t)MT_SUB_FETCH_MAX_BODY_BYTES);
 #if LIBCURL_VERSION_NUM >= 0x075500
     SET(CURLOPT_PROTOCOLS_STR, "http,https");
     SET(CURLOPT_REDIR_PROTOCOLS_STR, "http,https");
@@ -142,7 +145,7 @@ mt_err_t mt_sub_fetch_list_cancel(const char *url, const char *iface, char **out
     mt_err_t result = buf.error;
     if (cancel && atomic_load(cancel)) { result = MT_ERR_CANCELED; }
     else if (result == MT_OK && rc != CURLE_OK) {
-        result = rc == CURLE_TOO_MANY_REDIRECTS ? MT_ERR_LIMIT :
+        result = (rc == CURLE_TOO_MANY_REDIRECTS || rc == CURLE_FILESIZE_EXCEEDED) ? MT_ERR_LIMIT :
                  rc == CURLE_UNSUPPORTED_PROTOCOL || rc == CURLE_URL_MALFORMAT ? MT_ERR_INVAL : MT_ERR_IO;
     }
     if (result == MT_OK && (status < 200 || status >= 300)) { result = MT_ERR_PROTO; }

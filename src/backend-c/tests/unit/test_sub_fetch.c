@@ -36,9 +36,10 @@ static void h_notfound_status(mt_http_req_t *req, mt_http_res_t *res, void *ud) 
 static char g_big_body[MT_SUB_FETCH_MAX_BODY_BYTES + 1024];
 
 static void h_big(mt_http_req_t *req, mt_http_res_t *res, void *ud) {
-    (void)req;
     (void)ud;
-    mt_http_res_write(res, 200, "text/plain", (const uint8_t *)g_big_body, sizeof(g_big_body));
+    size_t n = strcmp(mt_http_req_path(req), "/limit") == 0 ?
+               MT_SUB_FETCH_MAX_BODY_BYTES : sizeof(g_big_body);
+    mt_http_res_write(res, 200, "text/plain", (const uint8_t *)g_big_body, n);
 }
 
 typedef struct redirect_ud {
@@ -88,6 +89,7 @@ static harness_t *harness_start(void) {
     mt_httpd_route(h->srv, "GET", "/empty", h_empty, NULL);
     mt_httpd_route(h->srv, "GET", "/notfound", h_notfound_status, NULL);
     mt_httpd_route(h->srv, "GET", "/big", h_big, NULL);
+    mt_httpd_route(h->srv, "GET", "/limit", h_big, NULL);
 
     add_redirect(h, "/redirect301", 301, "/list");
     add_redirect(h, "/redirect302", 302, "/list");
@@ -227,6 +229,20 @@ TEST oversized_body_is_limit_error(void) {
     size_t len = 0;
     ASSERT_EQ(MT_ERR_LIMIT, mt_sub_fetch_list(url_for("/big"), NULL, &body, &len));
     ASSERT(body == NULL);
+    ASSERT_EQ(0u, len);
+    harness_stop(h);
+    PASS();
+}
+
+TEST body_exactly_at_limit_still_succeeds(void) {
+    harness_t *h = harness_start();
+    ASSERT(h != NULL);
+    char *body = NULL;
+    size_t len = 0;
+    ASSERT_EQ(MT_OK, mt_sub_fetch_list(url_for("/limit"), NULL, &body, &len));
+    ASSERT_EQ(MT_SUB_FETCH_MAX_BODY_BYTES, len);
+    ASSERT(body && !memcmp(g_big_body, body, len) && body[len] == '\0');
+    free(body);
     harness_stop(h);
     PASS();
 }
@@ -323,6 +339,7 @@ int main(int argc, char **argv) {
     RUN_TEST(rejects_six_redirects);
     RUN_TEST(non_2xx_is_proto_error);
     RUN_TEST(oversized_body_is_limit_error);
+    RUN_TEST(body_exactly_at_limit_still_succeeds);
     RUN_TEST(unsupported_scheme_is_inval);
     RUN_TEST(malformed_url_is_inval);
     RUN_TEST(connection_refused_is_io_error);

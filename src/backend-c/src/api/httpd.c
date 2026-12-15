@@ -228,17 +228,23 @@ void mt_http_res_write(mt_http_res_t *res, int status, const char *content_type,
 }
 
 bool mt_http_res_write_json(mt_http_res_t *res, int status, cJSON *obj) {
-    char *dump = mt_json_dump(obj);
+    char *dump = obj ? mt_json_dump(obj) : NULL;
     cJSON_Delete(obj);
     if (!dump) {
-        mt_http_res_write_error(res, 500, "failed to encode response");
+        /* A second attempt to serialize an error can fail recursively. */
+        static const char fallback[] = "{\"error\":\"failed to encode response\"}";
+        mt_http_res_write(res, 500, "application/json; charset=utf-8",
+                          (const uint8_t *)fallback, sizeof(fallback) - 1);
         return false;
     }
-    size_t length = strlen(dump);
-    mt_http_res_write(res, status, "application/json; charset=utf-8", (const uint8_t *)dump,
-                      length);
-    free(dump);
-    if (res->body_len != length) { res->status = 500; return false; }
+    /* mt_json_dump returns a free()-owned buffer. Large rule responses
+     * need no intermediate body copy before the connection is written. */
+    free(res->body);
+    res->body = (uint8_t *)dump;
+    res->body_len = strlen(dump);
+    res->status = status;
+    mt_http_res_set_header(res, "Content-Type", "application/json; charset=utf-8");
+    res->responded = true;
     return true;
 }
 

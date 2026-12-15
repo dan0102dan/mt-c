@@ -28,6 +28,20 @@ static void h_hello(mt_http_req_t *req, mt_http_res_t *res, void *ud) {
     mt_http_res_write_json(res, 200, obj);
 }
 
+static void *fail_json_alloc(size_t bytes) {
+    (void)bytes;
+    return NULL;
+}
+
+static void h_no_memory(mt_http_req_t *req, mt_http_res_t *res, void *ud) {
+    (void)req; (void)ud;
+    cJSON *obj = cJSON_CreateObject();
+    cJSON_Hooks fail = {.malloc_fn = fail_json_alloc, .free_fn = free};
+    cJSON_InitHooks(&fail);
+    mt_http_res_write_json(res, 200, obj);
+    cJSON_InitHooks(NULL);
+}
+
 static void h_param(mt_http_req_t *req, mt_http_res_t *res, void *ud) {
     (void)ud;
     const char *id = mt_http_req_param(req, "groupID");
@@ -80,6 +94,7 @@ static harness_t *harness_start(void) {
 
     if (mt_httpd_create(h->loop, &h->tcp) != MT_OK) { return NULL; }
     mt_httpd_route(h->tcp, "GET", "/hello", h_hello, NULL);
+    mt_httpd_route(h->tcp, "GET", "/oom", h_no_memory, NULL);
     mt_httpd_route(h->tcp, "GET", "/groups/{groupID}", h_param, NULL);
     mt_httpd_route(h->tcp, "POST", "/echo", h_echo_body, NULL);
     mt_httpd_route(h->tcp, "PUT", "/api/v1/groups", h_hello, NULL);
@@ -192,6 +207,22 @@ TEST get_with_query_param(void) {
     ASSERT(strstr(body_of(resp), "\"withRules\":true") != NULL);
     close(fd);
     harness_stop(h);
+    PASS();
+}
+
+TEST encoding_failure_returns_a_complete_500(void) {
+    harness_t *h = harness_start();
+    ASSERT(h);
+    int fd = connect_tcp(TEST_PORT);
+    ASSERT(fd >= 0);
+    const char *req = "GET /oom HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
+    ASSERT(send(fd, req, strlen(req), 0) > 0);
+    char resp[4096];
+    ASSERT(recv_response(fd, resp, sizeof(resp)) > 0);
+    close(fd);
+    harness_stop(h);
+    ASSERT_EQ(500, status_code_of(resp));
+    ASSERT_STR_EQ("{\"error\":\"failed to encode response\"}", body_of(resp));
     PASS();
 }
 
@@ -360,6 +391,7 @@ int main(int argc, char **argv) {
     RUN_TEST(large_rule_body_caps_budget_and_disconnect_cleanup);
     RUN_TEST(large_bodies_are_released_on_keepalive_not_retained_per_connection);
     RUN_TEST(get_with_query_param);
+    RUN_TEST(encoding_failure_returns_a_complete_500);
     RUN_TEST(path_param_extraction);
     RUN_TEST(post_body_roundtrip);
     RUN_TEST(not_found_fallback);

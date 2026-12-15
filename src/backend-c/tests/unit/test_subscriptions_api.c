@@ -26,11 +26,13 @@ typedef struct harness {
     mt_loop_t *loop;
     mt_httpd_t *tcp;
     pthread_t thread;
+    bool running;
 
     /* Separate fixture server; API handlers use the production async fetcher. */
     mt_loop_t *stub_loop;
     mt_httpd_t *stub;
     pthread_t stub_thread;
+    bool stub_running;
 
     mt_config_t cfg;
     mt_cache_t *cache;
@@ -48,8 +50,8 @@ static void *loop_thread(void *ud) {
     return NULL;
 }
 
-#define TEST_PORT 18084
-#define STUB_PORT 18085
+/* Each test process owns its listeners, including parallel sanitizer runs. */
+static uint16_t api_port, stub_port;
 
 static void h_stub_list(mt_http_req_t *req, mt_http_res_t *res, void *ud) {
     (void)req;
@@ -64,76 +66,103 @@ static void h_stub_404(mt_http_req_t *req, mt_http_res_t *res, void *ud) {
 }
 
 static void h_stub_large(mt_http_req_t *req, mt_http_res_t *res, void *ud) {
-    (void)req; const harness_t *h = ud;
+    (void)req;
+    harness_t *h = ud;
+    if (!h->large_list) {
+        const size_t cap = 50000u * (sizeof("10.255.255.0/24\r\n") - 1) + 1;
+        char *data = malloc(cap);
+        if (!data) { mt_http_res_write_error(res, 500, "fixture allocation failed"); return; }
+        size_t used = 0;
+        for (unsigned i = 0; i < 50000; i++) {
+            int n = snprintf(data + used, cap - used, "10.%u.%u.0/24\r\n", i / 256, i % 256);
+            if (n < 0 || (size_t)n >= cap - used) {
+                free(data);
+                mt_http_res_write_error(res, 500, "fixture formatting failed");
+                return;
+            }
+            used += (size_t)n;
+        }
+        h->large_list = data;
+    }
     mt_http_res_write(res, 200, "text/plain", (const uint8_t *)h->large_list, strlen(h->large_list));
 }
 
 static char g_stub_url[128];
 static const char *stub_url(const char *path) {
-    snprintf(g_stub_url, sizeof(g_stub_url), "http://127.0.0.1:%d%s", STUB_PORT, path);
+    snprintf(g_stub_url, sizeof(g_stub_url), "http://127.0.0.1:%u%s", (unsigned)stub_port, path);
     return g_stub_url;
 }
 
-static harness_t *harness_start_mode(int persistence) {
+static void harness_stop(harness_t *h);
+
+static harness_t *harness_start_on(int persistence, uint16_t api, uint16_t stub) {
     harness_t *h = calloc(1, sizeof(*h));
     if (!h) { return NULL; }
-    h->large_list = malloc(50000u * 32u + 1); if (!h->large_list) { free(h); return NULL; }
-    size_t used = 0;
-    for (unsigned i = 0; i < 50000; i++) {
-        int n = snprintf(h->large_list + used, 50000u * 32u + 1 - used,
-                         "10.%u.%u.0/24\r\n", i / 256, i % 256);
-        if (n < 0) { free(h->large_list); free(h); return NULL; }
-        used += (size_t)n;
-    }
-    mt_config_init_defaults(&h->cfg);
+    if (mt_config_init_defaults(&h->cfg) != MT_OK) { goto fail; }
     h->cache = mt_cache_create(0);
+    if (!h->cache) { goto fail; }
     mt_app_deps_t deps = {.cfg = &h->cfg, .cache = h->cache};
     h->app = mt_app_create(&deps);
+    if (!h->app) { goto fail; }
     h->ctx.app = h->app;
     h->ctx.config_path = NULL;
     h->ctx.config_version = "0.8.3-test-large";
     if (persistence) {
         snprintf(h->save_dir, sizeof(h->save_dir), "/tmp/mt-large-api-XXXXXX");
-        if (!mkdtemp(h->save_dir)) { free(h->large_list); free(h); return NULL; }
+        if (!mkdtemp(h->save_dir)) { goto fail; }
         snprintf(h->save_path, sizeof(h->save_path), "%s/%sconfig.yaml", h->save_dir,
                  persistence == 2 ? "absent/" : "");
         h->ctx.config_path = h->save_path;
     }
 
-    if (mt_loop_create(&h->loop) != MT_OK) { return NULL; }
-    if (mt_sub_fetcher_create(h->loop, &h->ctx.fetcher) != MT_OK) { return NULL; }
-    if (mt_httpd_create(h->loop, &h->tcp) != MT_OK) { return NULL; }
+    if (mt_loop_create(&h->loop) != MT_OK ||
+        mt_sub_fetcher_create(h->loop, &h->ctx.fetcher) != MT_OK ||
+        mt_httpd_create(h->loop, &h->tcp) != MT_OK) { goto fail; }
     mt_subs_register_routes(h->tcp, &h->ctx);
     h->system_ctx = (mt_system_ctx_t){.app = h->app, .config_path = h->ctx.config_path,
                                      .config_version = h->ctx.config_version};
     mt_system_register_routes(h->tcp, &h->system_ctx);
-    if (mt_httpd_listen_tcp(h->tcp, "127.0.0.1", TEST_PORT) != MT_OK) { return NULL; }
-    pthread_create(&h->thread, NULL, loop_thread, h->loop);
-
-    if (mt_loop_create(&h->stub_loop) != MT_OK) { return NULL; }
-    if (mt_httpd_create(h->stub_loop, &h->stub) != MT_OK) { return NULL; }
-    mt_httpd_route(h->stub, "GET", "/list", h_stub_list, NULL);
-    mt_httpd_route(h->stub, "GET", "/list2", h_stub_list, NULL);
-    mt_httpd_route(h->stub, "GET", "/list-updated", h_stub_list, "one.example\ntwo.example\nthree.example");
-    mt_httpd_route(h->stub, "GET", "/404", h_stub_404, NULL);
-    mt_httpd_route(h->stub, "GET", "/large", h_stub_large, h);
-    if (mt_httpd_listen_tcp(h->stub, "127.0.0.1", STUB_PORT) != MT_OK) { return NULL; }
-    pthread_create(&h->stub_thread, NULL, loop_thread, h->stub_loop);
-
+    if (mt_httpd_listen_tcp(h->tcp, "127.0.0.1", api) != MT_OK ||
+        mt_loop_create(&h->stub_loop) != MT_OK ||
+        mt_httpd_create(h->stub_loop, &h->stub) != MT_OK ||
+        mt_httpd_route(h->stub, "GET", "/list", h_stub_list, NULL) != MT_OK ||
+        mt_httpd_route(h->stub, "GET", "/list2", h_stub_list, NULL) != MT_OK ||
+        mt_httpd_route(h->stub, "GET", "/list-updated", h_stub_list,
+                       "one.example\ntwo.example\nthree.example") != MT_OK ||
+        mt_httpd_route(h->stub, "GET", "/404", h_stub_404, NULL) != MT_OK ||
+        mt_httpd_route(h->stub, "GET", "/large", h_stub_large, h) != MT_OK ||
+        mt_httpd_listen_tcp(h->stub, "127.0.0.1", stub) != MT_OK) { goto fail; }
+    api = mt_httpd_tcp_port(h->tcp);
+    stub = mt_httpd_tcp_port(h->stub);
+    if (!api || !stub) { goto fail; }
+    if (pthread_create(&h->thread, NULL, loop_thread, h->loop) != 0) { goto fail; }
+    h->running = true;
+    if (pthread_create(&h->stub_thread, NULL, loop_thread, h->stub_loop) != 0) { goto fail; }
+    h->stub_running = true;
+    api_port = api;
+    stub_port = stub;
     return h;
+fail:
+    harness_stop(h);
+    return NULL;
 }
 
+static harness_t *harness_start_mode(int persistence) { return harness_start_on(persistence, 0, 0); }
 static harness_t *harness_start(void) { return harness_start_mode(0); }
 
 static void harness_stop(harness_t *h) {
-    mt_loop_stop(h->loop);
-    pthread_join(h->thread, NULL);
+    if (h->running) {
+        mt_loop_stop(h->loop);
+        pthread_join(h->thread, NULL);
+    }
     mt_sub_fetcher_destroy(h->ctx.fetcher);
     mt_httpd_destroy(h->tcp);
     mt_loop_destroy(h->loop);
 
-    mt_loop_stop(h->stub_loop);
-    pthread_join(h->stub_thread, NULL);
+    if (h->stub_running) {
+        mt_loop_stop(h->stub_loop);
+        pthread_join(h->stub_thread, NULL);
+    }
     mt_httpd_destroy(h->stub);
     mt_loop_destroy(h->stub_loop);
 
@@ -201,7 +230,7 @@ static const char *body_of(const char *resp) {
 }
 
 static int do_request(const char *method, const char *path, const char *body, cJSON **out_json) {
-    int fd = connect_tcp(TEST_PORT);
+    int fd = connect_tcp(api_port);
     if (fd < 0) { return -1; }
     char req[8192];
     size_t body_len = body ? strlen(body) : 0;
@@ -233,6 +262,17 @@ static const char *jstr(cJSON *obj, const char *key) {
 }
 
 /* ---- tests -------------------------------------------------------------------- */
+
+TEST occupied_listeners_release_partial_subscription_harness(void) {
+    harness_t *h = harness_start();
+    ASSERT(h);
+    ASSERT(!h->large_list);
+    ASSERT(!harness_start_on(1, api_port, 0));
+    ASSERT(!harness_start_on(1, 0, stub_port));
+    ASSERT_EQ(200, do_request("GET", "/api/v1/subscriptions", NULL, NULL));
+    harness_stop(h);
+    PASS();
+}
 
 TEST get_subscriptions_starts_empty(void) {
     harness_t *h = harness_start();
@@ -929,6 +969,7 @@ GREATEST_MAIN_DEFS();
 int main(int argc, char **argv) {
     mt_sub_fetch_global_init();
     GREATEST_MAIN_BEGIN();
+    RUN_TEST(occupied_listeners_release_partial_subscription_harness);
     RUN_TEST(download_interface_preview_and_creation_use_the_selected_device);
     RUN_TEST(saved_download_interface_retains_or_clears_explicitly);
     RUN_TEST(sync_download_interface_override_is_one_request_only);
