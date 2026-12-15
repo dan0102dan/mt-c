@@ -22,6 +22,14 @@ typedef struct capture {
     bool overflow;
 } capture_t;
 static capture_t actual, reference;
+static size_t match_calls;
+bool __real_mt_matcher_match(mt_matcher_t *m, const char *domain);
+bool __wrap_mt_matcher_match(mt_matcher_t *m, const char *domain);
+bool __wrap_mt_matcher_match(mt_matcher_t *m, const char *domain)
+{
+    match_calls++;
+    return __real_mt_matcher_match(m, domain);
+}
 
 static void capture_action(const mt_match_action_t *a, void *ud)
 {
@@ -182,6 +190,91 @@ TEST additional_ttl_saturates_instead_of_wrapping(void)
         ASSERT_EQ(34u, actual.rows[i].ttl);
     }
     mt_dns_pipeline_destroy(p); mt_cache_destroy(cache); PASS();
+}
+
+TEST address_runs_match_once_and_keep_record_order(void)
+{
+    uint8_t a[] = {192,0,2,1}, b[] = {192,0,2,2}, v6[16] = {0x20,1,0xd,0xb8};
+    mt_dns_rr_t records[] = {
+        rr("host.test", MT_DNS_TYPE_A, 30, a, sizeof(a)),
+        rr("host.test", MT_DNS_TYPE_AAAA, 40, v6, sizeof(v6)),
+        rr("host.test", MT_DNS_TYPE_A, 10, b, sizeof(b)),
+    };
+    mt_dns_msg_t msg = {.answers = records, .n_answers = 3};
+    const size_t sizes[] = {1, 32, 33};
+    for (size_t k = 0; k < sizeof(sizes) / sizeof(sizes[0]); k++) {
+        mt_cache_t *cache;
+        size_t n = sizes[k];
+        mt_dns_pipeline_t *p = pipeline(&cache, &actual, n, 0);
+        reset_capture(&actual);
+        match_calls = 0;
+        mt_dns_pipeline_handle_message(p, &msg, 1000);
+        ASSERT_EQ(3 * n, actual.n);
+        if (n <= 32) { ASSERT_EQ(n, match_calls); }
+        for (size_t i = 0; i < actual.n; i++) {
+            const mt_dns_rr_t *r = &records[i / n];
+            ASSERT_EQ(i % n + 1, actual.rows[i].group.b[3]);
+            ASSERT_EQ(r->ttl, actual.rows[i].ttl);
+            ASSERT_EQ(r->rdata_len, actual.rows[i].len);
+            ASSERT_MEM_EQ(r->rdata, actual.rows[i].addr, r->rdata_len);
+        }
+        /* Misses can be shared too. A new response must use its own snapshot. */
+        mt_dns_pipeline_set_snapshot(p, snapshot(n, "absent.test"));
+        reset_capture(&actual);
+        match_calls = 0;
+        mt_dns_pipeline_handle_message(p, &msg, 1001);
+        ASSERT_EQ(0u, actual.n);
+        if (n <= 32) { ASSERT_EQ(n, match_calls); }
+        mt_dns_pipeline_destroy(p);
+        mt_cache_destroy(cache);
+    }
+    PASS();
+}
+
+TEST address_runs_refresh_matches_after_alias_changes(void)
+{
+    mt_cache_t *cache;
+    mt_dns_pipeline_t *p = pipeline(&cache, &actual, 1, 0);
+    mt_dns_pipeline_set_snapshot(p, snapshot(1, "hit.test"));
+    /* Exercise a heap-backed reverse view, then grow the address array. */
+    for (int i = 0; i < 12; i++) {
+        char name[32];
+        snprintf(name, sizeof(name), "alias%d.test", i);
+        mt_cache_add_alias(cache, name, "host.test", 120, 1000);
+    }
+    mt_cache_add_alias(cache, "hit.test", "host.test", 120, 1000);
+    uint8_t ips[5][4] = {{192,0,2,1}, {192,0,2,2}, {192,0,2,3}, {192,0,2,4}, {192,0,2,5}};
+    uint8_t other[256];
+    size_t len = make_name(other, "other.test");
+    mt_dns_rr_t records[] = {
+        rr("host.test", MT_DNS_TYPE_A, 10, ips[0], 4),
+        rr("host.test", MT_DNS_TYPE_A, 20, ips[1], 4),
+        rr("Host.test", MT_DNS_TYPE_A, 30, ips[2], 4),
+        rr("host.test", MT_DNS_TYPE_A, 40, ips[3], 4),
+        rr("hit.test", MT_DNS_TYPE_CNAME, 120, other, len),
+        rr("host.test", MT_DNS_TYPE_A, 50, ips[4], 4),
+        rr("host.test", MT_DNS_TYPE_A, 0, ips[3], 4),
+    };
+    mt_dns_msg_t msg = {.answers = records, .n_answers = sizeof(records) / sizeof(records[0])};
+    reset_capture(&actual);
+    mt_dns_pipeline_handle_message(p, &msg, 1000);
+    ASSERT_EQ(3u, actual.n);
+    ASSERT_EQ(1u, actual.rows[0].addr[3]);
+    ASSERT_EQ(2u, actual.rows[1].addr[3]);
+    ASSERT_EQ(4u, actual.rows[2].addr[3]);
+    ASSERT_EQ(40u, actual.rows[2].ttl);
+    for (size_t i = 0; i < actual.n; i++) {
+        ASSERT_STR_EQ("hit.test", actual.rows[i].matched);
+    }
+    mt_cache_addr_t *live = NULL;
+    size_t n = 0;
+    ASSERT_EQ(MT_OK, mt_cache_get_addresses(cache, "host.test", 1000, &live, &n));
+    ASSERT_EQ(3u, n);
+    ASSERT_EQ(5u, live[2].addr[3]);
+    free(live);
+    mt_dns_pipeline_destroy(p);
+    mt_cache_destroy(cache);
+    PASS();
 }
 
 TEST boundaries_are_lossless_and_own_transient_names(void)
@@ -592,6 +685,8 @@ int main(int argc, char **argv)
     GREATEST_MAIN_BEGIN(); mt_log_set_level(MT_LOG_ERROR);
     RUN_TEST(warm_cname_last_ttl_and_independent_groups);
     RUN_TEST(additional_ttl_saturates_instead_of_wrapping);
+    RUN_TEST(address_runs_match_once_and_keep_record_order);
+    RUN_TEST(address_runs_refresh_matches_after_alias_changes);
     RUN_TEST(boundaries_are_lossless_and_own_transient_names);
     RUN_TEST(mixed_stream_reference_and_reload);
     RUN_TEST(cname_only_retains_cached_addresses_and_null_sink);

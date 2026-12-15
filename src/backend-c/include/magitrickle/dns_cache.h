@@ -58,6 +58,33 @@ void mt_cache_add_address(mt_cache_t *c, const char *domain,
 void mt_cache_add_alias(mt_cache_t *c, const char *domain, const char *alias,
                         uint32_t ttl_seconds, int64_t now);
 
+/* Loop-thread views borrow cache storage until the next cache mutation.
+ * The alias view also borrows the supplied domain. Pointers to individual
+ * alias names survive releasing the view and adding addresses: only an
+ * alias change, cleanup or destruction can invalidate the cached strings.
+ * Do not copy a names view by value (items may point into local). Release
+ * it after use. The owning getters are available for longer-lived results. */
+typedef struct mt_cache_names {
+    const char **items;
+    size_t n;
+    const char *local[8];
+} mt_cache_names_t;
+
+mt_err_t mt_cache_view_aliases(const mt_cache_t *c, const char *domain,
+                               mt_cache_names_t *out);
+mt_err_t mt_cache_view_domains(const mt_cache_t *c, mt_cache_names_t *out);
+void mt_cache_release_names(mt_cache_names_t *names);
+
+/* The span starts with a live address. Later entries can expire independently,
+ * so always skip entries with deadline <= now, even between cleanup passes. */
+typedef struct mt_cache_addresses {
+    const mt_cache_addr_t *items;
+    size_t n;
+} mt_cache_addresses_t;
+
+mt_cache_addresses_t mt_cache_view_addresses(const mt_cache_t *c,
+                                             const char *domain, int64_t now);
+
 /* Walks the alias chain forward; returns a malloc'd array (caller frees
  * with free()) of valid (non-expired) addresses at the first hop that has
  * any, or NULL (with *out_n==0) if none / cycle / missing. */

@@ -43,19 +43,15 @@ static void flush_actions(mt_dns_pipeline_t *p, action_batch_t *batch)
         for (size_t j = i + 1; j < batch->count; j++) {
             if (same_address(action, batch->entries[i].addr,
                              &batch->entries[j].action, batch->entries[j].addr)) {
+                /* Pass the retry budget to the next occurrence. The last
+                 * write then has the full count without a second scan. */
+                batch->entries[j].action.attempts += action->attempts;
                 superseded = true;
                 break;
             }
         }
         if (superseded) { continue; }
         action->addr = batch->entries[i].addr;
-        action->attempts = 1;
-        for (size_t j = 0; j < i; j++) {
-            if (same_address(action, action->addr,
-                             &batch->entries[j].action, batch->entries[j].addr)) {
-                action->attempts++;
-            }
-        }
         p->sink(action, p->sink_ud);
     }
     batch->count = 0;
@@ -65,7 +61,6 @@ static void flush_actions(mt_dns_pipeline_t *p, action_batch_t *batch)
 static void emit_action(mt_dns_pipeline_t *p, action_batch_t *batch,
                         const mt_match_action_t *action)
 {
-    if (p->sink == NULL) { return; }
     if (batch == NULL) { p->sink(action, p->sink_ud); return; }
     size_t domain_len = strlen(action->record_domain) + 1;
     size_t matched_len = strlen(action->matched_name) + 1;
@@ -142,11 +137,11 @@ static void trim_fqdn(char *name)
 
 /* Does any name in the list match the group's matcher? Returns the first
  * matching name (for the log-only "matched_name" field) or NULL. */
-static const char *first_match(mt_matcher_t *m, char **names, size_t n)
+static const char *first_match(mt_matcher_t *m, const mt_cache_names_t *names)
 {
-    for (size_t i = 0; i < n; i++) {
-        if (mt_matcher_match(m, names[i])) {
-            return names[i];
+    for (size_t i = 0; i < names->n; i++) {
+        if (mt_matcher_match(m, names->items[i])) {
+            return names->items[i];
         }
     }
     return NULL;
@@ -159,35 +154,55 @@ static uint32_t effective_ttl(uint32_t original, uint32_t additional)
     return original > UINT32_MAX - additional ? UINT32_MAX : original + additional;
 }
 
+/* Consecutive A/AAAA records often have the same owner. An address
+ * insertion changes neither the aliases nor the group's first match.
+ * Keep hits and misses for this message only. Larger snapshots use the
+ * per-record path without allocating another array. */
+typedef struct answer_owner {
+    const mt_dns_rr_t *previous;
+    const char *matches[32];
+    char domain[1100];
+} answer_owner_t;
+
+static bool read_owner(answer_owner_t *owner, const mt_dns_rr_t *rr)
+{
+    owner->previous = NULL;
+    if (mt_dns_name_to_string(rr->name, rr->name_len, owner->domain,
+                              sizeof(owner->domain)) != MT_OK) {
+        return false;
+    }
+    trim_fqdn(owner->domain);
+    return true;
+}
+
 static void handle_address_record(mt_dns_pipeline_t *p, const mt_dns_rr_t *rr,
-                                  uint8_t addr_len, const char *kind,
-                                  int64_t now, action_batch_t *batch)
+                                  uint8_t addr_len, const char *kind, int64_t now,
+                                  action_batch_t *batch, answer_owner_t *owner)
 {
     if (rr->rdata_len != addr_len) {
+        owner->previous = NULL;
         MT_WARN("unprocessable %s response (rdata len %zu)", kind,
                 rr->rdata_len);
         return;
     }
-    char domain[1100];
-    if (mt_dns_name_to_string(rr->name, rr->name_len, domain,
-                              sizeof(domain)) != MT_OK) {
-        return;
-    }
-    trim_fqdn(domain);
+    const mt_dns_rr_t *prev = owner->previous;
+    bool reuse = prev && prev->name_len == rr->name_len &&
+                 memcmp(prev->name, rr->name, rr->name_len) == 0;
+    if (!reuse && !read_owner(owner, rr)) { return; }
 
     uint32_t ttl = effective_ttl(rr->ttl, p->additional_ttl);
-    mt_cache_add_address(p->cache, domain, rr->rdata, addr_len, ttl, now);
+    mt_cache_add_address(p->cache, owner->domain, rr->rdata, addr_len, ttl, now);
 
-    char **names = NULL;
-    size_t n_names = 0;
-    if (mt_cache_get_aliases(p->cache, domain, &names, &n_names) != MT_OK) {
-        return;
-    }
+    if (!p->sink || !p->snapshot || !p->snapshot->n_groups) { return; }
+    mt_cache_names_t names;
+    if (!reuse && mt_cache_view_aliases(p->cache, owner->domain, &names) != MT_OK) { return; }
 
-    for (size_t i = 0; p->snapshot != NULL && i < p->snapshot->n_groups;
-         i++) {
+    bool remember = !reuse && batch &&
+                    p->snapshot->n_groups <= sizeof(owner->matches) / sizeof(owner->matches[0]);
+    for (size_t i = 0; i < p->snapshot->n_groups; i++) {
         mt_group_snapshot_t *g = p->snapshot->groups[i];
-        const char *matched = first_match(g->matcher, names, n_names);
+        const char *matched = reuse ? owner->matches[i] : first_match(g->matcher, &names);
+        if (remember) { owner->matches[i] = matched; }
         if (matched == NULL) {
             continue;
         }
@@ -198,24 +213,20 @@ static void handle_address_record(mt_dns_pipeline_t *p, const mt_dns_rr_t *rr,
             .addr_len = addr_len,
             .ttl_seconds = ttl,
             .attempts = 1,
-            .record_domain = domain,
+            .record_domain = owner->domain,
             .matched_name = matched,
             .record_kind = kind,
         };
         emit_action(p, batch, &action);
     }
-    mt_cache_free_strings(names, n_names);
+    if (!reuse) { mt_cache_release_names(&names); }
+    if (remember) { owner->previous = rr; }
 }
 
 static void handle_cname_record(mt_dns_pipeline_t *p, const mt_dns_rr_t *rr,
-                                int64_t now, action_batch_t *batch)
+                                const char *domain, int64_t now, action_batch_t *batch)
 {
-    char domain[1100], target[1100];
-    if (mt_dns_name_to_string(rr->name, rr->name_len, domain,
-                              sizeof(domain)) != MT_OK) {
-        return;
-    }
-    trim_fqdn(domain);
+    char target[1100];
     if (mt_dns_name_to_string(rr->rdata, rr->rdata_len, target,
                               sizeof(target)) != MT_OK) {
         return;
@@ -225,37 +236,28 @@ static void handle_cname_record(mt_dns_pipeline_t *p, const mt_dns_rr_t *rr,
     uint32_t ttl = effective_ttl(rr->ttl, p->additional_ttl);
     mt_cache_add_alias(p->cache, domain, target, ttl, now);
 
-    mt_cache_addr_t *addrs = NULL;
-    size_t n_addrs = 0;
-    if (mt_cache_get_addresses(p->cache, domain, now, &addrs, &n_addrs) !=
-        MT_OK) {
-        return;
-    }
-    char **aliases = NULL;
-    size_t n_aliases = 0;
-    if (mt_cache_get_aliases(p->cache, domain, &aliases, &n_aliases) !=
-        MT_OK) {
-        free(addrs);
-        return;
-    }
+    if (!p->sink || !p->snapshot || !p->snapshot->n_groups) { return; }
+    mt_cache_addresses_t addrs = mt_cache_view_addresses(p->cache, domain, now);
+    if (!addrs.n) { return; }
+    mt_cache_names_t aliases;
+    if (mt_cache_view_aliases(p->cache, domain, &aliases) != MT_OK) { return; }
 
-    for (size_t i = 0; p->snapshot != NULL && i < p->snapshot->n_groups;
-         i++) {
+    for (size_t i = 0; i < p->snapshot->n_groups; i++) {
         mt_group_snapshot_t *g = p->snapshot->groups[i];
-        const char *matched = first_match(g->matcher, aliases, n_aliases);
+        const char *matched = first_match(g->matcher, &aliases);
         if (matched == NULL) {
             continue;
         }
-        for (size_t j = 0; j < n_addrs; j++) {
-            int64_t remaining = addrs[j].deadline - now;
+        for (size_t j = 0; j < addrs.n; j++) {
+            int64_t remaining = addrs.items[j].deadline - now;
             if (remaining <= 0) {
                 continue;
             }
             mt_match_action_t action = {
                 .group_id = g->id,
                 .group_name = g->name,
-                .addr = addrs[j].addr,
-                .addr_len = addrs[j].addr_len,
+                .addr = addrs.items[j].addr,
+                .addr_len = addrs.items[j].addr_len,
                 .ttl_seconds = (uint32_t)remaining,
                 .attempts = 1,
                 .record_domain = domain,
@@ -265,8 +267,7 @@ static void handle_cname_record(mt_dns_pipeline_t *p, const mt_dns_rr_t *rr,
             emit_action(p, batch, &action);
         }
     }
-    mt_cache_free_strings(aliases, n_aliases);
-    free(addrs);
+    mt_cache_release_names(&aliases);
 }
 
 void mt_dns_pipeline_handle_message(mt_dns_pipeline_t *p,
@@ -284,21 +285,27 @@ void mt_dns_pipeline_handle_message(mt_dns_pipeline_t *p,
     action_batch_t batch;
     batch.count = 0;
     batch.names_used = 0;
+    answer_owner_t owner;
+    owner.previous = NULL;
     /* Single-answer responses have no repeated record writes to coalesce. */
     action_batch_t *pending = msg->n_answers > 1 && p->sink != NULL ? &batch : NULL;
     for (size_t i = 0; i < msg->n_answers; i++) {
         const mt_dns_rr_t *rr = &msg->answers[i];
         switch (rr->rtype) {
         case MT_DNS_TYPE_A:
-            handle_address_record(p, rr, 4, "A", now, pending);
+            handle_address_record(p, rr, 4, "A", now, pending, &owner);
             break;
         case MT_DNS_TYPE_AAAA:
-            handle_address_record(p, rr, 16, "AAAA", now, pending);
+            handle_address_record(p, rr, 16, "AAAA", now, pending, &owner);
             break;
         case MT_DNS_TYPE_CNAME:
-            handle_cname_record(p, rr, now, pending);
+            /* Even a same-owner CNAME can change the reverse alias order. */
+            if (read_owner(&owner, rr)) {
+                handle_cname_record(p, rr, owner.domain, now, pending);
+            }
             break;
         default:
+            owner.previous = NULL;
             break;
         }
     }
