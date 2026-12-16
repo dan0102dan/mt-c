@@ -151,6 +151,8 @@ async function create(page: Page, name = "VPN with fallback") {
   for (const name of ["tun0", "tun1", "tun2"]) await addInterface(card, name);
   await page.locator("#save-settings").click();
   await expect(page.locator("#save-settings")).toBeDisabled();
+  await expect(page.locator("#save-settings")).toHaveAttribute("aria-busy", "false");
+  await expect(page.locator(".overlay")).toBeHidden();
 }
 
 test("create profiles in Settings, select one in groups and subscriptions, save and reload", async ({
