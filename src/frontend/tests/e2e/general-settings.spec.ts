@@ -638,6 +638,36 @@ test("cancelling the DNS interruption warning starts no General or profile write
   await expect(page.getByRole("textbox", { name: "Profile name", exact: true }).first()).toHaveValue("Pending profile");
 });
 
+test("a fast General save keeps the overlay visible", async ({ page }) => {
+  const { state } = await backend(page);
+  await page.goto("/");
+  await openGeneral(page);
+  await page.getByRole("switch", { name: "Show all interfaces in selectors", exact: true }).click();
+
+  // Don't hold the PUT. A fast 202 used to hide the overlay before its first paint.
+  const visibleMs = await page.evaluate(async () => {
+    const save = document.querySelector<HTMLButtonElement>("#save-settings")!;
+    const overlay = document.querySelector<HTMLElement>(".overlay")!;
+    let first = 0;
+    let last = 0;
+    const start = performance.now();
+    save.click();
+    do {
+      const now = await new Promise<number>((resolve) => requestAnimationFrame(resolve));
+      const style = getComputedStyle(overlay);
+      if (style.visibility === "visible" && style.opacity === "1") {
+        first ||= now;
+        last = now;
+      }
+    } while (performance.now() - start < 2000 && save.getAttribute("aria-busy") === "true");
+    return last - first;
+  });
+  expect(visibleMs).toBeGreaterThan(150);
+  await applied(page);
+  await expect(page.locator(".overlay")).toBeHidden();
+  expect(state.writes).toHaveLength(1);
+});
+
 test("Settings shows one saving overlay after confirmation and releases it for background checks", async ({
   page,
 }) => {

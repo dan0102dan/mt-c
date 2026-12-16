@@ -23,6 +23,8 @@
     type SettingsSection,
   } from "./section-controls";
 
+  const MIN_SAVE_OVERLAY_MS = 500;
+
   let { active = true }: { active?: boolean } = $props();
 
   const transfer = getContext<ConfigTransferControls>(CONFIG_TRANSFER_CONTEXT);
@@ -93,6 +95,13 @@
         (a, b) => Number(Boolean(a.controls().saveLast)) - Number(Boolean(b.controls().saveLast)),
       );
     saving = true;
+    let minimumVisible: Promise<void>;
+    async function releaseOverlay() {
+      if (!writing) return;
+      await minimumVisible;
+      writing = false;
+    }
+
     let succeeded = 0;
     let failed = 0;
     try {
@@ -118,10 +127,11 @@
             writing = true;
             // Capture keyboard focus before the section disables its inputs.
             await tick();
+            // A fast 202 can arrive before the first paint. Run the minimum
+            // display time alongside the writes and any background checks.
+            minimumVisible = new Promise((resolve) => setTimeout(resolve, MIN_SAVE_OVERLAY_MS));
           }
-          await section.controls().onSave(() => {
-            writing = false;
-          });
+          await section.controls().onSave(releaseOverlay);
           succeeded++;
         } catch {
           failed++;
@@ -129,7 +139,7 @@
       }
       if (failed && succeeded) toast.warning(t("Some settings could not be saved"));
     } finally {
-      writing = false;
+      await releaseOverlay();
       saving = false;
     }
   }
