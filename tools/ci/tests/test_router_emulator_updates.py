@@ -30,7 +30,7 @@ def release(tag="0.8.7.6", suffix=SUFFIX, published="2026-12-06T00:00:00Z"):
             "published_at": published, "assets": [{
                 "name": name, "state": "uploaded", "size": len(payload),
                 "digest": "sha256:" + hashlib.sha256(payload).hexdigest(),
-                "browser_download_url": updates.DOWNLOAD_ROOT + tag + "/" + name}]}
+                "browser_download_url": "https://github.com/MagiTrickle/mt-c/releases/download/" + tag + "/" + name}]}
 
 
 class BaselineTests(unittest.TestCase):
@@ -138,20 +138,32 @@ class HTTPSFixtureTests(unittest.TestCase):
                 trusted = ssl.create_default_context(cafile=str(fixture.ca))
                 with self.assertRaises(ssl.SSLCertVerificationError):
                     get("/", "wrong.example", trusted)
-                metadata_path = "/repos/dan0102dan/mt-c/releases?per_page=100"
+                current_path = "/repos/MagiTrickle/mt-c/releases?per_page=100"
+                old_path = "/repos/dan0102dan/mt-c/releases?per_page=100"
+                control = f"http://127.0.0.1:{fixture.control_port}"
+                with urllib.request.urlopen(control + current_path) as response:
+                    self.assertEqual(json.load(response), fixture.metadata("success"))
                 for scenario in ("success", "failure", "failure", "hook-failure"):
                     if scenario != "success":
                         request = urllib.request.Request(f"http://127.0.0.1:{fixture.control_port}/scenario/{scenario}", data=b"")
                         with urllib.request.urlopen(request) as response:
                             self.assertEqual(json.load(response), {"scenario": scenario})
+                    metadata_path = old_path if scenario == "success" else current_path
                     data = json.loads(get(metadata_path, "api.github.com", trusted))
+                    with urllib.request.urlopen(control + metadata_path) as response:
+                        self.assertEqual(json.load(response), data)
                     asset = data[0]["assets"][0]
+                    repo = "dan0102dan/mt-c" if scenario == "success" else "MagiTrickle/mt-c"
+                    self.assertTrue(asset["browser_download_url"].startswith(f"https://github.com/{repo}/releases/download/"))
                     path = urllib.parse.urlsplit(asset["browser_download_url"]).path
                     payload = get(path, "github.com", trusted)
                     self.assertEqual(asset["digest"], "sha256:" + hashlib.sha256(payload).hexdigest())
                     self.assertEqual(asset["size"], len(payload))
                     self.assertEqual(payload, {"success": package.read_bytes(), "failure": updates.BROKEN_PACKAGE,
                                                "hook-failure": hook_package.read_bytes()}[scenario])
+                with self.assertRaises(urllib.error.HTTPError) as old_endpoint:
+                    urllib.request.urlopen(control + old_path)
+                self.assertEqual(old_endpoint.exception.code, 404)
                 before_hook.assert_called_once_with()
                 self.assertEqual(checkpoint.call_args_list, [call("success", "failure"),
                                  call("failure", "failure"), call("failure", "hook-failure")])

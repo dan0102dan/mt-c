@@ -20,7 +20,7 @@ static cJSON *fixture(const char *tag, const char *suffix, const char *date, boo
     cJSON *asset = cJSON_CreateObject();
     char name[256], url[1024];
     snprintf(name, sizeof(name), "mt-c_%s-1_%s", tag, suffix);
-    snprintf(url, sizeof(url), MT_UPDATE_WEB "/download/%s/%s", tag, name);
+    snprintf(url, sizeof(url), "https://github.com/MagiTrickle/mt-c/releases/download/%s/%s", tag, name);
     cJSON_AddStringToObject(asset, "name", name);
     cJSON_AddStringToObject(asset, "browser_download_url", url);
     cJSON_AddStringToObject(asset, "state", "uploaded");
@@ -74,7 +74,7 @@ int main(void) {
     }
     const char *bad[] = {"", "unattached", "1", "1.2.3.4.5", "1.2.", "1.2-rev0", "1.2-rc1", "1.2;reboot", "1.2/../../x", "9999999999.1", "1.2~git123.abcdef0"};
     for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) { CHECK(!mt_update_version_parse(bad[i], 1, &a)); }
-    CHECK(mt_update_download_host_allowed("https://github.com/dan0102dan/mt-c/releases/download/0.8.3/test.ipk"));
+    CHECK(mt_update_download_host_allowed("https://github.com/MagiTrickle/mt-c/releases/download/0.8.3/test.ipk"));
     CHECK(mt_update_download_host_allowed("https://release-assets.githubusercontent.com/asset?signature=1"));
     CHECK(!mt_update_download_host_allowed("http://github.com/asset"));
     CHECK(!mt_update_download_host_allowed("file:///etc/passwd"));

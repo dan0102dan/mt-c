@@ -7,7 +7,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define MT_UPDATE_REPO "dan0102dan/mt-c"
+#define MT_UPDATE_REPO "MagiTrickle/mt-c"
 #define MT_UPDATE_API "https://api.github.com/repos/" MT_UPDATE_REPO "/releases"
 #define MT_UPDATE_WEB "https://github.com/" MT_UPDATE_REPO "/releases"
 #define MT_UPDATE_JSON_LIMIT (4U * 1024U * 1024U)

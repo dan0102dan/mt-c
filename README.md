@@ -38,7 +38,7 @@ opkg install mt-c
 
 ### Установка пакета вручную
 
-Скачайте пакет со страницы [Releases](https://github.com/dan0102dan/mt-c/releases) под вашу платформу, версию OpenWrt и архитектуру роутера.
+Скачайте пакет со страницы [Releases](https://github.com/MagiTrickle/mt-c/releases) под вашу платформу, версию OpenWrt и архитектуру роутера.
 
 **Entware/Keenetic:**
 ```shell

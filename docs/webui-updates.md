@@ -2,7 +2,7 @@
 
 ## Flow
 
-WebUI fetches `dan0102dan/mt-c/releases?per_page=100` once on each page load.
+WebUI fetches `MagiTrickle/mt-c/releases?per_page=100` once on each page load.
 One GitHub response contains both stable and prerelease entries: stable selects
 the most recently published non-draft stable release, and dev selects the latest
 non-draft release including prereleases. These choices are retained **only in

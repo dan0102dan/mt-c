@@ -10,7 +10,7 @@ PKG_NAME := mt-c
 PKG_CONFLICTS := magitrickle
 PKG_DESCRIPTION := DNS-based routing application
 PKG_LICENSE := GPL-3.0-or-later
-PKG_URL := https://github.com/dan0102dan/mt-c
+PKG_URL := https://github.com/MagiTrickle/mt-c
 PKG_MAINTAINER := Vladimir Avtsenov <vladimir.lsk.cool@gmail.com>
 
 ifeq ($(strip $(PKG_VERSION)),)

@@ -95,7 +95,7 @@ Entware дополнительно требует соответствующий
 В команде ниже замените `TAG` на его тег:
 
 ```sh
-gh workflow run ci.yml --repo dan0102dan/mt-c \
+gh workflow run ci.yml --repo MagiTrickle/mt-c \
   --ref TAG -f release_tag=TAG
 ```
 
