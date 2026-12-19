@@ -220,13 +220,14 @@ offload и места установки policy mark. Для проверки к
 
 ## Изоляция пакетов
 
-Root Makefile выводит backend `ENTWARE_KN=1` и frontend `VITE_ENTWARE_KN=1`
-только из `PLATFORM=entware` и `TARGET=..._kn`. Backend исключает policy
+При `PLATFORM=entware` и `TARGET=..._kn` Makefile задаёт `ENTWARE_KN=1`
+и собирает `WEBUI_TARGET=mt-c-keenetic`. Остальные пакеты используют
+`WEBUI_TARGET=mt-c`. Backend исключает policy
 модули, поля и маршруты на этапе компиляции. Vite разрешает platform alias
 либо в настоящий компонент (со своим API и переводами), либо в пустой
 компонент без импортов. Это не скрытие через runtime-флаг/CSS.
 
-По умолчанию frontend/stamps раздельны для каждой пары PLATFORM/TARGET.
+По умолчанию у каждой пары PLATFORM/TARGET свой каталог сборки веб-интерфейса.
 Даже при явно переиспользованном `FRONTEND_OUT_DIR` проверяется маркер
 параметров сборки; пакет копирует только соответствующий frontend.
 CI-джобы SDK изолированы и явно экспортируют frontend в ожидаемый ими `dist`.

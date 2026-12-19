@@ -8,19 +8,6 @@ variables:
   GIT_DEPTH: 0
   PACKAGE_REGISTRY_URL: "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/${CI_PROJECT_NAME}/${CI_COMMIT_TAG}"
 
-src_unchanged:
-  stage: test
-  image: busybox:1.37.0-uclibc
-  rules:
-    - if: '$CI_MERGE_REQUEST_ID'
-      changes:
-        - src/backend-c/**/*
-        - src/frontend/**/*
-      when: never
-    - if: '$CI_MERGE_REQUEST_ID'
-  script:
-    - echo "Bypassing \"Pipeline must successes\"..."
-
 # Backend is C11 (src/backend-c/) since the Go rewrite completed in
 # Phase 9 (docs/c-rewrite/decisions.md D-45); src/backend (Go) no longer
 # exists. See .github/workflows/check-c.yml for the full build/test/
@@ -40,11 +27,11 @@ test_backend:
     - make -j"$(nproc)" CFLAGS_EXTRA=-Werror
     - make -j"$(nproc)" test
 
-.frontend:
+build_frontend:
   stage: test
-  image: oven/bun:$BUN_VERSION
+  image: oven/bun:$BUN_VERSION-alpine
   variables:
-    GIT_DEPTH: "1"
+    GIT_SUBMODULE_STRATEGY: normal
     BUN_INSTALL_CACHE_DIR: "$CI_PROJECT_DIR/.bun/install/cache"
   cache:
     key:
@@ -56,56 +43,20 @@ test_backend:
     - if: '$CI_COMMIT_TAG'
     - if: '$CI_COMMIT_BRANCH =~ /^(develop|main)$/'
     - if: '$CI_MERGE_REQUEST_ID'
-      changes:
-        - src/frontend/**/*
-        - .gitlab-ci.yml
   before_script:
-    - cd ./src/frontend
-    - bun install --frozen-lockfile
-
-test_frontend:
-  extends: .frontend
-  parallel:
-    matrix:
-      - CHECK: [check, 'test:unit']
+    - apk add --no-cache bash git make
   script:
-    - bun run "$CHECK"
-
-build_frontend:
-  extends: .frontend
-  parallel:
-    matrix:
-      - VARIANT: generic
-        VITE_ENTWARE_KN: '0'
-      - VARIANT: keenetic
-        VITE_ENTWARE_KN: '1'
-  script:
-    - bun run build --outDir "../../.build/frontend-$VARIANT"
+    - mkdir -p .build
+    - make --no-print-directory _return_export_dynamic_env > .build/package.env
+    - set -a; . .build/package.env; set +a
+    - make build_frontend WEBUI_TARGET=mt-c FRONTEND_OUT_DIR=.build/mt-c
+    - make build_frontend WEBUI_TARGET=mt-c-keenetic FRONTEND_OUT_DIR=.build/mt-c-keenetic
   artifacts:
     paths:
-      - .build/frontend-$VARIANT/
+      - .build/package.env
+      - .build/mt-c/
+      - .build/mt-c-keenetic/
     expire_in: 1 week
-
-test_browser:
-  extends: .frontend
-  needs: [build_frontend]
-  parallel:
-    matrix:
-      - VARIANT: generic
-        VITE_ENTWARE_KN: '0'
-        SHARD: ['1/4', '2/4', '3/4', '4/4']
-      - VARIANT: keenetic
-        VITE_ENTWARE_KN: '1'
-        SHARD: '1/1'
-  script:
-    - bun x --bun --no-install playwright install --with-deps --only-shell chromium
-    - export PW_PREVIEW_DIR="../../.build/frontend-$VARIANT"
-    - |
-      if [ "$VARIANT" = keenetic ]; then
-        bun run test:e2e --grep @entware_kn --shard="$SHARD" --workers=4
-      else
-        bun run test:e2e --grep-invert @entware_kn --shard="$SHARD" --workers=4
-      fi
 
 build:
   stage: build
@@ -131,7 +82,7 @@ build:
     # host-x86_64 binary mislabeled as the target's architecture. Skip
     # (not silently mis-build) any target lacking one, same gate as
     # .github/workflows/build.yml.
-    - eval export $(make _return_export_dynamic_env);
+    - set -a; . .build/package.env; set +a;
       for config in config/*/*.config; do
         cp "${config}" .config;
         . ./.config;
@@ -139,7 +90,7 @@ build:
           echo "SKIP ${config} -- no CROSS_COMPILE/SYSROOT provisioned for PLATFORM=$PLATFORM TARGET=$TARGET, see decisions.md D-45";
           continue;
         fi;
-        make -j"$(nproc)";
+        make -j"$(nproc)" -o build_frontend package 'FRONTEND_OUT_DIR=.build/$(WEBUI_TARGET)';
       done
   artifacts:
     paths:

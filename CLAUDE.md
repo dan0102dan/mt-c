@@ -23,7 +23,7 @@ make build_backend    # C daemon binary only
 make build_frontend   # Svelte frontend only
 make package          # create .ipk / .apk packages
 make clean            # remove all build artifacts
-make clear            # remove build dir for current PLATFORM/TARGET + frontend dist
+make clear            # remove build dir for current PLATFORM/TARGET
 ```
 
 Build outputs land in `.build/<PLATFORM>_<TARGET>/`. The final packages appear in `.build/`.
@@ -108,23 +108,23 @@ single-threaded-netfilter rule without touching the lock-free DNS hot path.
 
 ## Frontend
 
-**Location**: `src/frontend/`  
+**Location**: `src/frontend/` (MagiTrickle/webui submodule)
+
 **Stack**: Svelte 5, TypeScript, Vite, Prettier
 
 ```sh
+git submodule update --init -- src/frontend
 cd src/frontend
 bun install --frozen-lockfile
-bun run dev:frontend    # Vite dev server (needs separate backend or mock)
-bun run dev:backend     # Bun mock backend (API mock for local UI dev)
-bun run build           # production build → dist/
-bun run check           # svelte-check + tsc type check
-bun run format          # Prettier format
-bun run format:check    # Prettier check (CI)
-bun run test:e2e        # Playwright end-to-end tests
-bun run test:unit       # Bun unit tests
+bun run dev:mtc           # Vite and the mt-c mock API
+bun run dev:mtc:kn        # Keenetic UI and the same mock
+bun run build:mtc         # dist/mt-c/
+bun run build:mtc:kn      # dist/mt-c-keenetic/
+bun run check
+bun run test:unit
+bun run test:e2e:mtc
+bun run test:e2e:mtc:kn
 ```
-
-For local development, run both `dev:backend` (Bun mock at `dev/backend-mock.ts`) and `dev:frontend` in separate terminals.
 
 Built frontend is placed into the package at `usr/share/magitrickle/skins/default/` and served by the HTTP server. The active skin is set by `HTTPWeb.Skin` config (default: `"default"`).
 
@@ -138,7 +138,7 @@ Runtime config is YAML; filesystem paths (share dir, state dir, socket, passwd/s
 
 ## CI
 
-- `.github/workflows/check.yml` — frontend unit + e2e tests
+- `.github/workflows/build-frontend.yml` builds the two mt-c bundles for the package matrix. WebUI unit and browser tests run in `MagiTrickle/webui`.
 - `.github/workflows/check-c.yml` — C backend build (warnings-as-errors), unit tests, sanitizers, static analysis, fuzz smoke, differential/regression suites, mipsel cross-build skeleton
 - `.github/workflows/build.yml` — builds a matrix of all configs under `config/*/`. Entware targets build in a prebuilt Entware SDK; each OpenWrt arch builds twice, against the 24.10 SDK (`.ipk`) and the 25.12 SDK (`.apk`). An arch with no known target/subtarget mapping, or one the release publishes no SDK for, is skipped with a notice instead of failing the run (`decisions.md` D-51/D-53/D-56). To add a new target, add a `.config` file in the appropriate `config/<platform>/` directory.
 

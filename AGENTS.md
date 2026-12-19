@@ -9,7 +9,7 @@ Keep this file free of transient progress notes and benchmark numbers.
   `src/main/main.c`. This was rewritten from a Go implementation
   (`src/backend/`, removed in Phase 9 once parity was verified — see
   `docs/c-rewrite/`); there is no Go backend in this repository anymore.
-- `src/frontend/` — Svelte 5 + TypeScript WebUI (Vite build, Bun mock
+- `src/frontend/` — pinned `MagiTrickle/webui` submodule (Svelte 5, Vite, Bun mock
   backend in `dev/`, Playwright e2e in `tests/`). Only confirmed
   compatibility fixes are allowed, no redesigns.
   Read `src/frontend/AGENTS.md` for detailed frontend coding rules and
@@ -33,7 +33,7 @@ Keep this file free of transient progress notes and benchmark numbers.
 ```sh
 cp .config.example .config   # choose PLATFORM/TARGET/CROSS_COMPILE/SYSROOT
 make build_backend           # C daemon binary
-make build_frontend          # Svelte dist/
+make build_frontend          # initializes WebUI and builds the selected mt-c variant
 make package                 # .ipk (Entware/OpenWrt) / .apk (OpenWrt)
 make clean | make clear
 ```
@@ -54,11 +54,15 @@ make static_analysis            # clang-tidy + cppcheck
 make fuzz FUZZ_RUNS=200000     # libFuzzer targets
 sudo -E env "PATH=$PATH" sh tests/differential/run_diff.sh  # regression suites vs golden/
 
+cd ../..
+git submodule update --init -- src/frontend
 cd src/frontend
+bun install --frozen-lockfile
 bun run check                 # svelte-check + tsc
 bun run format:check          # prettier
 bun run test:unit             # Bun unit tests
-bun run test:e2e              # Playwright (needs built/mocked backend)
+bun run test:e2e:mtc          # OpenWrt and regular Entware
+bun run test:e2e:mtc:kn       # Keenetic
 ```
 
 Benchmarks: `sh tools/bench/run_c_baseline.sh` (root; see script header for

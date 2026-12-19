@@ -135,10 +135,10 @@ when comparing E2E execution.
 
 ```sh
 python3 tools/bench/ci-measure.py --label frontend-build --cpus 4 \
-  --cwd src/frontend --output /tmp/frontend-build.json -- bun run build
+  --cwd src/frontend --output /tmp/frontend-build.json -- bun run build:mtc
 python3 tools/bench/ci-measure.py --label frontend-e2e --cpus 4 \
   --cwd src/frontend --output /tmp/frontend-e2e.json -- \
-  bun run test:e2e --grep-invert @entware_kn --workers=4
+  bun run test:e2e:mtc --workers=4
 ```
 
 The initial Bun migration measurements are in
@@ -159,7 +159,7 @@ used by the application-log browser tests; no router is contacted.
 
 ```sh
 cd src/frontend
-bun --bun run build
+bun --bun run build:mtc
 cd ../..
 bun tools/bench/frontend-log-expand.mjs --serve --out /tmp/log-expand.json
 ```

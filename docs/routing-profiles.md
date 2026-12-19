@@ -192,11 +192,14 @@ make sanitize
 # Only in a disposable namespace; the test refuses the host network namespace.
 sudo unshare --net env MT_TEST_PROFILE_NETNS=1 build/host/tests/test_profile_routes
 
-cd ../frontend
+cd ../..
+git submodule update --init -- src/frontend
+cd src/frontend
+bun install --frozen-lockfile
 bun run check
 bun run test:unit
-bun run build
-bun x --bun --no-install playwright test profiles.spec.ts profiles-usage.spec.ts
+bun run build:mtc
+bun run test:e2e:mtc profiles.spec.ts profiles-usage.spec.ts
 ```
 
 The kernel test uses real Linux links, addresses, IPv4/IPv6 fwmark rules and routing

@@ -36,19 +36,6 @@ jobs:
     permissions:
       contents: read
 
-  browser_tests:
-    name: Browser tests
-    needs: frontend_assets
-    uses: ./.github/workflows/check-e2e.yml
-    permissions:
-      contents: read
-
-  frontend:
-    name: Frontend
-    uses: ./.github/workflows/check.yml
-    permissions:
-      contents: read
-
   backend:
     name: C backend
     uses: ./.github/workflows/check-c.yml

@@ -12,5 +12,4 @@ runs:
         key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/frontend/bun.lock') }}
     - name: Install frontend dependencies
       shell: bash
-      working-directory: src/frontend
-      run: bun install --frozen-lockfile
+      run: make download_frontend

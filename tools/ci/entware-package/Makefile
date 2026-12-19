@@ -54,7 +54,7 @@ define Package/mt-c
   SECTION:=net
   CATEGORY:=Network
   TITLE:=DNS-based routing application
-  URL:=https://github.com/dan0102dan/mt-c
+  URL:=https://github.com/MagiTrickle/mt-c
   CONFLICTS:=magitrickle
   DEPENDS:=+iptables +libyaml +libpcre2 +libmnl +libcurl +cJSON $(if $(MAGITRICKLE_IS_KN),+socat)
 endef

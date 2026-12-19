@@ -25,8 +25,9 @@ import urllib.parse
 import urllib.request
 
 
-REPOSITORY = "dan0102dan/mt-c"
-RELEASE_API = f"https://api.github.com/repos/{REPOSITORY}/releases?per_page=100"
+REPOSITORY = "MagiTrickle/mt-c"
+RELEASE_PATH = f"/repos/{REPOSITORY}/releases?per_page=100"
+RELEASE_API = "https://api.github.com" + RELEASE_PATH
 DOWNLOAD_ROOT = f"https://github.com/{REPOSITORY}/releases/download/"
 # The SDK build keeps the real configuration-writer version separately;
 # these deliberately high values identify only disposable update packages.
@@ -177,7 +178,14 @@ class GitHubFixture:
             return self.hook_failure_package.read_bytes()
         raise UpdateTestError(f"unsupported fixture scenario: {scenario}")
 
-    def metadata(self, scenario=None):
+    @staticmethod
+    def repositories(scenario):
+        # Only the already-installed baseline can predate the repository move.
+        if scenario == "success":
+            return (REPOSITORY, "dan0102dan/mt-c")
+        return (REPOSITORY,)
+
+    def metadata(self, scenario=None, repository=REPOSITORY):
         scenario = scenario or self.scenario
         version = {"success": TEST_VERSION, "failure": FAILURE_VERSION,
                    "hook-failure": HOOK_FAILURE_VERSION}[scenario]
@@ -189,7 +197,7 @@ class GitHubFixture:
                  "published_at": "2099-01-01T00:00:00Z", "assets": [{
                      "name": name, "state": "uploaded", "size": len(payload),
                      "digest": "sha256:" + hashlib.sha256(payload).hexdigest(),
-                     "browser_download_url": DOWNLOAD_ROOT + version + "/" + name}]}]
+                     "browser_download_url": f"https://github.com/{repository}/releases/download/{version}/{name}"}]}]
 
     def record(self, transport, method, path, status):
         with self.lock:
@@ -197,14 +205,14 @@ class GitHubFixture:
             (self.directory / "requests.json").write_text(json.dumps(self.events, indent=2) + "\n")
 
     def require_backend_downloads(self):
+        fetched = {event["path"] for event in self.events
+                   if event["transport"] == "https" and event["status"] == 200}
         for scenario in self.scenarios():
-            asset = self.metadata(scenario)[0]["assets"][0]
-            expected = urllib.parse.urlsplit(asset["browser_download_url"]).path
-            if not any(event["transport"] == "https" and event["path"] == expected and event["status"] == 200
-                       for event in self.events):
+            expected = {urllib.parse.urlsplit(self.metadata(scenario, repo)[0]["assets"][0]["browser_download_url"]).path
+                        for repo in self.repositories(scenario)}
+            if not expected.intersection(fetched):
                 raise UpdateTestError(f"production updater did not download the {scenario} package over HTTPS")
-        if not any(event["transport"] == "https" and event["path"] == "/repos/" + REPOSITORY + "/releases?per_page=100"
-                   for event in self.events):
+        if RELEASE_PATH not in fetched:
             raise UpdateTestError("production updater did not verify GitHub release metadata")
 
     def make_certificates(self):
@@ -240,18 +248,18 @@ class GitHubFixture:
                 if transport == "http" and self.path == "/ca.pem":
                     self.send_payload(fixture.ca.read_bytes(), "application/x-pem-file")
                     return
-                if ((transport == "http" and self.path == "/releases") or
-                        (transport == "https" and self.headers.get("Host") == "api.github.com" and
-                         self.path == "/repos/" + REPOSITORY + "/releases?per_page=100")):
-                    self.send_payload(json.dumps(fixture.metadata()).encode())
-                    return
+                if transport == "http" or self.headers.get("Host") == "api.github.com":
+                    for repo in fixture.repositories(fixture.scenario):
+                        if self.path == f"/repos/{repo}/releases?per_page=100":
+                            self.send_payload(json.dumps(fixture.metadata(repository=repo)).encode())
+                            return
                 if transport == "https" and self.headers.get("Host") == "github.com":
                     for scenario in fixture.scenarios():
-                        asset = fixture.metadata(scenario)[0]["assets"][0]
-                        if self.path == urllib.parse.urlsplit(asset["browser_download_url"]).path:
-                            payload = fixture.payload(scenario)
-                            self.send_payload(payload, "application/octet-stream")
-                            return
+                        for repo in fixture.repositories(scenario):
+                            asset = fixture.metadata(scenario, repo)[0]["assets"][0]
+                            if self.path == urllib.parse.urlsplit(asset["browser_download_url"]).path:
+                                self.send_payload(fixture.payload(scenario), "application/octet-stream")
+                                return
                 self.send_payload(b'{"error":"unknown fixture path"}', status=404)
 
             def do_POST(self):
