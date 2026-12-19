@@ -86,10 +86,9 @@ subscriptions: []
 EOF
 
 echo "== building frontend"
-( cd "$FRONTEND_DIR" && bun install --frozen-lockfile >/dev/null && bun --bun run build >/dev/null )
-rm -rf "$SKINS_DIR"
-mkdir -p "$SKINS_DIR/default"
-cp -r "$FRONTEND_DIR/dist/." "$SKINS_DIR/default/"
+export WEBUI_TARGET=mt-c
+make -C "$BACKEND_C_DIR/../.." build_frontend WEBUI_TARGET="$WEBUI_TARGET" \
+    FRONTEND_OUT_DIR="$SKINS_DIR/default" >/dev/null
 
 echo "== building C daemon"
 ( cd "$BACKEND_C_DIR" && make -j"$(getconf _NPROCESSORS_ONLN)" build/host/magitrickled-c >/dev/null )

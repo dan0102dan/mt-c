@@ -29,8 +29,6 @@ class TestCIOrchestration(unittest.TestCase):
         ci = workflow("ci.yml")
         jobs = (
             ("frontend_assets", "build-frontend.yml"),
-            ("frontend", "check.yml"),
-            ("browser_tests", "check-e2e.yml"),
             ("backend", "check-c.yml"),
             ("netfilter", "check-netfilter.yml"),
             ("package_contracts", "check-packaging.yml"),
@@ -61,8 +59,8 @@ class TestCIOrchestration(unittest.TestCase):
         ci = workflow("ci.yml")
         self.assertIn("cancel-in-progress: true", ci)
         for name in (
-            "check.yml", "check-c.yml", "check-netfilter.yml",
-            "check-packaging.yml", "build.yml", "build-frontend.yml", "check-e2e.yml",
+            "check-c.yml", "check-netfilter.yml",
+            "check-packaging.yml", "build.yml", "build-frontend.yml",
         ):
             content = workflow(name)
             self.assertIn("  workflow_call:", content)
@@ -84,7 +82,11 @@ class TestCIOrchestration(unittest.TestCase):
     def test_real_emulator_runs_for_pr_and_push(self):
         build = workflow("build.yml")
         mode = "(github.event_name == 'push' || github.event_name == 'pull_request')"
-        self.assertEqual(build.count(mode), 5)
+        gate = build.split("RUN_EMULATOR: ", 1)[1].splitlines()[0]
+        self.assertIn(mode, gate)
+        self.assertIn("matrix.name == 'aarch64_cortex-a53'", gate)
+        self.assertIn("submodules: ${{ env.RUN_EMULATOR }}", build)
+        self.assertEqual(build.count("env.RUN_EMULATOR == 'true'"), 5)
         self.assertIn("--baseline-package", build)
         self.assertIn("tools/ci/router-emulator-smoke.py", build)
         self.assertIn("Prepare published baseline and current WebUI update candidate", build)
@@ -101,8 +103,7 @@ class TestCIOrchestration(unittest.TestCase):
         self.assertNotIn('            fakeroot python3 tools/ci/build-upgrade-fixture.py', build)
         self.assertIn("--version 999.999.999 --revision 1", build)
         for family in ("24.10.", "25.12."):
-            self.assertEqual(build.count(f"startsWith(matrix.openwrt_version, '{family}')"),
-                             7 if family == "24.10." else 5)
+            self.assertIn(f"startsWith(matrix.openwrt_version, '{family}')", gate)
         self.assertNotIn("matrix.openwrt_version ==", build)
         self.assertIn("Upload router-emulator smoke evidence", build)
 
@@ -237,24 +238,27 @@ class TestCIOrchestration(unittest.TestCase):
         self.assertIn("--${{ matrix.variant }}-frontend", assets)
         self.assertIn("_return_export_dynamic_env", assets)
 
-    def test_browser_shards_cover_generic_and_keenetic_tags(self):
-        browser = workflow("check-e2e.yml")
-        for shard in ("1/4", "2/4", "3/4", "4/4"):
-            self.assertIn(f"shard: {shard}", browser)
-        self.assertEqual(browser.count("grep: --grep-invert @entware_kn"), 4)
-        self.assertEqual(browser.count("grep: --grep @entware_kn"), 1)
-        self.assertIn("PW_PREVIEW_DIR: dist", browser)
-        self.assertIn("fail-fast: false", browser)
+    def test_webui_uses_the_pinned_submodule_and_both_c_targets(self):
+        modules = (ROOT / ".gitmodules").read_text()
+        self.assertIn("path = src/frontend", modules)
+        self.assertIn("url = https://github.com/MagiTrickle/webui.git", modules)
+        assets = workflow("build-frontend.yml")
+        self.assertEqual(assets.count("submodules: true"), 1)
+        self.assertIn("variant: generic\n            target: mt-c\n", assets)
+        self.assertIn("variant: keenetic\n            target: mt-c-keenetic\n", assets)
+        self.assertIn("make build_frontend WEBUI_TARGET=${{ matrix.target }}", assets)
+        self.assertNotIn("--remote", assets)
 
     def test_frontend_setup_has_one_runtime_without_package_download_fallback(self):
         setup = (ROOT / ".github/actions/setup-frontend/action.yml").read_text()
-        self.assertIn("bun install --frozen-lockfile", setup)
+        self.assertIn("make download_frontend", setup)
+        self.assertIn("bun install --frozen-lockfile", (ROOT / "Makefile").read_text())
         self.assertIn("oven-sh/setup-bun", setup)
-        for name in ("check.yml", "build.yml", "build-frontend.yml", "check-e2e.yml"):
+        for name in ("build.yml", "build-frontend.yml"):
             content = workflow(name)
             for old_runtime in ("setup-node", "setup-deno", "npm ci", "npm run", "npx "):
                 self.assertNotIn(old_runtime, content)
-        self.assertIn("bun x --bun --no-install playwright", workflow("check-e2e.yml"))
+        self.assertIn("bun x --bun --no-install playwright", workflow("build.yml"))
 
 
     def test_release_source_guard_rejects_a_different_or_missing_tag(self):

@@ -57,30 +57,25 @@ jobs:
       matrix:
         include:
           - variant: generic
-            entware_kn: '0'
+            target: mt-c
           - variant: keenetic
-            entware_kn: '1'
-    env:
-      VITE_ENTWARE_KN: ${{ matrix.entware_kn }}
+            target: mt-c-keenetic
     steps:
       - uses: actions/checkout@v5
+        with:
+          submodules: true
       - uses: ./.github/actions/setup-frontend
       - uses: actions/download-artifact@v5
         with:
           name: frontend-version
           path: .build
       - name: Build production bundle
-        working-directory: src/frontend
         run: |
           set -a
-          . ../../.build/package.env
+          . .build/package.env
           set +a
-          export VITE_PKG_VERSION="$PKG_VERSION_DISPLAY"
-          export VITE_PKG_VERSION_IS_DEV=false
-          if [ -n "$PKG_VERSION_PRERELEASE" ]; then
-            export VITE_PKG_VERSION_IS_DEV=true
-          fi
-          bun run build --outDir "../../.build/frontend-${{ matrix.variant }}"
+          make build_frontend WEBUI_TARGET=${{ matrix.target }} \
+            FRONTEND_OUT_DIR=".build/frontend-${{ matrix.variant }}"
       - name: Verify platform isolation
         run: |
           python3 tools/tests/keenetic_policy_isolation.py \

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="src/frontend/static/favicon.svg" alt="mt-c" width="196"/>
+  <img src="https://raw.githubusercontent.com/MagiTrickle/webui/main/static/mt-c/favicon.svg" alt="mt-c" width="196"/>
 </p>
 
 <p align="center">
@@ -185,10 +185,21 @@ CPU-время на один успешный запрос у mt-c остаёт�
 ❌ example.net
 ```
 
+## Сборка веб-интерфейса
+
+`src/frontend` — сабмодуль [MagiTrickle/webui](https://github.com/MagiTrickle/webui).
+`make build_frontend` инициализирует его при первой сборке и выбирает вариант по `PLATFORM` и `TARGET` из `.config`. Нужны Git и Bun.
+
+После смены ветки или обновления mt-c синхронизируйте сабмодуль.
+
+```sh
+git submodule update --init -- src/frontend
+make build_frontend
+```
+
 ## Поддержка
 
 * [Официальный сайт](https://magitrickle.dev)
 * [Форум на Keenetic Community](https://forum.keenetic.ru/topic/20125-magitrickle)
 * [Канал Telegram](https://t.me/MagiTrickle)
 * [Чат Telegram](https://t.me/MagiTrickleChat)
-* [Финансовая поддержка](https://boosty.to/magitrickle)

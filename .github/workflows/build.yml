@@ -35,6 +35,8 @@ jobs:
     permissions:
       contents: write
       packages: read
+    env:
+      RUN_EMULATOR: ${{ (github.event_name == 'push' || github.event_name == 'pull_request') && matrix.name == 'aarch64_cortex-a53' && (startsWith(matrix.openwrt_version, '24.10.') || startsWith(matrix.openwrt_version, '25.12.')) }}
     strategy:
       fail-fast: false
       # Feed repositories rate-limit/fail when every OpenWrt architecture
@@ -51,6 +53,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+          submodules: ${{ env.RUN_EMULATOR }}
 
       - name: Load declared build target
         id: toolchain
@@ -580,7 +583,7 @@ jobs:
       # Resolve latest once per package smoke job. Both archives and their
       # SHA256 digests must come from the SAME stable GitHub release.
       - name: Prepare published baseline and current WebUI update candidate
-        if: (github.event_name == 'push' || github.event_name == 'pull_request') && matrix.name == 'aarch64_cortex-a53' && (startsWith(matrix.openwrt_version, '24.10.') || startsWith(matrix.openwrt_version, '25.12.')) && steps.package_outputs.outputs.package_1_path != ''
+        if: env.RUN_EMULATOR == 'true' && steps.package_outputs.outputs.package_1_path != ''
         env:
           SDK_DIR: ${{ steps.openwrt_sdk.outputs.sdk_dir }}
           PACKAGE_EXT: ${{ matrix.package_ext }}
@@ -613,12 +616,12 @@ jobs:
           cp "${candidates[0]}" "$test_root/webui-candidate.$PACKAGE_EXT"
 
       - name: Set up browser for real WebUI upgrade
-        if: (github.event_name == 'push' || github.event_name == 'pull_request') && matrix.name == 'aarch64_cortex-a53' && (startsWith(matrix.openwrt_version, '24.10.') || startsWith(matrix.openwrt_version, '25.12.')) && steps.package_outputs.outputs.package_1_path != ''
+        if: env.RUN_EMULATOR == 'true' && steps.package_outputs.outputs.package_1_path != ''
         uses: ./.github/actions/setup-frontend
 
       - name: Resolve and download latest stable Router Emulator
         id: emulator_release
-        if: (github.event_name == 'push' || github.event_name == 'pull_request') && matrix.name == 'aarch64_cortex-a53' && (startsWith(matrix.openwrt_version, '24.10.') || startsWith(matrix.openwrt_version, '25.12.')) && steps.package_outputs.outputs.package_1_path != ''
+        if: env.RUN_EMULATOR == 'true' && steps.package_outputs.outputs.package_1_path != ''
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
@@ -627,7 +630,7 @@ jobs:
           python3 tools/ci/router_emulator_release.py \
             --destination "$test_root" --github-output "$GITHUB_OUTPUT"
       - name: Install and test IPK/APK in router emulator
-        if: (github.event_name == 'push' || github.event_name == 'pull_request') && matrix.name == 'aarch64_cortex-a53' && (startsWith(matrix.openwrt_version, '24.10.') || startsWith(matrix.openwrt_version, '25.12.')) && steps.package_outputs.outputs.package_1_path != ''
+        if: env.RUN_EMULATOR == 'true' && steps.package_outputs.outputs.package_1_path != ''
         env:
           SDK_DIR: ${{ steps.openwrt_sdk.outputs.sdk_dir }}
           OPENWRT_VERSION: ${{ matrix.openwrt_version }}
@@ -639,7 +642,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends mtd-utils unzip openssl
-          (cd src/frontend && bun x playwright install --with-deps chromium)
+          (cd src/frontend && bun x --bun --no-install playwright install --with-deps chromium)
 
           test_root="$GITHUB_WORKSPACE/.build/router-emulator-smoke"
           mkdir -p "$test_root"
@@ -686,7 +689,7 @@ jobs:
             --openwrt-version "$OPENWRT_VERSION"
 
       - name: Upload router-emulator smoke evidence
-        if: always() && !cancelled() && (github.event_name == 'push' || github.event_name == 'pull_request') && matrix.name == 'aarch64_cortex-a53' && (startsWith(matrix.openwrt_version, '24.10.') || startsWith(matrix.openwrt_version, '25.12.'))
+        if: always() && !cancelled() && env.RUN_EMULATOR == 'true'
         uses: actions/upload-artifact@v6
         with:
           name: router-emulator-smoke-${{ matrix.openwrt_version }}-aarch64_cortex-a53

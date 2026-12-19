@@ -12,7 +12,7 @@ import {
   backend,
   openLogs,
   setup,
-} from "../../src/frontend/tests/e2e/fixtures/application-logs.ts";
+} from "../../src/frontend/tests/e2e/mt-c/fixtures/application-logs.ts";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const require = createRequire(`${root}src/frontend/package.json`);
@@ -208,6 +208,7 @@ try {
       ],
       {
         cwd: `${root}src/frontend`,
+        env: { ...process.env, WEBUI_TARGET: "mt-c" },
         stdout: "ignore",
         stderr: "inherit",
       },

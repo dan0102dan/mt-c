@@ -3,7 +3,7 @@
 
 Example (run each baseline/candidate on the same otherwise idle machine):
   python3 tools/bench/ci-measure.py --label e2e --cpus 4 \
-    --cwd src/frontend --output /tmp/e2e.json -- bun run test:e2e
+    --cwd src/frontend --output /tmp/e2e.json -- bun run test:e2e:mtc
 """
 
 import argparse

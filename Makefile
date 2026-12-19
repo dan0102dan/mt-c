@@ -136,13 +136,13 @@ BACKEND_DEPENDENCIES :=
 BACKEND_SOURCES := ./src/backend-c/Makefile $(shell find ./src/backend-c/src ./src/backend-c/include -type f \( -name '*.c' -o -name '*.h' -o -name '*.inc' \) 2>/dev/null)
 BACKEND_BUILD_PROPERTIES := PLATFORM=\"$(PLATFORM)\" TARGET=\"$(TARGET)\" PKG_VERSION=\"$(PKG_VERSION)\" PKG_REVISION=\"$(PKG_REVISION)\" CROSS_COMPILE=\"$(CROSS_COMPILE)\" SYSROOT=\"$(SYSROOT)\" ENTWARE_KN=\"$(ENTWARE_KN)\"
 
-FRONTEND_DEPENDENCIES := ./src/frontend/package.json ./src/frontend/bun.lock ./src/frontend/bunfig.toml
-FRONTEND_SOURCES := $(shell find ./src/frontend/src -type f 2>/dev/null)
-FRONTEND_SOURCES += $(wildcard ./src/frontend/index.html ./src/frontend/static/*)
-FRONTEND_SOURCES += ./src/frontend/vite.config.ts ./src/frontend/tsconfig.json
-FRONTEND_SOURCES += $(FRONTEND_DEPENDENCIES)
+WEBUI_TARGET := $(if $(ENTWARE_KN),mt-c-keenetic,mt-c)
+FRONTEND_DEPENDENCIES := src/frontend/package.json $(wildcard src/frontend/bun.lock src/frontend/bunfig.toml)
+FRONTEND_SOURCES := src/frontend/src src/frontend/static/mt-c src/frontend/tools \
+	src/frontend/index.html src/frontend/vite.config.ts src/frontend/tsconfig.json
 FRONTEND_OUT_DIR ?= $(abspath $(BUILD_DIR)/frontend)
-FRONTEND_BUILD_PROPERTIES := ENTWARE_KN="$(ENTWARE_KN)" FRONTEND_OUT_DIR="$(FRONTEND_OUT_DIR)" PKG_VERSION_DISPLAY=\"$(PKG_VERSION_DISPLAY)\" PKG_VERSION_PRERELEASE=\"$(PKG_VERSION_PRERELEASE)\"
+WEBUI_COMMIT = $(shell test ! -e src/frontend/.git || git -C src/frontend rev-parse HEAD)
+WEBUI_IS_DEV := $(if $(PKG_VERSION_PRERELEASE),true,false)
 
 # Packaging data
 
@@ -169,7 +169,6 @@ _return_export_dynamic_env:
 	@bash -c 'printf "TAG=%q\n" "$(TAG)"'
 
 clear:
-	rm -rf ./src/frontend/dist
 	rm -rf "$(BUILD_DIR)"
 
 clean:
@@ -221,6 +220,10 @@ rebuild_backend:
 
 # Frontend
 
+# A plain clone only needs WebUI when a frontend target is requested.
+src/frontend/package.json:
+	git submodule update --init -- src/frontend
+
 $(STAMPS_DIR)/download-frontend: $(FRONTEND_DEPENDENCIES)
 	cd ./src/frontend && bun install --frozen-lockfile
 
@@ -233,23 +236,22 @@ redownload_frontend:
 	@rm -f "$(STAMPS_DIR)/download-frontend"
 	$(MAKE) download_frontend
 
-$(STAMPS_DIR)/build-properties-frontend-$(UNIQUE_NAME): FORCE
-	@mkdir -p $(STAMPS_DIR)
-	@echo "$(FRONTEND_BUILD_PROPERTIES)" | cmp -s - $@ || echo "$(FRONTEND_BUILD_PROPERTIES)" > $@
-	@cmp -s "$@" "$(FRONTEND_OUT_DIR)/.mt-c-build-properties" && test -f "$(FRONTEND_OUT_DIR)/index.html" || touch "$@"
-
-$(STAMPS_DIR)/build-frontend-$(UNIQUE_NAME): $(STAMPS_DIR)/download-frontend $(FRONTEND_SOURCES) $(STAMPS_DIR)/build-properties-frontend-$(UNIQUE_NAME)
-	cd ./src/frontend && VITE_PKG_VERSION="$(PKG_VERSION_DISPLAY)" VITE_PKG_VERSION_IS_DEV=$(if $(PKG_VERSION_PRERELEASE),true,false) VITE_ENTWARE_KN=$(if $(ENTWARE_KN),1,0) bun run build --outDir "$(FRONTEND_OUT_DIR)"
-
-	@mkdir -p $(STAMPS_DIR)
-	@cp "$(STAMPS_DIR)/build-properties-frontend-$(UNIQUE_NAME)" "$(FRONTEND_OUT_DIR)/.mt-c-build-properties"
-	@touch "$(STAMPS_DIR)/build-frontend-$(UNIQUE_NAME)"
-
-build_frontend: $(STAMPS_DIR)/build-frontend-$(UNIQUE_NAME)
-
-rebuild_frontend:
-	@rm -f "$(STAMPS_DIR)/build-frontend-$(UNIQUE_NAME)"
-	$(MAKE) build_frontend
+# Keep the cache key with the output, including when two platforms share a directory.
+build_frontend rebuild_frontend: download_frontend
+	@set -e; \
+	key='$(WEBUI_TARGET) $(WEBUI_COMMIT) $(PKG_VERSION_DISPLAY) $(WEBUI_IS_DEV)'; \
+	stamp="$(FRONTEND_OUT_DIR)/.mt-c-build-properties"; \
+	if [ "$@" = build_frontend ] && [ -s "$(FRONTEND_OUT_DIR)/index.html" ] && \
+	   printf '%s\n' "$$key" | cmp -s - "$$stamp" && \
+	   [ -z "$$(find $(FRONTEND_SOURCES) $(STAMPS_DIR)/download-frontend -type f -newer "$$stamp" -print -quit)" ]; then \
+		exit 0; \
+	fi; \
+	(cd src/frontend && WEBUI_TARGET="$(WEBUI_TARGET)" bun run build --outDir "$(abspath $(FRONTEND_OUT_DIR))"); \
+	cd "$(FRONTEND_OUT_DIR)"; \
+	sed -e 's|__PACKAGE_VERSION__|$(PKG_VERSION_DISPLAY)|g' \
+		-e 's|__PACKAGE_IS_DEV__|$(WEBUI_IS_DEV)|g' index.html > index.tmp; \
+	mv index.tmp index.html; \
+	printf '%s\n' "$$key" > .mt-c-build-properties
 
 # Packaging
 

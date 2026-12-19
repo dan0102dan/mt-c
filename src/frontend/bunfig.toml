@@ -1,6 +1,0 @@
-[run]
-bun = true
-
-[test]
-root = "./tests/unit"
-preload = ["./tests/mocks/setup.ts"]
